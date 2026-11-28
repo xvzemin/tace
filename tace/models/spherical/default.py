@@ -12,7 +12,7 @@ from typing import Any
 
 from ...dataset.quantity import PROPERTIES
 from ..mlp import MLP
-from ..radial import check_radial_selection
+from ..radial import RadialBasis
 
 # Most defaults are suitable for general use. Some are no longer recommended,
 # but must remain unchanged for compatibility with existing models and configurations.
@@ -202,7 +202,9 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
     radial = cfg["radial_basis"]
-    check_radial_selection(radial["num_radial_basis"], radial["max_eigenvalue"])
+    RadialBasis.check_radial_selection(
+        radial["num_radial_basis"], radial["max_eigenvalue"]
+    )
     if "jn_max_eigenvalue" in radial:
         raise ValueError("Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue.")
     if radial["radial_basis"] != "spb" and radial["use_interpolation"]:

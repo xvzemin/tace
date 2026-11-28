@@ -42,28 +42,14 @@ class AttachRadialJet(torch.autograd.Function):
 
 
 def bessel_slope(radial_basis, radius):
-    """Differentiate the current uncut j0 basis, including its origin limit."""
+    """Differentiate the untransformed, uncut order-zero radial basis."""
     if (
         type(radial_basis.radial_fn).__name__ != "j0SphericalBesselBasis"
         or radial_basis.use_distance_transform
         or radial_basis.apply_cutoff
     ):
-        raise ValueError(
-            "Radial jets currently require the untransformed, uncut j0 basis"
-        )
-    basis = radial_basis.radial_fn
-    z = radius * basis.bessel_weights
-    small = z.abs() < 1e-3
-    safe = torch.where(small, torch.ones_like(z), z)
-    regular = (safe * safe.cos() - safe.sin()) / safe.square()
-    series = z * (
-        -1 / 3 + z.square() * (1 / 30 + z.square() * (-1 / 840 + z.square() / 45360))
-    )
-    return (
-        basis.prefactor
-        * basis.bessel_weights.square()
-        * torch.where(small, series, regular)
-    )
+        raise ValueError("Radial jets require the untransformed, uncut j0 basis")
+    return radial_basis.radial_fn(radius, derivative=1)
 
 
 def activation_slope(layer, value):
@@ -92,7 +78,7 @@ def supports_degree_jets(representation):
         or type(radial.radial_fn).__name__ != "jnSphericalBesselBasis"
         or radial.apply_cutoff
         or radial.use_distance_transform
-        or any(parameter.requires_grad for parameter in radial.parameters())
+        or any(parameter.requires_grad for parameter in radial.radial_fn.parameters())
         or type(representation.edge_embedding).__name__
         not in ("ElementEdgeEmbedding", "Element2EdgeEmbedding")
         or any(
@@ -139,29 +125,6 @@ def supports_degree_jets(representation):
             if signatures.setdefault(degree, signature) != signature:
                 return False
     return True
-
-
-def jn_slope(radial, radius):
-    """Evaluate the fixed jn basis derivative at the current detached geometry."""
-    from tace.models.radial import SphericalBesselJn
-
-    basis = radial.radial_fn
-    frequency = basis.zeros.to(torch.float64) / basis.cutoff.to(torch.float64)
-    arguments = basis.zeros.to(torch.float64) * (
-        radius.detach().to(torch.float64) / basis.cutoff.to(torch.float64)
-    )
-    derivative = torch.cat(
-        [
-            SphericalBesselJn.apply(order, 1, value, parameters)
-            for order, value, parameters in zip(
-                basis.order,
-                arguments.split(basis.num_zero, -1),
-                basis.bessel_parameters,
-            )
-        ],
-        -1,
-    )
-    return derivative * basis.normalizer.to(torch.float64) * frequency
 
 
 def packed_hidden_jets(networks, value, slope, *, batched=False):

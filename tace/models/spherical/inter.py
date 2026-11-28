@@ -363,13 +363,14 @@ class O3CgtpInteraction(Interaction):
         )
         if element is not None:
             message_inputs["element"] = element
-        if isinstance(self.scatter_norm, CutoffScatterNorm):
-            if message_cutoff is None:
-                message_cutoff = self.scatter_norm.edge_weights(
+        if message_cutoff is None:
+            message_cutoff = (
+                self.scatter_norm.edge_weights(
                     edge_cutoff, edge_index[1], num_receivers
                 )
-        else:
-            message_cutoff = edge_cutoff
+                if isinstance(self.scatter_norm, CutoffScatterNorm)
+                else edge_cutoff
+            )
         if edge_pairs is not None:
             message_inputs["edge_pairs"] = edge_pairs
         m_i = self.linear_down(

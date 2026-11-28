@@ -26,6 +26,11 @@ Neural network modules
 
 .. autoclass:: equivariantx.nn.GroupedRadialMLP
 
+.. autoclass:: equivariantx.nn.SphericalBesselBasis
+   :members: forward
+
+.. autofunction:: equivariantx.nn.spherical_bessel_jn
+
 .. autofunction:: equivariantx.nn.fourier_radial
 
 .. autofunction:: equivariantx.nn.uniform_cubic_spline

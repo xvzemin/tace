@@ -848,7 +848,7 @@ def test_optimizer_weight_decay(optimizer_name, matrix_weight, weight_decay):
             self.density = DensityScatterNorm(2.0, 4, radial_bias=True)
             enable_lora(self.density.edge_density.mlp[0], r=2, freeze_base=False)
             self.radial = RadialBasis(trainable=True)
-            self.j0 = j0SphericalBesselBasis(num_basis=2, trainable=True)
+            self.j0 = j0SphericalBesselBasis(num_basis=2)
             self.j1 = jnSphericalBesselBasis(order=1, num_basis=2, trainable=True)
             self.scale_shift = ScaleShift(
                 [1], [{1: 1.0}], [{1: 0.0}], True, True, all_atoms=True

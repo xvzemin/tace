@@ -13,6 +13,15 @@ are therefore not the default recommendation.
 (default: ``true``). Bias-free maps remain bias-free. The radial MLP is
 controlled separately by ``radial_basis.bias``.
 
+Set ``radial_basis.distance_transform: Attenuation`` to multiply each
+edge's complete convolution weights, including biases and element terms, by
+a scalar in :math:`[0,1]`. It depends on distance divided by the sum of the
+two covalent radii and has two learned exponents shared across layers.
+It leaves the radial basis, geometric cutoff, scatter normalization and ZBL
+unchanged. Supported interactions are ``cgtp``, ``co3`` and ``o2_cgtp``.
+For a direct Hessian, the pair interaction must also be ``cgtp``.
+The default is ``null`` (no transform).
+
 .. _radial-mlp:
 
 Scalar MLPs
@@ -43,28 +52,25 @@ Radial mode selection
 ---------------------
 
 ``max_eigenvalue`` retains modes with eigenvalue **less than or equal to**
-the threshold. With both ``max_eigenvalue`` and ``num_radial_basis`` null,
-the reference is eight degree-zero modes. The units of the threshold depend
-on the basis:
+the threshold. When both selectors are null, the eighth degree-zero
+eigenvalue is rounded up to an integer and used for all degrees. An
+explicit threshold is not rounded.
 
 * ``j0`` (alias ``bessel``), a fixed order such as ``j2``, and ``jn``:
   for cutoff :math:`R` in angstroms, the Dirichlet eigenvalues are
   :math:`(z_{\ell k}/R)^2` in inverse square angstroms.
-  The default threshold is :math:`(8\pi/R)^2`. Changing :math:`R` at a
-  fixed numerical threshold can change the number of modes. Using the default
-  keeps their number unchanged. For trainable fixed-order Bessel functions,
-  the threshold selects the initial frequencies only. If a distance
-  transform is used, the spectrum refers to the uncomposed basis.
+  The default threshold is :math:`\lceil(8\pi/R)^2\rceil` (18 at 6 Å).
+  The integer threshold may admit more than eight degree-zero modes at
+  large cutoffs. For trainable Bessel functions, it selects the initial
+  frequencies only. A distance transform does not change the spectrum.
 * ``spb`` (SPACE): the threshold applies to the tabulated dimensionless
   eigenvalues in the coordinate :math:`x=r/r_0`, where :math:`r_0` depends
-  on the two elements. The default is the eighth degree-zero eigenvalue,
-  approximately 177.48726637. The model cutoff changes the envelope and
-  normalization, not the selected modes.
+  on the two elements. The default is 178. The model cutoff changes the
+  envelope and normalization, not the selected modes.
 * ``ejn``: the threshold applies to a shared dimensionless spectrum on
   :math:`[0,X]`, where :math:`X` is the numerical value of the graph cutoff
-  in angstroms. The default is the eighth degree-zero eigenvalue on this
-  interval. Changing the cutoff changes the spectrum; changing the element
-  vocabulary does not.
+  in angstroms. The default is 185 at 6 Å. Changing the cutoff changes
+  the spectrum; changing the element vocabulary does not.
 * ``gaussian`` has no eigenvalue spectrum. Use ``num_radial_basis``
   (eight by default).
 
@@ -132,7 +138,7 @@ Degree-specific spherical Bessel basis
          max_eigenvalue: null
 
 Each path uses :math:`j_\ell` modes with its edge harmonic degree
-:math:`\ell`. At ``lmax: 3`` the default counts are ``[8, 7, 7, 6]``.
+:math:`\ell`. At 6 Å and ``lmax: 3`` the default counts are ``[8, 7, 7, 6]``.
 For cutoff :math:`R` and the
 :math:`k`-th positive zero :math:`z_{\ell k}` of :math:`j_\ell`, the mode is
 
@@ -142,8 +148,18 @@ For cutoff :math:`R` and the
    \frac{\sqrt{2/R^3}}{|j_{\ell+1}(z_{\ell k})|}
    j_\ell(z_{\ell k}r/R).
 
-The modes are evaluated directly at the interatomic distance, without
-interpolation. The grouped radial MLP and the
+Standalone ``j0`` (and its alias ``bessel``) has fixed frequencies.
+For ``jn`` or a positive order such as ``j2``, ``trainable: true`` learns
+the frequencies and normalizes each mode at its current wave number:
+
+.. math::
+
+   B_\ell(r;k) = j_\ell(kr)\left[\int_0^R s^2 j_\ell(ks)^2\,ds\right]^{-1/2}.
+
+At each angular degree, fixed modes are orthonormal. Learned modes have
+unit norm but need not be mutually orthogonal or vanish at the cutoff.
+Normalization refers to the basis before any distance transform or cutoff envelope.
+The grouped radial MLP and the
 supported EQX and OAMv2 convolutions are the same as for ``spb`` and ``ejn``.
 Selecting a fixed order such as ``j1`` instead uses that one order for all paths.
 

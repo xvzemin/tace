@@ -594,6 +594,15 @@ class Representation(torch.nn.Module):
         )
         if not self.use_cutoff_scatter_norm:
             message_cutoff = edge_cutoff
+        message_cutoff = self.radial_basis.conv_weight_scale(
+            message_cutoff,
+            length,
+            node_type,
+            radial_index,
+            self.atomic_numbers,
+            self.model_dtype,
+            radial_map,
+        )
         local_frame = (
             self.o2_angular_basis.forward_packed(
                 graph.edge_vector, method=self.frame_method
@@ -697,9 +706,12 @@ class Representation(torch.nn.Module):
             if not degree_stream:
                 jet = None
                 if self.training and self.radial_jets:
-                    from .radial_jet import jn_slope
-
-                    jet = length, jn_slope(self.radial_basis, length).to(radial)
+                    jet = (
+                        length,
+                        self.radial_basis.radial_fn(length.detach(), derivative=1).to(
+                            radial
+                        ),
+                    )
                 degree_embedding = (
                     self.edge_embedding
                     if self.radial_projection == "composed"

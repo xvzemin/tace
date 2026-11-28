@@ -194,6 +194,10 @@ class SphericalTACE(torch.nn.Module):
                 interaction_type=cfg["special"]["direct_hessian"]["interaction_type"],
                 mlp_type=cfg["mlp_type"],
             )
+            if self.representation.radial_basis.scales_conv_weights:
+                self.pair_representation.radial_basis.distance_transform = (
+                    self.representation.radial_basis.distance_transform
+                )
 
         # === Readout ===
         if self.representation.use_dens:

@@ -79,7 +79,7 @@ class SpacePhysicalBasis(torch.nn.Module):
         Number of radial modes per degree, instead of an eigenvalue threshold.
     max_eigenvalue : float, optional
         Inclusive threshold in the tabulated dimensionless spectrum. Defaults
-        to the eighth degree-zero eigenvalue.
+        to the eighth degree-zero eigenvalue rounded up to an integer.
     use_interpolation : bool, optional
         Evaluate cubic Hermite splines instead of the full trigonometric expansion.
 
@@ -98,9 +98,9 @@ class SpacePhysicalBasis(torch.nn.Module):
         use_interpolation: bool = False,
     ) -> None:
         super().__init__()
-        from .radial import DEFAULT_RADIAL_MODES, check_radial_selection
+        from .radial import RadialBasis
 
-        check_radial_selection(num_basis, max_eigenvalue)
+        RadialBasis.check_radial_selection(num_basis, max_eigenvalue)
         data = space_spectrum()
         if not isinstance(lmax, int) or not 0 <= lmax <= data.l_max:
             raise ValueError(f"spb requires 0 <= lmax <= {data.l_max}.")
@@ -108,9 +108,7 @@ class SpacePhysicalBasis(torch.nn.Module):
             raise ValueError("use_interpolation must be a boolean.")
         if num_basis is None:
             limit = (
-                data.E_ln[0, DEFAULT_RADIAL_MODES - 1]
-                if max_eigenvalue is None
-                else max_eigenvalue
+                math.ceil(data.E_ln[0, 7]) if max_eigenvalue is None else max_eigenvalue
             )
             minimum = float(data.E_ln[: lmax + 1, 0].max())
             if limit < minimum:
@@ -249,7 +247,7 @@ class ExpWeightedjnSphericalBesselBasis(torch.nn.Module):
         Number of modes for each degree.
     max_eigenvalue : float, optional
         Inclusive threshold in the shared dimensionless spectrum. Defaults to
-        the eighth degree-zero eigenvalue.
+        the eighth degree-zero eigenvalue rounded up to an integer.
 
     Examples
     --------
@@ -266,9 +264,9 @@ class ExpWeightedjnSphericalBesselBasis(torch.nn.Module):
         max_eigenvalue: float | None = None,
     ) -> None:
         super().__init__()
-        from .radial import DEFAULT_RADIAL_MODES, check_radial_selection
+        from .radial import RadialBasis
 
-        check_radial_selection(num_basis, max_eigenvalue)
+        RadialBasis.check_radial_selection(num_basis, max_eigenvalue)
         if (
             not math.isfinite(cutoff)
             or cutoff <= 0
@@ -307,7 +305,7 @@ class ExpWeightedjnSphericalBesselBasis(torch.nn.Module):
             values, rows = radial_spectrum(self.cutoff, l)
             if num_basis is None:
                 if l == 0 and limit is None:
-                    limit = values[DEFAULT_RADIAL_MODES - 1]
+                    limit = math.ceil(values[7])
                 n = int(np.searchsorted(values, limit, side="right"))
                 if not n:
                     raise ValueError(

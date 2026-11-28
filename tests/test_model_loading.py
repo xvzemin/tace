@@ -1786,6 +1786,7 @@ def test_spectral_radial_convolution(
     radial = dict(
         radial_basis=basis,
         use_interpolation=interpolate,
+        trainable=basis == "jn" and interaction in ("cgtp", "o2_cgtp"),
     )
     if basis == "spb":
         pytest.importorskip("physical_basis")
@@ -1807,7 +1808,9 @@ def test_spectral_radial_convolution(
         p = [
             v
             for name, v in m.named_parameters()
-            if "edge_info." in name or "representation.edge_embedding." in name
+            if "edge_info." in name
+            or "representation.edge_embedding." in name
+            or name.endswith("radial_fn.zeros")
         ]
         assert p
         return [y[k] for k in keys], torch.autograd.grad(y["forces"].square().sum(), p)
@@ -1959,6 +1962,107 @@ def test_cutoff_element_weights(embedding, double_precision, monkeypatch):
         layer.rejector.register_forward_pre_hook(check)
     evaluate(model)
     assert not expected
+
+
+@pytest.mark.parametrize(
+    "interaction,embedding,norm,pre_cutoff,basis",
+    [
+        ("cgtp", "element2", "cutoff", False, "j0"),
+        ("co3", "element", "density", False, "jn"),
+        ("o2_cgtp", "identity", "avg_num_neighbors", True, "j0"),
+        ("nonlinear_ictd", "element2", "cutoff", False, "j0"),
+    ],
+)
+def test_attenuation_final_weights(
+    interaction, embedding, norm, pre_cutoff, basis, double_precision, monkeypatch
+):
+    from tace.models.radial import AttenuationTransform
+    from tace.models.spherical.inter import O2CgtpInteraction
+
+    monkeypatch.setenv("TACE_USE_EQX", "0")
+    options = dict(edge_embedding=embedding, scatter_norm=norm, mlp_type="mlp_v2")
+    radial = dict(radial_basis=basis, apply_cutoff=pre_cutoff, bias=True)
+    reference = make_model(interaction, radial=radial, **options).train()
+    rep = reference.readout_fn.representation
+    with torch.no_grad():
+        for table in rep.edge_embedding.parameters():
+            table.normal_(std=0.3)
+        for layer in rep.interactions:
+            for name, param in layer.edge_info.named_parameters():
+                if name.endswith("bias"):
+                    param.fill_(0.2)
+    attenuation = AttenuationTransform().to(DEVICE)
+    factors = []
+
+    def geometry(module, args):
+        data, graph = args
+        factors[:] = [
+            attenuation(
+                graph.edge_length,
+                graph.node_type,
+                data["edge_index"],
+                module.atomic_numbers,
+            )
+        ]
+
+    def multiply_weights(slot):
+        def multiply(module, args):
+            values = list(args)
+            values[slot] = values[slot] * factors[0]
+            return tuple(values)
+
+        return multiply
+
+    rep.register_forward_pre_hook(geometry)
+    for layer in rep.interactions:
+        slot = 1 if isinstance(layer, O2CgtpInteraction) else 2
+        layer.rejector.register_forward_pre_hook(multiply_weights(slot))
+
+    def result(model, exponents):
+        out = evaluate(model)
+        params = [
+            v
+            for k, v in model.named_parameters()
+            if "edge_info." in k or "representation.edge_embedding." in k
+        ]
+        grads = torch.autograd.grad(out["forces"].square().sum(), [exponents, *params])
+        assert torch.all(grads[0] != 0)
+        return [out[k] for k in ("energy", "forces", "stress")], grads
+
+    expected = result(reference, attenuation.raw_exponents)
+    for enabled, memory_first in [("0", "0"), ("1", "0"), ("1", "1")]:
+        monkeypatch.setenv("TACE_USE_EQX", enabled)
+        monkeypatch.setenv("TACE_MEMORY_FIRST", memory_first)
+        actual = make_model(
+            interaction,
+            radial=dict(radial, distance_transform="Attenuation"),
+            **options,
+        ).train()
+        missing, extra = actual.load_state_dict(reference.state_dict(), strict=False)
+        assert (
+            not extra
+            and len(missing) == 2
+            and all(".distance_transform." in k for k in missing)
+        )
+        transform = actual.readout_fn.representation.radial_basis.distance_transform
+        rows = []
+        transform.register_forward_pre_hook(
+            lambda module, args: rows.append(args[0].size(0))
+        )
+        torch.testing.assert_close(
+            result(actual, transform.raw_exponents), expected, rtol=1e-8, atol=1e-10
+        )
+        assert rows == [3 if actual.uses_reciprocal_weights() else 6]
+
+
+@pytest.mark.parametrize(
+    "interaction", ["uv_o2", "uu_o2", "so2", "uv_o2_mag", "w6j_mag"]
+)
+def test_attenuation_requires_cgtp(interaction, double_precision):
+    with pytest.raises(RuntimeError) as error:
+        make_model(interaction, radial={"distance_transform": "Attenuation"})
+    assert isinstance(error.value.__cause__, ValueError)
+    assert f"layer 2 uses '{interaction}'" in str(error.value.__cause__)
 
 
 @pytest.mark.parametrize("product", ["nonlinear_cgtp", "nonlinear_ictd"])

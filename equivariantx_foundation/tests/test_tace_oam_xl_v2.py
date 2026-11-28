@@ -571,6 +571,7 @@ def test_spectral_radial_conversion(
         radial_basis=dict(
             radial_basis=basis,
             max_eigenvalue=None if basis in ("spb", "ejn") else 6.0,
+            trainable=basis == "jn" and projection == "individual",
             use_interpolation=interpolate,
         ),
     )
@@ -594,6 +595,29 @@ def test_reciprocal_spectral_conversion(monkeypatch, embedding, topology, radial
         bias=False,
         layers=3,
         radial_jets=radial_jets,
+    )
+
+
+@pytest.mark.parametrize(
+    "mode,norm,embedding,basis,jets",
+    [
+        ("stream", "density", "element2", "j0", False),
+        ("materialize", "cutoff", "element", "jn", True),
+    ],
+)
+def test_attenuation_conversion(monkeypatch, mode, norm, embedding, basis, jets):
+    check_conversion(
+        monkeypatch,
+        mode,
+        norm,
+        embedding,
+        "individual",
+        "pairs",
+        "cgtp",
+        radial_basis=dict(
+            radial_basis=basis, max_eigenvalue=8.0, distance_transform="Attenuation"
+        ),
+        radial_jets=jets,
     )
 
 

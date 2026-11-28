@@ -5,389 +5,38 @@
 
 import math
 import re
-from functools import lru_cache
 from typing import Union
 
 import ase.data
-import numpy as np
 import torch
-from scipy.optimize import brentq
-from scipy.special import spherical_jn
 
+from equivariantx.nn import SphericalBesselBasis
 from tace.utils.torch_scatter import scatter_sum
 
 from .physical_basis import ExpWeightedjnSphericalBesselBasis, SpacePhysicalBasis
 
-DEFAULT_RADIAL_MODES = 8
 
-
-class j0SphericalBesselBasis(torch.nn.Module):
-    """The Bessel Basis is proposed in the DimeNet: https://www.cs.cit.tum.de/daml/dimenet/"""
-
-    def __init__(
-        self, cutoff: float = 6.0, num_basis: int = 8, trainable: bool = False
-    ) -> None:
-        super().__init__()
-        self.num_basis = num_basis
-        bessel_roots = (
-            math.pi
-            / cutoff
-            * torch.linspace(
-                start=1.0,
-                end=num_basis,
-                steps=num_basis,
-                dtype=torch.float64,
-            )
-        )
-        if trainable:
-            self.bessel_weights = torch.nn.Parameter(bessel_roots)
-        else:
-            self.register_buffer("bessel_weights", bessel_roots)
-
-        self.register_buffer(
-            "cutoff", torch.tensor(cutoff, dtype=torch.float64)
-        )
-        self.register_buffer(
-            "prefactor",
-            torch.tensor(math.sqrt(2.0 / cutoff), dtype=torch.float64),
-        )
-
+class jnSphericalBesselBasis(SphericalBesselBasis):
     def forward(
-        self, r: torch.Tensor, node_type: torch.Tensor, edge_index: torch.Tensor
-    ) -> torch.Tensor:  # [..., 1]
-        basis = self.bessel_weights * torch.sinc((self.bessel_weights / math.pi) * r)
-        return self.prefactor * basis
-    
-    def __repr__(self):
-        return (
-            f"{self.__class__.__name__}(cutoff={self.cutoff}, num_basis={self.num_basis}, "
-            f"trainable={self.bessel_weights.requires_grad})"
-        )
-
-
-def compute_jn_zeros(n: int, k: int) -> np.ndarray:
-    """Return the first ``k`` positive zeros of the spherical Bessel function."""
-    if not isinstance(n, int) or n < 0:
-        raise ValueError("n must be a nonnegative integer.")
-    if not isinstance(k, int) or k <= 0:
-        raise ValueError("k must be a positive integer.")
-    if n == 0:
-        return np.arange(1, k + 1, dtype=np.float64) * math.pi
-
-    # The first zero exceeds n, and consecutive positive zeros are more than pi apart.
-    zeros = []
-    left = float(n)
-    value = spherical_jn(n, left)
-    while len(zeros) < k:
-        right = left + math.pi
-        next_value = spherical_jn(n, right)
-        if value * next_value < 0 or next_value == 0:
-            zeros.append(
-                brentq(lambda x: spherical_jn(n, x), left, right, xtol=1e-14)
-            )
-        left, value = right, next_value
-    return np.array(zeros, dtype=np.float64)
-
-
-def check_radial_selection(
-    num_basis: int | list[int] | tuple[int, ...] | None,
-    max_eigenvalue: float | None,
-) -> None:
-    """Validate the choice between explicit mode counts and a spectral cutoff."""
-    if max_eigenvalue is None:
-        return
-    if num_basis is not None:
-        raise ValueError("Specify only one of num_radial_basis and max_eigenvalue.")
-    if (
-        isinstance(max_eigenvalue, bool)
-        or not isinstance(max_eigenvalue, (int, float))
-        or not math.isfinite(max_eigenvalue)
-        or max_eigenvalue <= 0
-    ):
-        raise ValueError("max_eigenvalue must be a finite positive number.")
-
-
-def bessel_mode_counts(
-    cutoff: float, degrees: range | tuple[int, ...], max_eigenvalue: float | None
-) -> tuple[int, ...]:
-    """Count Dirichlet modes with squared wave number at most the threshold."""
-    if not math.isfinite(cutoff) or cutoff <= 0:
-        raise ValueError("cutoff must be positive and finite.")
-    limit = max_eigenvalue
-    if limit is None:
-        wave_number = DEFAULT_RADIAL_MODES * math.pi / cutoff
-        limit = wave_number * wave_number
-    # z(l,k) >= k*pi. One extra candidate avoids rounding a boundary down.
-    candidates = math.floor(cutoff * math.sqrt(limit) / math.pi) + 1
-    counts = []
-    for degree in degrees:
-        spectrum = (compute_jn_zeros(degree, candidates) / cutoff) ** 2
-        count = int(np.searchsorted(spectrum, limit, side="right"))
-        if not count:
-            raise ValueError(
-                f"max_eigenvalue={limit:g} leaves degree {degree} empty at cutoff="
-                f"{cutoff:g}; the lowest eigenvalue is {spectrum[0]:.17g}."
-            )
-        counts.append(count)
-    return tuple(counts)
-
-
-@lru_cache(maxsize=None)
-def spherical_bessel_parameters(n: int, derivative: int):
-    """Construct the power series and neighboring-order derivative coefficients."""
-    highest = n + derivative
-    limit = min(max(highest, 1), math.sqrt(8 * n + 12))
-    start = max(0, (derivative - n + 1) // 2)
-    power = n + 2 * start - derivative
-    numerator = math.prod(range(power + 1, n + 2 * start + 1))
-    denominator = (
-        2**start * math.factorial(start) * math.prod(range(1, 2 * n + 2 * start + 2, 2))
-    )
-    scale = (
-        math.exp((math.log(denominator) - math.log(numerator)) / power)
-        if power
-        else 1.0
-    )
-    amplitude = (-1) ** start * (1.0 if power else numerator / denominator)
-    coefficients = [1.0]
-    term = 1.0
-    k = start
-    while True:
-        degree = n + 2 * k
-        ratio = (
-            -(degree + 2)
-            * (degree + 1)
-            / (
-                2
-                * (k + 1)
-                * (n + degree + 3)
-                * (degree + 2 - derivative)
-                * (degree + 1 - derivative)
-            )
-        )
-        term *= abs(ratio) * limit**2
-        if term < 1e-18:
-            break
-        coefficients.append(coefficients[-1] * ratio)
-        k += 1
-
-    # j_0' = -j_1; j_n' = (n*j_{n-1} - (n+1)*j_{n+1}) / (2*n+1).
-    weights = {n: 1.0}
-    for _ in range(derivative):
-        terms = {}
-        for degree, weight in weights.items():
-            if degree:
-                terms.setdefault(degree - 1, []).append(
-                    weight * degree / (2 * degree + 1)
-                )
-                weight *= (degree + 1) / (2 * degree + 1)
-            terms.setdefault(degree + 1, []).append(-weight)
-        weights = {degree: math.fsum(values) for degree, values in terms.items()}
-    steps = highest + 32 + math.ceil(8 * highest ** (1 / 3)) if highest > limit else 0
-    return limit, power, scale, amplitude, tuple(coefficients), weights, steps
-
-
-@torch.compiler.allow_in_graph
-class SphericalBesselJn(torch.autograd.Function):
-    """Evaluate spherical Bessel functions with recursive analytic derivatives."""
-
-    generate_vmap_rule = True
-
-    @staticmethod
-    def forward(
-        n: int, derivative: int, x: torch.Tensor, parameters: tuple
+        self,
+        r: torch.Tensor,
+        node_type: torch.Tensor | None = None,
+        edge_index: torch.Tensor | None = None,
+        *,
+        derivative: int = 0,
     ) -> torch.Tensor:
-        limit, power, scale, amplitude, coefficients, weights, steps = (
-            parameters[derivative]
-            if derivative < len(parameters)
-            else spherical_bessel_parameters(n, derivative)
-        )
-        absolute = x.abs()
-        small = absolute <= limit
-        argument = torch.where(small, x, 0.0)
-        squared = argument.square()
-        series = torch.full_like(x, coefficients[-1])
-        for coefficient in reversed(coefficients[:-1]):
-            series = series * squared + coefficient
-        if power:
-            series = (argument / scale).pow(power) * series
-        series = amplitude * series
-
-        highest = n + derivative
-        # Keep inactive branches finite, including at zero.
-        argument = torch.where(absolute > max(highest, limit), x, max(highest, limit))
-        previous = argument.sin() / argument
-        result = weights.get(0, 0.0) * previous
-        if highest:
-            current = (previous - argument.cos()) / argument
-            if 1 in weights:
-                result = result + weights[1] * current
-            for k in range(1, highest):
-                previous, current = current, (2 * k + 1) / argument * current - previous
-                if k + 1 in weights:
-                    result = result + weights[k + 1] * current
-
-        if highest > limit:
-            middle = (~small) & (absolute <= highest)
-            argument = torch.where(middle, x, limit)
-            previous = torch.zeros_like(argument)
-            value = torch.ones_like(argument)
-            target = torch.zeros_like(argument)
-            # Start above the turning region, whose width grows as highest**(1/3).
-            for k in range(steps, 0, -1):
-                previous, value = value, (2 * k + 1) / argument * value - previous
-                if k - 1 in weights:
-                    target = target + weights[k - 1] * value
-                if k % 16 == 0 or k == 1:
-                    scale = torch.maximum(value.abs(), previous.abs()).clamp_min(1.0)
-                    value, previous, target = (
-                        value / scale,
-                        previous / scale,
-                        target / scale,
-                    )
-            j0 = argument.sin() / argument
-            j1 = (j0 - argument.cos()) / argument
-            # Normalize with two orders to remain stable at zeros of either one.
-            descending = (
-                target
-                * (j0 * value + j1 * previous)
-                / (value.square() + previous.square())
-            )
-            result = torch.where(middle, descending, result)
-        return torch.where(small, series, result)
-
-    @staticmethod
-    def setup_context(ctx, inputs, output):
-        ctx.n, ctx.derivative, x, ctx.parameters = inputs
-        ctx.save_for_backward(x)
-        ctx.save_for_forward(x)
-
-    @staticmethod
-    def backward(ctx, gradient):
-        (x,) = ctx.saved_tensors
-        derivative = SphericalBesselJn.apply(
-            ctx.n, ctx.derivative + 1, x, ctx.parameters
-        )
-        return None, None, gradient * derivative, None
-
-    @staticmethod
-    def jvp(ctx, n_tangent, derivative_tangent, tangent, parameters_tangent):
-        (x,) = ctx.saved_tensors
-        return tangent * SphericalBesselJn.apply(
-            ctx.n, ctx.derivative + 1, x, ctx.parameters
-        )
+        return super().forward(r, derivative=derivative)
 
 
-def spherical_bessel_jn(n: int, x: torch.Tensor) -> torch.Tensor:
-    """Evaluate a spherical Bessel function with analytic derivatives.
-
-    Parameters
-    ----------
-    n : int
-        Nonnegative order.
-    x : torch.Tensor
-        Real arguments in double precision.
-    """
-    return SphericalBesselJn.apply(n, 0, x, ())
-
-
-class jnSphericalBesselBasis(torch.nn.Module):
-    """Spherical Bessel radial basis, normalized with the measure ``r**2 dr``.
-
-    Parameters
-    ----------
-    cutoff : float
-        Positive radial cutoff.
-    order : int or list of int
-        Nonnegative orders, in output order.
-    num_basis : int or list of int
-        Number of positive zeros for each order.
-    trainable : bool
-        Whether to optimize the zeros. Normalization retains its initial value.
-    """
-
+class j0SphericalBesselBasis(jnSphericalBesselBasis):
     def __init__(
         self,
         cutoff: float = 6.0,
-        order: Union[int, list[int]] = 0,
-        num_basis: Union[int, list[int]] = 8,
-        trainable: bool = False,
-    ) -> None:
-        super().__init__()
-        if not math.isfinite(cutoff) or cutoff <= 0:
-            raise ValueError("cutoff must be positive and finite.")
-        order = [order] if isinstance(order, int) else order
-        num_basis = [num_basis] if isinstance(num_basis, int) else num_basis
-        if not isinstance(order, list) or not order or not all(
-            isinstance(n, int) and n >= 0 for n in order
-        ):
-            raise ValueError("order must be a nonnegative integer or a nonempty list of them.")
-        if not isinstance(num_basis, list) or not num_basis or not all(
-            isinstance(k, int) and k > 0 for k in num_basis
-        ):
-            raise ValueError("num_basis must be a positive integer or a nonempty list of them.")
-        if len(order) != len(num_basis):
-            raise ValueError("order and num_basis must have the same length.")
-
-        zeros = [compute_jn_zeros(n, k) for n, k in zip(order, num_basis)]
-        normalizer = np.concatenate(
-            [
-                math.sqrt(2.0 / cutoff**3) / np.abs(spherical_jn(n + 1, z))
-                for n, z in zip(order, zeros)
-            ]
-        )
-        self.register_buffer(
-            "normalizer",
-            torch.tensor(normalizer, dtype=torch.float64).unsqueeze(0),
-        )
-        zeros = torch.tensor(
-            np.concatenate(zeros), dtype=torch.float64
-        ).unsqueeze(0)
-        if trainable:
-            self.zeros = torch.nn.Parameter(zeros)
-        else:
-            self.register_buffer("zeros", zeros)
-        self.register_buffer(
-            "cutoff", torch.tensor(cutoff, dtype=torch.float64)
-        )
-        self.order = list(order)
-        self.num_zero = list(num_basis)
-        # Prepare coefficients for values, forces and force-loss gradients.
-        # Python constants retain double precision when the module changes dtype.
-        self.bessel_parameters = tuple(
-            tuple(spherical_bessel_parameters(n, derivative) for derivative in range(3))
-            for n in self.order
-        )
-
-    def forward(
-        self, r: torch.Tensor, node_type: torch.Tensor, edge_index: torch.Tensor
-    ) -> torch.Tensor:
-        argument = self.zeros.to(torch.float64) * (
-            r.to(torch.float64) / self.cutoff.to(torch.float64)
-        )
-        if len(self.order) == 1:
-            basis = SphericalBesselJn.apply(
-                self.order[0], 0, argument, self.bessel_parameters[0]
-            )
-        else:
-            basis = torch.cat(
-                [
-                    SphericalBesselJn.apply(n, 0, x, parameters)
-                    for n, x, parameters in zip(
-                        self.order,
-                        argument.split(self.num_zero, dim=-1),
-                        self.bessel_parameters,
-                    )
-                ],
-                dim=-1,
-            )
-        return (basis * self.normalizer.to(torch.float64)).to(r.dtype)
-
-    def extra_repr(self):
-        return (
-            f"cutoff={self.cutoff.item()}, order={self.order}, num_basis={self.num_zero}, "
-            f"trainable={self.zeros.requires_grad}"
-        )
+        num_basis: int | None = None,
+        *,
+        max_eigenvalue: float | None = None,
+    ):
+        super().__init__(cutoff, 0, num_basis, max_eigenvalue=max_eigenvalue)
 
 
 class GaussianBasis(torch.nn.Module):
@@ -816,6 +465,47 @@ class SoftTransform(torch.nn.Module):
         return f"{self.__class__.__name__}(a={self.a.item()}, b={self.b.item()})"
 
 
+class AttenuationTransform(torch.nn.Module):
+    """
+    Based on https://arxiv.org/abs/2601.15492
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_buffer(
+            "covalent_radii", torch.tensor(ase.data.covalent_radii, dtype=torch.float64)
+        )
+        self.raw_exponents = torch.nn.Parameter(
+            torch.tensor([-15.2013, 3.2139], dtype=torch.float64)
+        )
+
+    def forward(
+        self,
+        edge_length: torch.Tensor,
+        node_type: torch.Tensor,
+        edge_index: torch.Tensor,
+        atomic_numbers: torch.Tensor,
+    ) -> torch.Tensor:
+        source, target = edge_index
+        radii = self.covalent_radii[atomic_numbers[node_type]].to(edge_length.dtype)
+        t = edge_length / (radii[source] + radii[target]).reshape_as(edge_length)
+        u, v = torch.nn.functional.softplus(
+            self.raw_exponents.to(edge_length.dtype), beta=0.5
+        ).unbind()
+        p, q = 1 + u, 1 + v
+        a = 2 * (u + v + 2 * u * v) / (p * (p + 1) + q * (q + 1))
+        positive = t > 0
+        t = torch.where(positive, t, 1.0)
+        # Rescale all three terms by the same power so none diverges at the core.
+        shift = torch.where(t < 1, torch.maximum(p, q), 0.0)
+        numerator = a * t.pow(shift)
+        log_t = t.log()
+        value = numerator / (
+            numerator + ((shift - p) * log_t).exp() + ((shift - q) * log_t).exp()
+        )
+        return torch.where(positive, value, 0.0)
+
+
 class ZBLBasis(torch.nn.Module):
     """
     Metal units
@@ -913,13 +603,19 @@ class RadialBasis(torch.nn.Module):
         Interaction radius in angstroms.
     radial_basis : str
         Fixed Bessel order, ``jn``, ``spb``, ``ejn``, or ``gaussian``.
+    distance_transform : str, optional
+        ``Agnesi`` and ``Soft`` transform the input distance.
+        ``Attenuation`` scales the output convolution weights.
     num_basis : int or list of int, optional
         Explicit width, or one width per edge harmonic degree for ``jn``
         and the physical bases. Mutually exclusive with ``max_eigenvalue``.
     max_eigenvalue : float, optional
         Inclusive spectral threshold in inverse square angstroms for the
         unweighted Bessel modes, or dimensionless units for ``spb`` and ``ejn``.
-        The default threshold retains eight degree-zero modes.
+        Defaults to the eighth degree-zero eigenvalue rounded up to an integer.
+    trainable : bool, optional
+        Learn the frequencies of ``jn`` or a positive Bessel order.
+        Standalone ``j0`` and ``bessel`` remain fixed.
     lmax : int
         Maximum edge harmonic degree for degree-specific bases.
     atomic_numbers : list of int, optional
@@ -956,7 +652,7 @@ class RadialBasis(torch.nn.Module):
         self.use_atomic_numbers = radial_basis == "spb" or (
             radial_basis == "ejn" and atomic_numbers is None
         )
-        check_radial_selection(num_basis, max_eigenvalue)
+        self.check_radial_selection(num_basis, max_eigenvalue)
         if use_interpolation and radial_basis != "spb":
             raise ValueError("use_interpolation requires radial_basis='spb'.")
 
@@ -971,7 +667,7 @@ class RadialBasis(torch.nn.Module):
 
         self.widths = None
         if radial_basis in ("spb", "ejn"):
-            if trainable or distance_transform is not None:
+            if trainable or distance_transform not in (None, "Attenuation"):
                 raise ValueError(
                     f"{radial_basis} uses fixed eigenfunctions and its own distance transform."
                 )
@@ -988,42 +684,44 @@ class RadialBasis(torch.nn.Module):
         elif radial_basis == "jn":
             if type(lmax) is not int or lmax < 0:
                 raise ValueError("jn requires a nonnegative integer lmax.")
-            degrees = range(lmax + 1)
-            if num_basis is None:
-                self.widths = bessel_mode_counts(cutoff, degrees, max_eigenvalue)
-            elif (
+            if num_basis is not None and (
                 not isinstance(num_basis, (list, tuple))
-                or len(num_basis) != len(degrees)
-                or any(type(n) is not int or n <= 0 for n in num_basis)
+                or len(num_basis) != lmax + 1
+                or any(type(k) is not int or k <= 0 for k in num_basis)
             ):
                 raise ValueError(
                     "jn requires num_radial_basis to contain lmax + 1 positive integers."
                 )
-            else:
-                self.widths = tuple(num_basis)
-            if trainable or distance_transform is not None:
-                raise ValueError(
-                    "jn requires trainable=false and distance_transform=null."
-                )
             self.radial_fn = jnSphericalBesselBasis(
-                cutoff=cutoff, order=list(degrees), num_basis=list(self.widths)
+                cutoff,
+                tuple(range(lmax + 1)),
+                num_basis,
+                trainable,
+                max_eigenvalue=max_eigenvalue,
             )
-        elif radial_basis == "bessel" or re.fullmatch(r"j(0|[1-9][0-9]*)", radial_basis):
+            self.widths = self.radial_fn.widths
+        elif radial_basis == "bessel" or re.fullmatch(
+            r"j(0|[1-9][0-9]*)", radial_basis
+        ):
             degree = 0 if radial_basis == "bessel" else int(radial_basis[1:])
-            if num_basis is None:
-                (num_basis,) = bessel_mode_counts(cutoff, (degree,), max_eigenvalue)
-            elif type(num_basis) is not int or num_basis <= 0:
+            if num_basis is not None and (type(num_basis) is not int or num_basis <= 0):
                 raise ValueError("num_basis must be a positive integer.")
-            self.radial_fn = (
-                j0SphericalBesselBasis(cutoff, num_basis, trainable)
-                if degree == 0
-                else jnSphericalBesselBasis(cutoff, degree, num_basis, trainable)
-            )
+            if degree == 0:
+                self.radial_fn = j0SphericalBesselBasis(
+                    cutoff, num_basis, max_eigenvalue=max_eigenvalue
+                )
+            else:
+                self.radial_fn = jnSphericalBesselBasis(
+                    cutoff, degree, num_basis, trainable, max_eigenvalue=max_eigenvalue
+                )
+            (num_basis,) = self.radial_fn.widths
         elif radial_basis == "gaussian":
             if max_eigenvalue is not None:
-                raise ValueError("Gaussian basis functions do not have a max_eigenvalue.")
+                raise ValueError(
+                    "Gaussian basis functions do not have a max_eigenvalue."
+                )
             if num_basis is None:
-                num_basis = DEFAULT_RADIAL_MODES
+                num_basis = 8
             elif type(num_basis) is not int or num_basis <= 0:
                 raise ValueError("num_basis must be a positive integer.")
             self.radial_fn = GaussianBasis(
@@ -1036,17 +734,63 @@ class RadialBasis(torch.nn.Module):
 
         if distance_transform == "Agnesi":
             self.distance_transform = AgnesiTransform()
-            self.use_distance_transform = True
         elif distance_transform == "Soft":
             self.distance_transform = SoftTransform()
-            self.use_distance_transform = True
+        elif distance_transform == "Attenuation":
+            self.distance_transform = AttenuationTransform()
         else:
-            self.use_distance_transform = False
+            self.distance_transform = None
 
         self.out_dim = self.num_basis = (
             num_basis if self.widths is None else sum(self.widths)
         )
         self.apply_cutoff = apply_cutoff
+
+    @staticmethod
+    def check_radial_selection(
+        num_basis: int | list[int] | tuple[int, ...] | None,
+        max_eigenvalue: float | None,
+    ) -> None:
+        """Validate the choice between a mode count and a spectral threshold."""
+        if max_eigenvalue is None:
+            return
+        if num_basis is not None:
+            raise ValueError("Specify only one of num_radial_basis and max_eigenvalue.")
+        if (
+            isinstance(max_eigenvalue, bool)
+            or not isinstance(max_eigenvalue, (int, float))
+            or not math.isfinite(max_eigenvalue)
+            or max_eigenvalue <= 0
+        ):
+            raise ValueError("max_eigenvalue must be a finite positive number.")
+
+    @property
+    def use_distance_transform(self) -> bool:
+        return isinstance(self.distance_transform, (AgnesiTransform, SoftTransform))
+
+    @property
+    def scales_conv_weights(self) -> bool:
+        return isinstance(self.distance_transform, AttenuationTransform)
+
+    def conv_weight_scale(
+        self,
+        scale: torch.Tensor | None,
+        edge_length: torch.Tensor,
+        node_type: torch.Tensor,
+        edge_index: torch.Tensor,
+        atomic_numbers: torch.Tensor,
+        dtype: torch.dtype,
+        inverse: torch.Tensor | None = None,
+    ) -> torch.Tensor | None:
+        """Return the final multiplier of the generated convolution weights."""
+        if not self.scales_conv_weights:
+            return scale
+        factor = self.distance_transform(
+            edge_length, node_type, edge_index, atomic_numbers
+        ).to(dtype)
+        if inverse is not None:
+            factor = factor.index_select(0, inverse)
+        return factor if scale is None else scale * factor
 
     def forward(
         self,

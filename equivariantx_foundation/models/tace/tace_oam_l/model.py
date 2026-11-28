@@ -267,6 +267,9 @@ def _validate(rep):
         isinstance(rep, NodeRepresentation), "expected spherical node representation"
     )
     require(
+        not rep.radial_basis.scales_conv_weights, "Attenuation is not a release option"
+    )
+    require(
         plain_element_lookups(rep), "plain node and endpoint embedding lookups required"
     )
     if type(rep) is _OAMLRepresentation:

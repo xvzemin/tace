@@ -118,6 +118,13 @@ class NodeRepresentation(torch.nn.Module):
             INTERACTION[interaction] for interaction in atomic_basis["type"]
         ]
         equivalent_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
+        if self.radial_basis.scales_conv_weights:
+            for layer, cls in enumerate(interaction_classes):
+                if cls not in equivalent_cgtp:
+                    raise ValueError(
+                        "Attenuation requires cgtp, co3 or o2_cgtp; "
+                        f"layer {layer + 1} uses {atomic_basis['type'][layer]!r}."
+                    )
         if widths is not None and any(
             cls not in equivalent_cgtp for cls in interaction_classes
         ):
@@ -647,6 +654,16 @@ class NodeRepresentation(torch.nn.Module):
         edge_attrs = edge_attrs.to(self.model_dtype)
         if edge_cutoff is not None:
             edge_cutoff = edge_cutoff.to(self.model_dtype)
+        if self.radial_basis.scales_conv_weights:
+            message_cutoff = self.radial_basis.conv_weight_scale(
+                message_cutoff if self.use_cutoff_scatter_norm else edge_cutoff,
+                radial_length,
+                node_type,
+                radial_index,
+                self.atomic_numbers,
+                self.model_dtype,
+                None if pairs is None else pairs.inverse,
+            )
         if cartesian_edge_attrs is not None:
             cartesian_edge_attrs = cartesian_edge_attrs.to(self.model_dtype)
         if isinstance(edge_wigner, dict):
@@ -940,6 +957,8 @@ class PairRepresentation(torch.nn.Module):
             max_eigenvalue=radial_basis["max_eigenvalue"],
             use_interpolation=radial_basis["use_interpolation"],
         )
+        if self.radial_basis.scales_conv_weights and interaction_type != "cgtp":
+            raise ValueError("Attenuation requires a cgtp pair interaction.")
         if self.radial_basis.widths is not None and interaction_type != "cgtp":
             raise ValueError(
                 f"{radial_basis['radial_basis']} requires a cgtp pair interaction."
@@ -1033,7 +1052,14 @@ class PairRepresentation(torch.nn.Module):
             edge_index,
             edge_radial_basis,
             edge_attrs,
-            edge_cutoff.to(model_dtype),
+            self.radial_basis.conv_weight_scale(
+                edge_cutoff.to(model_dtype),
+                edge_length,
+                node_type,
+                edge_index,
+                atomic_numbers,
+                model_dtype,
+            ),
             edge_wigner,
             node_type,
         )

@@ -10,7 +10,7 @@ from fnmatch import fnmatchcase
 import torch
 from e3nn.nn import BatchNorm
 
-from equivariantx.nn import EquivariantLayerNorm
+from equivariantx.nn import EquivariantLayerNorm, SphericalBesselBasis
 from equivariantx.utils.autograd import clip_gradient_norm as clip_gradient_norm
 from tace.models.blocks import ScaleShift
 from tace.models.linear import (
@@ -26,8 +26,6 @@ from tace.models.radial import (
     RadialBasis,
     SoftTransform,
     ZBLBasis,
-    j0SphericalBesselBasis,
-    jnSphericalBesselBasis,
 )
 from tace.models.spherical.base import ReadOut
 from tace.models.spherical.mtace import MagneticBasis
@@ -58,8 +56,7 @@ NO_WEIGHT_DECAY_MODULES = (
     AgnesiTransform,
     SoftTransform,
     RadialBasis,
-    j0SphericalBesselBasis,
-    jnSphericalBesselBasis,
+    SphericalBesselBasis,
     MagneticBasis,
     ZBLBasis,
     UncertaintyLoss,
@@ -138,8 +135,7 @@ NO_MUON_MODULES = (
     AgnesiTransform,
     SoftTransform,
     RadialBasis,
-    j0SphericalBesselBasis,
-    jnSphericalBesselBasis,
+    SphericalBesselBasis,
     MagneticBasis,
     ZBLBasis,
     UncertaintyLoss,
@@ -205,8 +201,6 @@ PARAMETER_RULES = {
         "alpha": "adam",
         "beta": "adam",
     },
-    "tace.models.radial.j0SphericalBesselBasis": {"bessel_weights": "adam"},
-    "tace.models.radial.jnSphericalBesselBasis": {"zeros": "adam"},
     MaceACE: {"weight": "batched_matrix"},
     "tace.models.spherical.symmetric_contraction.Contraction": {
         "weights_max": "batched_matrix",
