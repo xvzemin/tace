@@ -507,23 +507,44 @@ class AttenuationTransform(torch.nn.Module):
 
 
 class ZBLBasis(torch.nn.Module):
-    """
-    Metal units
-    From LAMMPS pair_zbl_const.h
+    """Per-atom screened nuclear repulsion in eV.
+
+    Parameters
+    ----------
+    cutoff_fn : str
+        Envelope evaluated at the sum of the two covalent radii.
+    trainable : bool, optional
+        Use the fitted-mode initialization and learn the two screening-length
+        parameters, four weights and four decay rates. Defaults to fixed ZBL.
+    p : int, optional
+        Power of the polynomial cutoff.
+
+    Examples
+    --------
+    >>> zbl = ZBLBasis("c2poly", trainable=True)
+    >>> sum(parameter.numel() for parameter in zbl.parameters())
+    10
     """
 
     p: torch.Tensor
     geometry_precision = True
+    # (name, fixed value, trainable initial value or None to keep fixed)
+    screening_parameters = (
+        ("c", (0.1818, 0.5099, 0.2802, 0.02817), (0.1663,) * 4),
+        ("a_exp", 0.300, 0.0842),
+        ("a_prefactor", 0.4543, 0.4546),
+        ("decay_rates", (3.2, 0.9423, 0.4028, 0.2016), (0.0354,) * 4),
+    )
 
     def __init__(self, cutoff_fn: str, trainable: bool = False, p: int = 5):
         super().__init__()
-        # Pre-calculate the p coefficients for the ZBL potential
-        self.register_buffer(
-            "c",
-            torch.tensor(
-                [0.1818, 0.5099, 0.2802, 0.02817], dtype=torch.float64
-            ),
-        )
+        for name, fixed, fitted in self.screening_parameters:
+            learn = trainable and fitted is not None
+            value = torch.tensor(fitted if learn else fixed, dtype=torch.float64)
+            if learn:
+                self.register_parameter(name, torch.nn.Parameter(value))
+            else:
+                self.register_buffer(name, value, persistent=name != "decay_rates")
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
         self.polynomial_power = int(p)
         self.register_buffer(
@@ -533,15 +554,6 @@ class ZBLBasis(torch.nn.Module):
                 dtype=torch.float64,
             ),
         )
-        if trainable:
-            self.a_exp = torch.nn.Parameter(torch.tensor(0.300, dtype=torch.float64))
-            self.a_prefactor = torch.nn.Parameter(
-                torch.tensor(0.4543, dtype=torch.float64)
-            )
-        else:
-            self.register_buffer("a_exp", torch.tensor(0.300, dtype=torch.float64))
-            self.register_buffer("a_prefactor", torch.tensor(0.4543, dtype=torch.float64))
-
         self.is_polynomial_cutoff = False
         if cutoff_fn == "mollifier":
             self.cutoff_fn = MollifierCutoff.calculate_envelope
@@ -566,6 +578,7 @@ class ZBLBasis(torch.nn.Module):
         node_atomic_numbers = atomic_numbers[node_type].unsqueeze(-1)
         Z_u = node_atomic_numbers[source]
         Z_v = node_atomic_numbers[target]
+        x = x.reshape_as(Z_u)
         r_max = self.covalent_radii[Z_u] + self.covalent_radii[Z_v]
         Z_u = Z_u.to(dtype=x.dtype)
         Z_v = Z_v.to(dtype=x.dtype)
@@ -575,11 +588,8 @@ class ZBLBasis(torch.nn.Module):
             / (torch.pow(Z_u, self.a_exp) + torch.pow(Z_v, self.a_exp))
         )
         r_over_a = x / a
-        phi = (
-            self.c[0] * torch.exp(-3.2 * r_over_a)
-            + self.c[1] * torch.exp(-0.9423 * r_over_a)
-            + self.c[2] * torch.exp(-0.4028 * r_over_a)
-            + self.c[3] * torch.exp(-0.2016 * r_over_a)
+        phi = sum(
+            c * torch.exp(-rate * r_over_a) for c, rate in zip(self.c, self.decay_rates)
         )
         v_edges = (14.3996 * Z_u * Z_v) / x * phi
         if self.is_polynomial_cutoff:

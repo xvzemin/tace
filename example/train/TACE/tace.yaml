@@ -473,7 +473,7 @@ model:
     short_range:
       zbl: # metal units
         enable: false    # recommended true
-        trainable: false # recommended always false
+        trainable: false # false: fixed ZBL; true: learn screening length, weights and decay rates
 
     long_range:
       les: # for introduction to the arguments, see the official repo: https://github.com/ChengUCB/les

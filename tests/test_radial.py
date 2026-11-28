@@ -6,6 +6,7 @@ from decimal import Decimal, localcontext
 import numpy as np
 import pytest
 import torch
+from ase.data import covalent_radii
 
 from equivariantx.nn import SphericalBesselBasis
 from equivariantx.nn.bessel import compute_jn_zeros
@@ -342,8 +343,9 @@ def test_polynomial_cutoff_near_boundary(cutoff_cls, order, p):
 
 
 @pytest.mark.parametrize("cutoff_name", ["cosine", "mollifier", "c2poly", "c3poly"])
-def test_zbl_cutoff_boundary(cutoff_name):
-    module = ZBLBasis(cutoff_name)
+@pytest.mark.parametrize("trainable", [False, True])
+def test_zbl_cutoff_boundary(cutoff_name, trainable):
+    module = ZBLBasis(cutoff_name, trainable=trainable)
     cutoff = 2 * module.covalent_radii[1]
     # Edges can be outside the element-dependent ZBL cutoff while still being
     # inside the model's graph cutoff.
@@ -360,6 +362,74 @@ def test_zbl_cutoff_boundary(cutoff_name):
     for order in range(6):
         energy = torch.autograd.grad(energy.sum(), r, create_graph=True)[0]
         assert torch.equal(energy, torch.zeros_like(energy)), order
+
+
+@pytest.mark.parametrize(
+    "name,envelope",
+    [
+        ("cosine", CosineCutoff),
+        ("mollifier", MollifierCutoff),
+        ("c2poly", C2PolynomialCutoff),
+        ("c3poly", C3PolynomialCutoff),
+    ],
+)
+def test_zbl_screening(name, envelope):
+    fixed = ZBLBasis(name)
+    assert not tuple(fixed.parameters())
+    shapes = {
+        "c": (4,),
+        "p": (),
+        "covalent_radii": covalent_radii.shape,
+        "a_exp": (),
+        "a_prefactor": (),
+    }
+    assert {k: v.shape for k, v in fixed.state_dict().items()} == shapes
+
+    module = ZBLBasis(name, trainable=True, p=3)
+    assert {k: v.shape for k, v in module.state_dict().items()} == {
+        **shapes,
+        "decay_rates": (4,),
+    }
+    parameters = dict(module.named_parameters())
+    initial = {
+        "a_prefactor": 0.4546,
+        "a_exp": 0.0842,
+        "c": [0.1663] * 4,
+        "decay_rates": [0.0354] * 4,
+    }
+    assert parameters.keys() == initial.keys()
+    for key, value in initial.items():
+        torch.testing.assert_close(parameters[key], torch.tensor(value), rtol=0, atol=0)
+    # Distinguish the four terms after initialization.
+    with torch.no_grad():
+        module.c.add_(torch.tensor([-0.03, 0.02, 0.01, 0.04]))
+        module.decay_rates.add_(torch.tensor([0.04, 0.1, 0.02, 0.15]))
+    r = torch.tensor([0.65, 1.25], requires_grad=True)
+    atoms = torch.tensor([8, 14])
+    edge_index = torch.tensor([[0, 1, 2, 3], [1, 0, 3, 2]])
+    inputs = (torch.tensor([0, 1, 0, 1]), edge_index, atoms)
+    observed = module(r.repeat_interleave(2)[:, None], *inputs)
+    reference = {k: v.detach().clone().requires_grad_() for k, v in parameters.items()}
+    a = reference["a_prefactor"] * 0.529 / atoms.double().pow(reference["a_exp"]).sum()
+    phi = (reference["c"] * (-r[:, None] / a * reference["decay_rates"]).exp()).sum(-1)
+    cutoff = module.covalent_radii[atoms].sum()
+    fn = (
+        envelope(cutoff.item(), 3)
+        if name in ("c2poly", "c3poly")
+        else envelope(cutoff.item())
+    )
+    pair = 14.3996 * 8 * 14 / r * phi * fn(r)
+    expected = 0.5 * pair.repeat_interleave(2)
+    torch.testing.assert_close(observed, expected)
+    force = -torch.autograd.grad(observed.sum(), r, create_graph=True)[0]
+    force_ref = -torch.autograd.grad(expected.sum(), r, create_graph=True)[0]
+    torch.testing.assert_close(force, force_ref)
+    gradients = torch.autograd.grad(force.square().sum(), tuple(parameters.values()))
+    torch.testing.assert_close(
+        gradients,
+        torch.autograd.grad(force_ref.square().sum(), tuple(reference.values())),
+    )
+    assert all(torch.all(g.isfinite() & (g != 0)) for g in gradients)
 
 
 @pytest.mark.parametrize(
