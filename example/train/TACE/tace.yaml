@@ -443,7 +443,7 @@ model:
       gate_m0: false # always use false, legacy option for whether gating m=0 
 
     product_basis:
-      type: cgtp # str or per-layer list: cgtp, nonlinear_cgtp, mace
+      type: cgtp # str or per-layer list: cgtp, nl_cgtp, mace
       bias: true
       l1l2: null  # [null, <=]
       correlation: 2 # (int) 3 is recommended for 2 layer, 2 is  is recommended for > 2 layer

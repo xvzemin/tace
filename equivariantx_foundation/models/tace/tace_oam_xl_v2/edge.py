@@ -164,9 +164,14 @@ def run_edges(
         )
     if (
         os.environ.get("EQX_XL_SOURCE_VJP", "0") == "1"
-        and roles == {0, 1, 3}
         and len(meta[0]) > 5
-        and meta[0][0][3] == 128
+        and (
+            roles == {0, 1, 3}
+            and meta[0][0][3] == 128
+            or meta[0][0][3] == 256
+            and len(terms) > 1
+            and roles in ({0, 1, 3}, {3})
+        )
         and all(operands[m[1]].shape[0] != 1 for m, _, _ in terms)
         and all(
             complete_weight_columns(metadata, operands[m[1]].shape[1])
@@ -175,13 +180,17 @@ def run_edges(
     ):
         from .source_vjp import source_vjp_edges
 
+        wide = meta[0][0][3] == 256
         return source_vjp_edges(
             metadata,
             program,
             source,
             target,
             operands,
-            grouping="angular",
+            grouping="input" if wide and roles != {3} else "angular",
+            owner=int(wide),
+            row_limit=0 if wide else None,
+            register_limit=255 if wide else None,
             full_row=True,
             radial_scale=radial_scale,
             radial_map=radial_map,
@@ -279,13 +288,9 @@ def run_edges(
 
 
 def scheduled_edges(metadata, program, source, target, operands):
-    """Choose full CSR rows only for the measured force-adjoint program.
-
-    The complete CSR candidate remains separately benchmarkable. Its forward and
-    mixed reverse were slower at train-2 sizes, so those phases use the original
-    shared-path schedule, including all parameter derivatives.
-    """
-    roles = {role for _, _, pairs in parse_metadata(program) for role, _ in pairs}
+    """Select measured native schedules for each differentiated CG program."""
+    terms = parse_metadata(program)
+    roles = {role for _, _, pairs in terms for role, _ in pairs}
     mixed_owner = os.environ.get("EQX_XL_MIXED_OWNER", "off") != "off"
     if (
         (COTANGENT_RESIDENT or mixed_owner)
@@ -299,17 +304,59 @@ def scheduled_edges(metadata, program, source, target, operands):
             from .cotangent import cotangent_edges
 
             return cotangent_edges(metadata, program, source, target, operands)
-    if RECEIVER_PIPELINE != "off" and roles == {4}:
-        from .receiver import receiver_edges
+        if (
+            len(paths) > 5
+            and not parse_metadata(metadata)[2]
+            and len(terms) > 1
+            and all(p[3] == 256 and p[4] == 1 and p[8] >= 0 for p in paths)
+            and all(
+                not operands[m[2]].numel() and operands[m[1]].shape[0] != 1
+                for m, _, _ in terms
+            )
+            and all(
+                complete_weight_columns(metadata, operands[m[1]].shape[1])
+                for m, _, _ in terms
+            )
+        ):
+            from .source_vjp import source_vjp_edges
 
-        paths = parse_metadata(metadata)[0]
-        if paths and all(p[3] == 128 and p[4] == 1 and p[8] >= 0 for p in paths):
+            return source_vjp_edges(
+                metadata,
+                program,
+                source,
+                target,
+                operands,
+                owner=1,
+                grouping="input",
+                full_row=True,
+                row_limit=0,
+                register_limit=255,
+                asynchronous=True,
+            )
+    if RECEIVER_PIPELINE != "off" and roles in ({4}, {3, 4}):
+        from .receiver import receiver_edges, receiver_layout, receiver_tangent
+
+        layout = receiver_layout(metadata)
+        terms = parse_metadata(program)
+        if layout is not None and all(
+            not operands[mapping[2]].numel()
+            and operands[mapping[4]].shape[1] == layout[1]
+            for mapping, _, _ in terms
+        ):
+            channels = layout[0]
             asynchronous = RECEIVER_PIPELINE == "async" or (
-                RECEIVER_PIPELINE == "auto" and len(parse_metadata(program)) == 1
+                RECEIVER_PIPELINE == "auto" and channels == 128 and len(terms) == 1
             )
-            return receiver_edges(
-                metadata, program, source, target, operands, asynchronous
-            )
+            if roles == {4}:
+                return receiver_edges(
+                    metadata, program, source, target, operands, asynchronous
+                )
+            if channels > 128:
+                result = receiver_tangent(
+                    metadata, program, source, target, operands, asynchronous
+                )
+                if result is not None:
+                    return result
     if (
         source.numel() >= 1024 or os.environ.get("EQX_XL_SOURCE_VJP", "0") == "1"
     ) and roles in ({0, 1, 3}, {1, 3}):

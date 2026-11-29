@@ -261,7 +261,10 @@ def test_batched_matrix_plan_lifetime_and_precision(tf32_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_matrix_plan_lifetime(monkeypatch, tf32_precision):
+@pytest.mark.parametrize(
+    "m,n,k", [(128, 5376, 8192), (2560, 256, 6720), (2560, 256, 9408)]
+)
+def test_matrix_plan_lifetime(monkeypatch, tf32_precision, m, n, k):
     import weakref
 
     from equivariantx.ops.common.cuda.graph import retain_constants
@@ -271,20 +274,30 @@ def test_matrix_plan_lifetime(monkeypatch, tf32_precision):
     )
 
     monkeypatch.setenv("EQX_XL_LT_RADIAL", "1")
-    monkeypatch.setenv("EQX_XL_LT_ALGORITHM", "-1")
+    monkeypatch.setenv("EQX_XL_LT_ALGORITHM", "0" if m == 2560 else "-1")
     constants, previous = {}, set(PLANS)
     stream = torch.cuda.Stream()
     with torch.cuda.stream(stream), retain_constants(constants):
-        left = torch.randn(8192, 128, device="cuda").t()
-        right = torch.randn(8192, 5376, device="cuda")
+        left = torch.randn(k, m, device="cuda").t()
+        right = torch.randn(k, n, device="cuda")
         actual = selected_mm(left, right)
         expected = left @ right
         assert (actual - expected).norm() / expected.norm() < 0.001
         assert set(PLANS) == previous
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream, capture_error_mode="thread_local"):
+            actual = selected_mm(left, right)
+        for _ in range(2):
+            left.add_(0.01)
+            right.mul_(0.99)
+            graph.replay()
+            expected = left @ right
+            assert (actual - expected).norm() / expected.norm() < 0.001
         (plan,) = constants.values()
         reference = weakref.ref(plan)
         del plan
         stream.synchronize()
+        del graph
     constants.clear()
     assert reference() is None
 
@@ -422,6 +435,84 @@ def test_capture_reuses_warmup_and_tracks_live_inputs(
     assert len(capture.entries) == 2
     assert capture.pool_resets == int(reset_pool)
     assert "previous_pool" not in capture.constants
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_capture_releases_pool_before_compiling_partial_batch(monkeypatch, cached):
+    import weakref
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for graph recording and replay")
+    joint = pytest.importorskip("tace.models.compile.joint")
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.capture import (
+        CapturedTraining,
+    )
+
+    weight = torch.nn.Parameter(torch.tensor(0.5, device="cuda"))
+    workspace = GradientWorkspace([weight])
+    adapter = SimpleNamespace(prepare_property_data=lambda data: data)
+    references, compiled = [], []
+
+    class ExplicitProgram:
+        def __init__(self, model, loss_fn, batch):
+            count = batch["ptr"].numel() - 1
+            if compiled:
+                assert not capture.entries
+                assert not capture.pending
+                assert not capture.constants
+                assert all(reference() is None for reference in references)
+                assert capture.pool_resets == 1
+            compiled.append(count)
+
+        def __call__(self, batch):
+            if "workspace" not in capture.constants:
+                capture.constants["workspace"] = torch.zeros(1024, device="cuda")
+            positions = batch["positions"]
+            energy = weight.detach() * positions.sum().reshape(1)
+            loss = joint.ParameterLoss.apply(
+                energy.sum(), (positions.sum(),), weight
+            )
+            return {"energy": energy}, loss
+
+    monkeypatch.setattr(joint, "JointTraining", ExplicitProgram)
+    capture = CapturedTraining(
+        adapter,
+        SimpleNamespace(loss_property=["energy"]),
+        workspace,
+        shared_graph_plan=False,
+        defer_new_shapes=True,
+    )
+
+    def batch(graphs):
+        return dict(
+            positions=torch.ones(graphs * 3, 3, device="cuda"),
+            ptr=torch.arange(graphs + 1, device="cuda") * 3,
+            edge_index=torch.zeros(2, 4, device="cuda", dtype=torch.int64),
+            energy=torch.zeros(graphs, device="cuda"),
+        )
+
+    full = batch(4)
+    capture(full)
+    full_program = next(iter(capture.programs.values()))
+    references.extend(
+        (
+            weakref.ref(capture.memory_pool),
+            weakref.ref(capture.constants["workspace"]),
+        )
+    )
+    if cached:
+        capture(full)
+    capture.pending["old_signature"] = None
+    result, loss = capture(batch(2))
+    torch.testing.assert_close(result["energy"], torch.tensor([9.0], device="cuda"))
+    torch.testing.assert_close(weight.grad, torch.tensor(18.0, device="cuda"))
+    assert compiled == [4, 2]
+    assert len(capture.programs) == 2
+    assert full_program in capture.programs.values()
+    assert capture.pool_resets == 1
+    capture(full)
+    assert compiled == [4, 2]
+    torch.testing.assert_close(weight.grad, torch.tensor(36.0, device="cuda"))
 
 
 def test_padding_with_zero_cell_preserves_force_loss_gradients(
@@ -603,6 +694,8 @@ def test_reciprocal_spectral_conversion(monkeypatch, embedding, topology, radial
     [
         ("stream", "density", "element2", "j0", False),
         ("materialize", "cutoff", "element", "jn", True),
+        ("materialize", "cutoff", "element2", "jn", True),
+        ("materialize", "density", "element", "j0", False),
     ],
 )
 def test_attenuation_conversion(monkeypatch, mode, norm, embedding, basis, jets):
@@ -621,6 +714,53 @@ def test_attenuation_conversion(monkeypatch, mode, norm, embedding, basis, jets)
     )
 
 
+@pytest.mark.parametrize("trainable", [False, True])
+def test_zbl_conversion(monkeypatch, trainable):
+    check_conversion(
+        monkeypatch,
+        "materialize",
+        "cutoff",
+        "element",
+        "individual",
+        "pairs",
+        "cgtp",
+        radial_basis=dict(radial_basis="jn", max_eigenvalue=8.0),
+        radial_jets=True,
+        zbl=trainable,
+    )
+
+
+@pytest.mark.parametrize(
+    "layers,channels",
+    [
+        (1, 1),
+        (2, 7),
+        (3, 33),
+        (2, 64),
+        (3, 129),
+        (2, 255),
+        (8, 256),
+        (2, 320),
+        (2, 512),
+    ],
+)
+def test_conversion_variable_shape(monkeypatch, layers, channels):
+    check_conversion(
+        monkeypatch,
+        "materialize",
+        "cutoff",
+        "element",
+        "individual",
+        "pairs",
+        "cgtp",
+        radial_basis=dict(radial_basis="jn", max_eigenvalue=8.0),
+        radial_jets=True,
+        layers=layers,
+        channels=channels,
+        zbl=True,
+    )
+
+
 def check_conversion(
     monkeypatch,
     radial_mode,
@@ -635,6 +775,9 @@ def check_conversion(
     bias=None,
     layers=2,
     radial_jets=False,
+    zbl=None,
+    channels=4,
+    compressed=None,
 ):
     if not torch.version.cuda or not torch.cuda.is_available():
         pytest.skip("CUDA execution")
@@ -652,7 +795,8 @@ def check_conversion(
     )
     monkeypatch.setenv("EQX_XL_ASSOCIATE_NORM", str(int(associate_norm)))
     monkeypatch.setenv(
-        "EQX_XL_COMPRESSED_RADIAL", str(int(topology in ("pairs", "shared")))
+        "EQX_XL_COMPRESSED_RADIAL",
+        str(int(topology in ("pairs", "shared") if compressed is None else compressed)),
     )
     monkeypatch.setenv("EQX_XL_RADIAL_JET", str(int(projection == "jet")))
     previous = torch.get_default_dtype()
@@ -661,7 +805,7 @@ def check_conversion(
         config = deepcopy(DEFAULT_MODEL_CONFIG)
         config.update(
             num_layers=layers,
-            num_channel=4,
+            num_channel=channels,
             Lmax=degree,
             lmax=degree,
             mmax=degree,
@@ -688,7 +832,7 @@ def check_conversion(
             pre_norm_type=pre_norm, final_norm_type=norm_type or "merge_rms_norm"
         )
         config["product_basis"].update(
-            type="nonlinear_cgtp", correlation=2, num_expert=1, num_channel_per_expert=8
+            type="nl_cgtp", correlation=2, num_expert=1, num_channel_per_expert=8
         )
         if bias is not None:
             for name in ("radial_basis", "atomic_basis", "product_basis"):
@@ -696,6 +840,8 @@ def check_conversion(
             config["readout_emlp"]["bias"] = True
         config["readout_emlp"]["hidden"] = [8]
         config["scale_shift"]["enable"] = False
+        if zbl is not None:
+            config["short_range"]["zbl"].update(enable=True, trainable=zbl)
         targets = ["energy", "forces", "stress"]
         config["target_property"] = targets
         stats = [
@@ -771,6 +917,8 @@ def check_conversion(
             "ptr": torch.tensor([0, 3, 4]),
             "fidelity_idx": torch.zeros(2, dtype=torch.int64),
         }
+        if zbl is not None:
+            data["positions"][:3] *= 0.3
         if topology == "empty":
             data["edge_index"] = data["edge_index"][:, :0]
             data["edge_shifts"] = data["edge_shifts"][:0]
@@ -808,6 +956,10 @@ def check_conversion(
             gradients = torch.autograd.grad(
                 loss, tuple(original.values()), allow_unused=True
             )
+            if zbl:
+                for name, gradient in zip(original, gradients):
+                    if ".zbl." in name:
+                        assert gradient is not None and gradient.abs().sum() > 0
             if production and model is candidate:
                 dummy_forces = output["forces"][data["positions"].shape[0] :]
                 torch.testing.assert_close(
@@ -1434,7 +1586,11 @@ def test_parallel_edge_adjoints_cuda(compressed):
 @pytest.mark.parametrize("paired", [False, True])
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.parametrize("roles", [(0, 1), (0, 1, 3)])
-def test_shared_source_adjoints_cuda(monkeypatch, paired, packed, roles):
+@pytest.mark.parametrize("terms", [1, 2])
+@pytest.mark.parametrize("channels", [1, 33, 128, 256, 320])
+def test_shared_source_adjoints_cuda(
+    monkeypatch, paired, packed, roles, terms, channels
+):
     if not torch.cuda.is_available():
         pytest.skip("CUDA required")
     from equivariantx_foundation.models.tace.tace_oam_xl_v2.compressed import (
@@ -1447,7 +1603,7 @@ def test_shared_source_adjoints_cuda(monkeypatch, paired, packed, roles):
     )
 
     torch.manual_seed(155)
-    irreps = o3.Irreps("128x0e+128x1o+128x2e")
+    irreps = o3.Irreps([(channels, (ell, (-1) ** ell)) for ell in range(3)])
     harmonics = o3.Irreps("0e+1o+2e")
     instructions, outputs = [], []
     for i, (_, left) in enumerate(irreps):
@@ -1455,7 +1611,7 @@ def test_shared_source_adjoints_cuda(monkeypatch, paired, packed, roles):
             for output in left * right:
                 if output in [ir for _, ir in irreps]:
                     instructions.append((i, j, len(outputs), "uvu", True))
-                    outputs.append((128, output))
+                    outputs.append((channels, output))
     product = o3.TensorProduct(
         irreps,
         harmonics,
@@ -1481,13 +1637,16 @@ def test_shared_source_adjoints_cuda(monkeypatch, paired, packed, roles):
     operands = [
         torch.randn(shape, device="cuda", dtype=torch.float64) for shape in shapes
     ]
+    if terms == 2:
+        operands.extend(torch.randn_like(value) for value in tuple(operands))
     program = repr(
-        (
+        tuple(
             (
-                (0, 1, 2, 3, 4),
+                (5 * i, 5 * i + 1, 5 * i + 2, 5 * i + 3, 5 * i + 4),
                 False,
                 tuple((role, slot) for slot, role in enumerate(roles)),
-            ),
+            )
+            for i in range(terms)
         )
     )
     results = []
@@ -1841,7 +2000,7 @@ register_runtime_ops()
 register_runtime_ops()
 assert hasattr(torch.ops.eqx_oam_xl, 'edge')
 assert hasattr(torch.ops.eqx_oam_xl, 'linear')
-for name in ('projected_heads', 'split_columns', 'join_columns'):
+for name in ('projected_heads', 'split_columns', 'join_columns', 'weighted_rows'):
     assert hasattr(torch.ops.eqx_oam_xl, name)
 assert 'tace' not in sys.modules
 """,
@@ -2128,3 +2287,486 @@ def test_element_index_replay_and_empty(dtype):
     )
     empty = grouped_sum(base, index[:0], value[:, :0])
     torch.testing.assert_close(empty, base, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("channels", [129, 256])
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("edges", [0, 1057])
+@pytest.mark.parametrize("tangent", [False, True])
+def test_wide_receiver_tangents_cuda(monkeypatch, channels, packed, edges, tangent):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2 import edge
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.cg_convolution import (
+        contraction,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.packed_edge import (
+        pack_edge_metadata,
+    )
+
+    monkeypatch.setattr(edge, "RECEIVER_PIPELINE", "auto")
+    monkeypatch.setenv("EQX_XL_SOURCE_VJP", "1")
+    torch.manual_seed(317)
+    irreps = o3.Irreps([(channels, (ell, (-1) ** ell)) for ell in range(3)])
+    harmonics = o3.Irreps("0e+1o+2e")
+    instructions, outputs = [], []
+    for i, (_, left) in enumerate(irreps):
+        for j, (_, right) in enumerate(harmonics):
+            for output in left * right:
+                if output in [ir for _, ir in irreps]:
+                    instructions.append((i, j, len(outputs), "uvu", True))
+                    outputs.append((channels, output))
+    product = o3.TensorProduct(
+        irreps,
+        harmonics,
+        o3.Irreps(outputs),
+        instructions,
+        internal_weights=False,
+        shared_weights=False,
+    )
+    conv = O3TensorProductConv(product, batch_paths=True).cuda().double()
+    metadata = (
+        pack_edge_metadata(conv.kernel_metadata) if packed else conv.kernel_metadata
+    )
+    indices = torch.randint(6, (2, edges), device="cuda")
+    operands = [
+        torch.randn(shape, device="cuda", dtype=torch.float64)
+        for shape in (
+            (7, irreps.dim),
+            (edges, product.weight_numel),
+            (0, product.weight_numel),
+            (edges, harmonics.dim),
+            (7, conv.output_dim),
+        )
+    ]
+    if tangent:
+        operands.extend(torch.randn_like(operands[i]) for i in (0, 1, 3))
+        program = repr(
+            (
+                ((5, 1, 2, 3, 4), False, ((3, 0), (4, 1))),
+                ((0, 6, 2, 3, 4), False, ((3, 0), (4, 1))),
+                ((0, 1, 2, 7, 4), False, ((4, 1),)),
+            )
+        )
+    else:
+        program = repr((((0, 1, 2, 3, 4), False, ((4, 0),)),))
+    reference = contraction(metadata, program, indices[0], indices[1], operands)
+    actual = edge.scheduled_edges(metadata, program, indices[0], indices[1], operands)
+    for expected, result in zip(reference, actual):
+        torch.testing.assert_close(result, expected, rtol=2e-10, atol=2e-10)
+
+
+@pytest.mark.parametrize("channels", [129, 256])
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("edges", [0, 1057])
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_wide_source_adjoints_cuda(monkeypatch, channels, packed, edges, paired, mixed):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2 import edge
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.cg_convolution import (
+        contraction,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.packed_edge import (
+        pack_edge_metadata,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.source_vjp import (
+        source_vjp_edges,
+    )
+
+    monkeypatch.setenv("EQX_XL_SOURCE_VJP", "1")
+    torch.manual_seed(409)
+    irreps = o3.Irreps([(channels, (ell, (-1) ** ell)) for ell in range(3)])
+    harmonics = o3.Irreps("0e+1o+2e")
+    instructions, outputs = [], []
+    for i, (_, left) in enumerate(irreps):
+        for j, (_, right) in enumerate(harmonics):
+            for output in left * right:
+                if output in [ir for _, ir in irreps]:
+                    instructions.append((i, j, len(outputs), "uvu", True))
+                    outputs.append((channels, output))
+    product = o3.TensorProduct(
+        irreps,
+        harmonics,
+        o3.Irreps(outputs),
+        instructions,
+        internal_weights=False,
+        shared_weights=False,
+    )
+    conv = O3TensorProductConv(product, batch_paths=True).cuda().double()
+    metadata = (
+        pack_edge_metadata(conv.kernel_metadata) if packed else conv.kernel_metadata
+    )
+    indices = torch.randint(6, (2, edges), device="cuda")
+    operands = [
+        torch.randn(shape, device="cuda", dtype=torch.float64)
+        for shape in (
+            (7, irreps.dim),
+            (edges, product.weight_numel),
+            (0, product.weight_numel),
+            (edges, harmonics.dim),
+            (7, conv.output_dim),
+        )
+    ]
+    terms = (((0, 1, 2, 3, 4), False, ((0, 0), (1, 1), (3, 2))),)
+    if mixed:
+        operands.extend(torch.randn_like(operands[i]) for i in (4, 0, 1, 3))
+        terms += (
+            ((0, 7, 2, 3, 5), False, ((0, 0),)),
+            ((0, 1, 2, 8, 5), False, ((0, 0),)),
+            ((6, 1, 2, 3, 5), False, ((1, 1),)),
+            ((0, 1, 2, 8, 5), False, ((1, 1),)),
+        )
+    program = repr(terms)
+    reference = contraction(metadata, program, indices[0], indices[1], operands)
+    options = {}
+    if paired:
+        rows = (edges + 1) // 2
+        radial_map = torch.arange(edges, device="cuda") // 2
+        reference[1] = (
+            reference[1]
+            .new_zeros((rows, product.weight_numel))
+            .index_add_(0, radial_map, reference[1])
+        )
+        options.update(radial_map=radial_map, radial_rows=rows)
+    actual = source_vjp_edges(
+        metadata,
+        program,
+        indices[0],
+        indices[1],
+        operands,
+        full_row=True,
+        owner=1,
+        row_limit=0,
+        register_limit=255,
+        **options,
+    )
+    for expected, result in zip(reference, actual):
+        torch.testing.assert_close(result, expected, rtol=2e-10, atol=2e-10)
+    if channels == 256 and mixed and not paired:
+        from equivariantx_foundation.models.tace.tace_oam_xl_v2.source_vjp import (
+            partition_adjoints,
+        )
+
+        programs, slots = partition_adjoints(program)
+        selected = source_vjp_edges(
+            metadata,
+            programs[0],
+            indices[0],
+            indices[1],
+            operands,
+            owner=1,
+            full_row=True,
+            row_limit=0,
+            register_limit=255,
+            asynchronous=True,
+        )
+        for slot, result in zip(slots[0], selected):
+            torch.testing.assert_close(result, reference[slot], rtol=2e-10, atol=2e-10)
+    if channels == 256 and mixed:
+        selected = edge.run_edges(
+            metadata, program, indices[0], indices[1], operands, **options
+        )
+        for expected, result in zip(reference, selected):
+            torch.testing.assert_close(result, expected, rtol=2e-10, atol=2e-10)
+
+
+@pytest.mark.parametrize("edges,width", [(0, 13), (9, 13), (9, 1025), (9, 4097)])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_weighted_radial_rows_derivatives(device, edges, width):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA execution")
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.weighted_rows import (
+        weighted_rows,
+    )
+
+    torch.manual_seed(123)
+    index = torch.randint(5, (edges,), device=device)
+    weights = torch.randn(
+        5, width, device=device, dtype=torch.float64, requires_grad=True
+    )
+    amplitude = torch.randn(
+        edges, 1, device=device, dtype=torch.float64, requires_grad=True
+    )
+    actual = weighted_rows(weights, amplitude, index)
+    expected = weights[index] * amplitude
+    torch.testing.assert_close(actual, expected, rtol=1e-14, atol=1e-14)
+    left = (actual.sin() + actual.square() * 0.1).sum()
+    right = (expected.sin() + expected.square() * 0.1).sum()
+    for _ in range(3):
+        left_grad = torch.autograd.grad(left, (weights, amplitude), create_graph=True)
+        right_grad = torch.autograd.grad(right, (weights, amplitude), create_graph=True)
+        for a, b in zip(left_grad, right_grad):
+            torch.testing.assert_close(a, b, rtol=1e-11, atol=1e-10)
+        tangent = [torch.randn_like(a) for a in left_grad]
+        left = sum((a * v).sum() for a, v in zip(left_grad, tangent))
+        right = sum((a * v).sum() for a, v in zip(right_grad, tangent))
+    if edges and width == 13:
+        fn = lambda w, a: weighted_rows(w, a, index)
+        assert torch.autograd.gradcheck(
+            fn, (weights, amplitude), fast_mode=True, nondet_tol=1e-12
+        )
+        assert torch.autograd.gradgradcheck(
+            fn, (weights, amplitude), fast_mode=True, nondet_tol=1e-12
+        )
+
+
+@pytest.mark.parametrize("topology", ["directed", "pairs", "empty"])
+@pytest.mark.parametrize("basis", ["j0", "jn"])
+def test_weighted_radial_conversion(monkeypatch, topology, basis):
+    check_conversion(
+        monkeypatch,
+        "materialize",
+        "cutoff",
+        "element",
+        "composed",
+        topology,
+        "cgtp",
+        degree=2,
+        norm_type="merge_rms_norm",
+        radial_basis=dict(radial_basis=basis, max_eigenvalue=8.0),
+        layers=2,
+        channels=256,
+        radial_jets=(basis == "jn"),
+        compressed=False,
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not torch.cuda.is_available(), reason="Linux CUDA AOTI"
+)
+def test_weighted_radial_aoti_fresh_process(tmp_path, subprocess_package_env):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.weighted_rows import (
+        weighted_rows,
+    )
+    from equivariantx_foundation.targets.aoti import export
+
+    class Rows(torch.nn.Module):
+        def forward(self, weights, amplitude, index):
+            return weighted_rows(weights, amplitude, index)
+
+    inputs = (
+        torch.randn(5, 13, device="cuda"),
+        torch.randn(9, 1, device="cuda"),
+        torch.arange(9, device="cuda") % 5,
+    )
+    path = str(tmp_path / "rows.pt2")
+    export(torch.export.export(Rows(), inputs), path)
+    script = """
+import sys, torch, importlib.abc
+class NoTACE(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, *args):
+        if fullname.split('.')[0] == 'tace':
+            raise ModuleNotFoundError(fullname, name=fullname)
+sys.meta_path.insert(0, NoTACE())
+from equivariantx_foundation.targets.aoti import load
+compiled = load(sys.argv[1])
+weights = torch.randn(5, 13, device='cuda')
+amplitude = torch.randn(9, 1, device='cuda')
+index = torch.arange(9, device='cuda') % 5
+torch.testing.assert_close(compiled(weights, amplitude, index), weights[index] * amplitude)
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, path],
+        env=subprocess_package_env("equivariantx", "equivariantx_foundation"),
+        check=True,
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("rows", [0, 37])
+def test_radial_layer_columns_strided(dtype, rows):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_layout import (
+        split_layer_columns,
+    )
+
+    values = [
+        torch.randn(rows, 438, device="cuda", dtype=dtype)[:, ::2] for _ in range(4)
+    ]
+    columns = torch.stack([torch.randperm(219, device="cuda") for _ in range(3)])
+    partitions = list(columns.split((18, 201), dim=1))
+    actual = split_layer_columns(values, partitions, "((0,), (1, 2), (3,))")
+    stacked = torch.stack((values[0], values[1] + values[2], values[3]))
+    for value, index in zip(actual, partitions):
+        expected = stacked.gather(2, index[:, None].expand(-1, rows, -1))
+        torch.testing.assert_close(value, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("edges", [0, 48])
+def test_paired_column_gradients_live_capture(dtype, edges):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_layout import (
+        paired_column_gradients,
+    )
+
+    torch.manual_seed(52)
+    index = torch.randint(13, (edges,), device="cuda")
+    weights = [
+        torch.randn(13, 58, device="cuda", dtype=dtype)[:, ::2] for _ in range(3)
+    ]
+    amplitudes = [torch.randn(edges, 1, device="cuda", dtype=dtype) for _ in range(3)]
+    gradients = [
+        torch.randn(edges, 58, device="cuda", dtype=dtype)[:, ::2] for _ in range(3)
+    ]
+    order = torch.stack([torch.randperm(29, device="cuda") for _ in range(3)])
+    columns = list(order.split((3, 11, 15), dim=1))
+    with graph_plan_scope():
+        paired_column_gradients(index, weights, amplitudes, gradients, columns)
+    captured = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(captured), graph_plan_scope():
+        actual, scalar = paired_column_gradients(
+            index, weights, amplitudes, gradients, columns
+        )
+    for _ in range(2):
+        index.copy_(torch.randint(13, index.shape, device="cuda"))
+        for value in weights + amplitudes + gradients:
+            value.normal_()
+        captured.replay()
+        expected = torch.stack(
+            [
+                torch.zeros_like(w).index_add_(0, index, a * g)
+                for w, a, g in zip(weights, amplitudes, gradients)
+            ]
+        )
+        tolerance = 1e-5 if dtype == torch.float32 else 1e-12
+        for result, selected in zip(actual, columns):
+            torch.testing.assert_close(
+                result,
+                expected.gather(2, selected[:, None].expand(-1, 13, -1)),
+                rtol=tolerance,
+                atol=tolerance,
+            )
+        for result, w, g in zip(scalar, weights, gradients):
+            torch.testing.assert_close(
+                result,
+                (w[index] * g).sum(1, keepdim=True),
+                rtol=tolerance,
+                atol=tolerance,
+            )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize(
+    "extra_use,complete", [(False, True), (True, True), (False, False)]
+)
+def test_radial_column_layout_graph(extra_use, complete):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_layout import (
+        fuse_column_layouts,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_projection import (
+        split_columns,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.weighted_rows import (
+        row_contract,
+    )
+
+    index = torch.randint(13, (48,), device="cuda")
+    inputs = [torch.randn(13, 29, device="cuda", dtype=torch.float64) for _ in range(2)]
+    inputs += [torch.randn(48, 1, device="cuda", dtype=torch.float64) for _ in range(2)]
+    inputs += [
+        torch.randn(48, 29, device="cuda", dtype=torch.float64) for _ in range(2)
+    ]
+    order = torch.stack([torch.randperm(29, device="cuda") for _ in range(2)])
+    columns = list(order.split((13, 16), dim=1))
+    if not complete:
+        columns = columns[:1]
+
+    inputs.append(index)
+
+    def evaluate(w0, w1, a0, a1, g0, g1, index):
+        results = [
+            row_contract(index, "(((0, 1, 2), ((0, 0), (1, 1))),)", [w, a, g])
+            for w, a, g in ((w0, a0, g0), (w1, a1, g1))
+        ]
+        radial = split_columns(torch.stack([x[0] for x in results]), columns)
+        return (
+            *radial,
+            results[0][1] + results[1][1],
+            *((results[0][0].sum(),) if extra_use else ()),
+        )
+
+    graph = make_fx(evaluate)(*inputs)
+    expected_count = (2, 0) if complete and not extra_use else (0, 1)
+    assert fuse_column_layouts(graph.graph) == expected_count
+    graph.recompile()
+    with graph_plan_scope():
+        actual, expected = graph(*inputs), evaluate(*inputs)
+    torch.testing.assert_close(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("alpha", [1, 2])
+def test_radial_column_layout_pointwise_sum(alpha):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_layout import (
+        fuse_column_layouts,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_projection import (
+        split_columns,
+    )
+
+    columns = [torch.stack([torch.randperm(29, device="cuda") for _ in range(2)])]
+    inputs = [torch.randn(13, 29, device="cuda", dtype=torch.float64) for _ in range(4)]
+
+    def evaluate(a, b, c, d):
+        return split_columns(
+            torch.stack((torch.add(a, b, alpha=alpha), c + d)), columns
+        )
+
+    graph = make_fx(evaluate)(*inputs)
+    assert fuse_column_layouts(graph.graph) == (0, 1)
+    graph.recompile()
+    torch.testing.assert_close(graph(*inputs), evaluate(*inputs), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not torch.cuda.is_available(), reason="Linux CUDA AOTI"
+)
+def test_radial_column_layout_aoti_fresh_process(tmp_path, subprocess_package_env):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_layout import (
+        paired_column_gradients,
+        split_layer_columns,
+    )
+    from equivariantx_foundation.targets.aoti import export
+
+    class Columns(torch.nn.Module):
+        def forward(self, weights, amplitude, gradient, index, columns):
+            pairs, scalar = paired_column_gradients(
+                index, [weights], [amplitude], [gradient], [columns]
+            )
+            split = split_layer_columns([weights, weights], [columns], "((0, 1),)")
+            return pairs[0], scalar[0], split[0]
+
+    inputs = (
+        torch.randn(5, 13, device="cuda"),
+        torch.randn(9, 1, device="cuda"),
+        torch.randn(9, 13, device="cuda"),
+        torch.arange(9, device="cuda") % 5,
+        torch.arange(12, -1, -1, device="cuda")[None],
+    )
+    path = str(tmp_path / "columns.pt2")
+    export(torch.export.export(Columns(), inputs), path)
+    script = """
+import sys, torch, importlib.abc
+class NoTACE(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, *args):
+        if fullname.split('.')[0] == 'tace':
+            raise ModuleNotFoundError(fullname, name=fullname)
+sys.meta_path.insert(0, NoTACE())
+from equivariantx_foundation.targets.aoti import load
+compiled = load(sys.argv[1])
+w, a, g = torch.randn(5, 13, device='cuda'), torch.randn(9, 1, device='cuda'), torch.randn(9, 13, device='cuda')
+index, columns = torch.arange(9, device='cuda') % 5, torch.arange(12, -1, -1, device='cuda')[None]
+pair, scalar, split = compiled(w, a, g, index, columns)
+expected = torch.zeros_like(w).index_add_(0, index, a*g)
+torch.testing.assert_close(pair[0], expected[:, columns[0]])
+torch.testing.assert_close(scalar, (w[index]*g).sum(1, keepdim=True))
+torch.testing.assert_close(split[0], 2*w[:, columns[0]])
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, path],
+        env=subprocess_package_env("equivariantx", "equivariantx_foundation"),
+        check=True,
+    )

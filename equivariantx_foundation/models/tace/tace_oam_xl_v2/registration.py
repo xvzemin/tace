@@ -21,6 +21,8 @@ def register_runtime_ops():
         "pipeline",
         "lt_matrix",
         "radial_projection",
+        "radial_layout",
+        "weighted_rows",
         "packed_fragments",
         "ordered_reductions",
         "precise_matrix",

@@ -53,12 +53,10 @@ EXECUTION = {
 
 
 def matches_config(cfg):
-    """Match the benchmarked XL-v2 joint E/F/S training configuration."""
+    """Match joint E/F/S execution requirements independently of model size."""
     model = cfg.get("model", {}).get("config", {})
     if (
         model.get("_target_") != "tace.models.SphericalTACE"
-        or (model.get("num_layers"), model.get("num_channel")) != (10, 128)
-        or (model.get("Lmax"), model.get("lmax")) != (4, 4)
         or cfg.get("finetune_from_model")
     ):
         return False
@@ -74,14 +72,14 @@ def matches_config(cfg):
         == "tace.models.TensorModel"
         and inter.get("type") == "cgtp"
         and inter.get("scatter_norm") == "cutoff"
-        and prod.get("type") == "nonlinear_cgtp"
+        and prod.get("type") == "nl_cgtp"
         and prod.get("correlation") == 2
         and model.get("resnet", {}).get("linear_type") == "identity"
         and model.get("mlp_type") == "mlp_v2"
         and model.get("node_embedding", {}).get("type", "linear") == "linear"
         and model.get("edge_update", {}).get("type", "identity") == "identity"
         and model.get("edge_embedding", {}).get("type") == "element"
-        and model.get("radial_basis", {}).get("radial_basis") == "j0"
+        and model.get("radial_basis", {}).get("radial_basis") in ("j0", "jn")
         and not model.get("dropout", {}).get("stochastic_depth")
         and not model.get("long_range", {}).get("les", {}).get("enable")
         and not any(
@@ -227,6 +225,7 @@ def configure_environment(*, preserve_existing=False):
     else:
         os.environ.update(EXECUTION)
         os.environ.pop("PYTORCH_ALLOC_CONF", None)
+    os.environ.setdefault("TACE_MEMORY_FIRST", "0")
     os.environ["PATH"] = (
         str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
     )

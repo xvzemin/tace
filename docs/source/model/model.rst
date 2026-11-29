@@ -26,12 +26,10 @@ Short-range ZBL repulsion
 
 Set ``short_range.zbl.enable: true`` to add the per-atom repulsion.
 With ``short_range.zbl.trainable: false`` (default), the screening parameters
-are fixed. With ``true``, the screening-length prefactor and atomic-number
-power start at 0.4546 and 0.0842. The four screening weights start at
-0.1663 each and their four decay rates at 0.0354 each. All ten scalars are
-learned. Both modes use ``radial_basis.cutoff_fn`` and, for polynomial
-envelopes, ``radial_basis.polynomial_cutoff``, with the sum of the two
-covalent radii as the pair cutoff.
+are fixed. With ``true``, the same ten scalars become trainable parameters
+with unchanged initial values. Both modes use ``radial_basis.cutoff_fn`` and,
+for polynomial envelopes, ``radial_basis.polynomial_cutoff``, with the sum of
+the two covalent radii as the pair cutoff.
 
 Legacy model building blocks
 ----------------------------

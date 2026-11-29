@@ -9,6 +9,7 @@ import torch
 from e3nn import o3
 
 from tace.models.linear import e3nnElementLinear, e3nnMoEElementLinear
+from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuTensorProduct, UvuTensorProduct
 from tace.models.spherical.paths import (
     SymmetricProductPaths,
@@ -232,7 +233,7 @@ def test_joint_cartesian_nonlinear_training_efs(monkeypatch):
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize(
     "kind,full",
-    [("cgtp", False), ("nonlinear_cgtp", False), ("tace", False), ("tace", True)],
+    [("cgtp", False), ("nl_cgtp", False), ("tace", False), ("tace", True)],
 )
 @pytest.mark.parametrize("correlation", [2, 3, 4])
 def test_generalized_product(monkeypatch, device, kind, full, correlation):
@@ -783,7 +784,7 @@ def test_nonlinear_product_without_eqx(monkeypatch):
     assert not any(hasattr(module, name) for name in names)
 
 
-@pytest.mark.parametrize("product", ["nonlinear_cgtp", "tace"])
+@pytest.mark.parametrize("product", ["nl_cgtp", "tace"])
 def test_native_full_model_trains_on_cpu(tmp_path, monkeypatch, product):
     """A native model prepared for CUDA retains its CPU training path."""
     from ase import Atoms
@@ -856,7 +857,7 @@ def test_nonlinear_product(
     monkeypatch.setattr(graph, "MIN_ROWS", 1)
     monkeypatch.setattr(graph, "ROW_BUCKET", 4)
     torch.set_default_dtype(dtype)
-    cls = PRODUCT["nonlinear_cgtp"]
+    cls = PRODUCT["nl_cgtp"]
     monkeypatch.setattr(cls, "asymmetric", asymmetric)
     monkeypatch.setenv("TACE_USE_COMPILE", "1" if compiled_training else "0")
     monkeypatch.setattr(
@@ -900,7 +901,7 @@ def test_nonlinear_product(
     assert isinstance(module.linear_up, e3nnLinear)
     assert module.linear_up.irreps_out == module.linear_up.irreps_out.regroup()
     irreps_up = (
-        o3.Irreps([(module.num_hidden_channel, "0e")])
+        o3.Irreps([(module.weight_numel, "0e")])
         + module.irreps_hidden * module.num_inputs
     )
     assert module.linear_up.irreps_out == irreps_up.regroup()
@@ -911,6 +912,9 @@ def test_nonlinear_product(
         assert linear.irreps_in.num_irreps == irreps.num_irreps
     assert not any(isinstance(layer, e3nnElementLinear) for layer in module.modules())
     assert module.num_inputs == (correlation if asymmetric else 1)
+    assert isinstance(module.gate, ScaledSiLU)
+    assert not hasattr(module, "embedding")
+    assert not tuple(module.gate.parameters())
 
     x = (0.2 * torch.randn(3, module.irreps_in.dim, device=device)).requires_grad_()
     types = torch.tensor([0, 1, 0], device=device)
@@ -946,6 +950,9 @@ def test_nonlinear_product(
             assert torch.isfinite(actual).all()
             torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
 
+    torch.testing.assert_close(
+        module(x, 1 - types, None, batch), values[1], atol=tolerance, rtol=tolerance
+    )
     rotation = -o3.rand_matrix()
     transformed = module(
         x @ module.irreps_in.D_from_matrix(rotation).to(x).T, types, None, batch
@@ -976,7 +983,7 @@ def test_nonlinear_product(
         for product in (module, other):
             projected = torch.cat(
                 (
-                    factor.new_zeros(3, product.num_hidden_channel),
+                    factor.new_zeros(3, product.weight_numel),
                     factor.repeat(1, product.num_inputs),
                 ),
                 dim=-1,
@@ -1002,7 +1009,7 @@ def test_nonlinear_product(
         actual = compiled(x, types, None, batch)
         torch.testing.assert_close(actual, values[0], atol=tolerance, rtol=tolerance)
         actual.square().sum().backward()
-        assert module.embedding.weight.grad.abs().sum() > 0
+        assert all(p.grad.abs().sum() > 0 for p in module.linear_up.parameters())
         for parameter, expected in zip(module.parameters(), gradients[0][1:]):
             if expected is None:
                 assert parameter.grad is None
@@ -1167,7 +1174,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
             rtol=tolerance,
         )
         output.square().sum().backward()
-        assert module.embedding.weight.grad.abs().sum() > 0
+        assert all(p.grad.abs().sum() > 0 for p in module.linear_up.parameters())
         for parameter, expected in zip(module.parameters(), gradients[0][1:]):
             if expected is None:
                 assert parameter.grad is None

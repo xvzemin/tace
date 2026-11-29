@@ -1070,7 +1070,7 @@ def test_uu_o2_compile_and_empty_graph(double_precision):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("memory_first", [None, "0"])
+@pytest.mark.parametrize("memory_first", [None, "0", "1"])
 @pytest.mark.parametrize(
     "interaction,bias,convert",
     [
@@ -1156,7 +1156,7 @@ def test_streaming_force_training(
         for layer in representation.interactions:
             if interaction == "uu_o2":
                 assert layer.rejector.eqx_tp.radial_mode == (
-                    "last" if memory_first == "0" else "full"
+                    "full" if memory_first == "1" else "last"
                 )
             if getattr(layer, "use_eqx", False) and hasattr(layer.rejector, "tp"):
                 if device == "cuda" or interaction != "co3":

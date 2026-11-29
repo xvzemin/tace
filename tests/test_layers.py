@@ -1139,8 +1139,8 @@ def test_const_norm_cutoff_derivatives():
     [
         ("BB", True, False, "cgtp", "merge_rms_norm", 2),
         ("AB", True, True, "cgtp", "merge_layer_norm", 3),
-        ("BAB", False, True, "nonlinear_cgtp", None, 4),
-        ("BAB", True, True, "nonlinear_cgtp", None, 6),
+        ("BAB", False, True, "nl_cgtp", None, 4),
+        ("BAB", True, True, "nl_cgtp", None, 6),
     ],
 )
 def test_const_norm_force_training(
@@ -1321,7 +1321,7 @@ def test_element2_projects_nodes_before_gather(
         lambda module, inputs: sizes.append(inputs[0].size(0))
     )
     radial, layers = convolution_radial(mlp, module(None, attrs, feats, edges, None))
-    assert len(layers) == (1 if memory_first == "0" else len(mlp.mlp))
+    assert len(layers) == (len(mlp.mlp) if memory_first == "1" else 1)
     actual = layers(materialize(radial, edges))
     hook.remove()
     assert sizes == [attrs.size(0)]

@@ -27,7 +27,6 @@ from tace.models.linear import (
     e3nnLinear,
     e3nnMoEElementLinear,
     has_lora,
-    torchLinear,
 )
 from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
@@ -310,14 +309,7 @@ def node_local_path_gates(module, local_linear):
         and not hasattr(module, "eqx_products")
         and local_linear(module.linear)
         and local_linear(module.linear_up)
-        and type(module.embedding) is torch.nn.Embedding
-        and not module.embedding.scale_grad_by_freq
-        and module.embedding.max_norm is None
-        and type(module.gate) is torch.nn.Sequential
-        and len(module.gate) == 2
-        and type(module.gate[0]) is torchLinear
-        and not has_lora(module.gate[0])
-        and type(module.gate[1]) is ScaledSiLU
+        and type(module.gate) is ScaledSiLU
         and len(module.coefs) == module.correlation == len(module.aces) + 1
         and all(local_linear(c) for c in module.coefs)
         and bool(module.aces)

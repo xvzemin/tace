@@ -1,10 +1,112 @@
 """Joint radial projections and their column-permutation adjoints."""
 
+from functools import lru_cache
+
 import torch
 
 from equivariantx.ops.common.cuda.pointwise import launch, scalar_type
 
 from .precision import require_tensors
+
+
+@lru_cache(maxsize=1)
+def projection_kernels():
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def project_columns(
+        A,
+        B,
+        Columns,
+        C,
+        M,
+        N: tl.constexpr,
+        K: tl.constexpr,
+        W: tl.constexpr,
+        I0: tl.constexpr,
+        I1: tl.constexpr,
+        A0,
+        A1: tl.constexpr,
+        A2: tl.constexpr,
+        B0: tl.constexpr,
+        B1: tl.constexpr,
+        B2: tl.constexpr,
+        BM: tl.constexpr,
+        BN: tl.constexpr,
+        BK: tl.constexpr,
+    ):
+        row = tl.program_id(0) * BM + tl.arange(0, BM)
+        column = tl.program_id(1) * BN + tl.arange(0, BN)
+        batch = tl.program_id(2).to(tl.int64)
+        inner = tl.arange(0, BK)
+        result = tl.zeros((BM, BN), tl.float32)
+        for start in range(triton.cdiv(K, BK)):
+            k = start * BK + inner
+            a = tl.load(
+                A + batch * A0 + row[:, None] * A1 + k[None, :] * A2,
+                (row[:, None] < M) & (k[None, :] < K),
+                other=0,
+            )
+            b = tl.load(
+                B + batch * B0 + k[:, None] * B1 + column[None, :] * B2,
+                (k[:, None] < K) & (column[None, :] < N),
+                other=0,
+            )
+            a = tl.inline_asm_elementwise(
+                "cvt.rn.tf32.f32 $0, $1;",
+                constraints="=f,f",
+                args=[a],
+                dtype=tl.float32,
+                is_pure=True,
+                pack=1,
+            )
+            b = tl.inline_asm_elementwise(
+                "cvt.rn.tf32.f32 $0, $1;",
+                constraints="=f,f",
+                args=[b],
+                dtype=tl.float32,
+                is_pure=True,
+                pack=1,
+            )
+            result += tl.dot(a, b, input_precision="tf32")
+        mapped = tl.load(Columns + batch * I0 + column * I1, column < N, other=0)
+        tl.store(
+            C + batch * M * W + row[:, None] * W + mapped[None, :],
+            result,
+            (row[:, None] < M) & (column[None, :] < N),
+        )
+
+    @triton.jit
+    def columns_kernel(
+        A,
+        Columns,
+        C,
+        M,
+        N: tl.constexpr,
+        W: tl.constexpr,
+        A0,
+        A1: tl.constexpr,
+        A2: tl.constexpr,
+        I0: tl.constexpr,
+        I1: tl.constexpr,
+        JOIN: tl.constexpr,
+        BLOCK: tl.constexpr,
+    ):
+        index = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+        batch = tl.program_id(1).to(tl.int64)
+        row, column = index // N, index % N
+        mapped = tl.load(Columns + batch * I0 + column * I1, index < M * N, other=0)
+        if JOIN:
+            address = batch * A0 + row * A1 + column * A2
+            destination = batch * M * W + row * W + mapped
+        else:
+            address = batch * A0 + row * A1 + mapped * A2
+            destination = batch * M * N + index
+        value = tl.load(A + address, index < M * N, other=0)
+        tl.store(C + destination, value, index < M * N)
+
+    return project_columns, columns_kernel
 
 
 def permute_projected_columns(output, columns):
@@ -42,8 +144,12 @@ def permute_projected_columns(output, columns):
     }}
     """
     launch(
-        source, args, (rows, width, batch * rows),
-        blocks * 128, threads=128, shared=shared,
+        source,
+        args,
+        (rows, width, batch * rows),
+        blocks * 128,
+        threads=128,
+        shared=shared,
     )
 
 
@@ -61,7 +167,36 @@ def projected_heads(
     output = first.new_empty((batch, rows, width))
     if not output.numel():
         return output
-    if first.is_cuda and torch.version.hip is None:
+    if (
+        first.is_cuda
+        and torch.version.hip is None
+        and first.dtype == torch.float32
+        and torch.backends.cuda.matmul.fp32_precision == "tf32"
+        and torch.cuda.get_device_capability(first.device)[0] >= 8
+    ):
+        project_columns, _ = projection_kernels()
+        for left, right, index in zip(features, weights, columns):
+            size = right.shape[-1]
+            if size:
+                project_columns[((rows + 31) // 32, (size + 127) // 128, batch)](
+                    left,
+                    right,
+                    index,
+                    output,
+                    rows,
+                    size,
+                    left.shape[-1],
+                    width,
+                    *index.stride(),
+                    *left.stride(),
+                    *right.stride(),
+                    32,
+                    128,
+                    32,
+                    num_warps=4,
+                    num_stages=3,
+                )
+    elif first.is_cuda and torch.version.hip is None:
         offset = 0
         for left, right in zip(features, weights):
             size = right.shape[-1]
@@ -107,10 +242,32 @@ def split_columns(
     value: torch.Tensor, columns: list[torch.Tensor]
 ) -> list[torch.Tensor]:
     """Gather the complete column partition with one inverse adjoint."""
-    return [
-        value.gather(2, index[:, None].expand(-1, value.shape[1], -1))
-        for index in columns
-    ]
+    if not value.is_cuda or torch.version.hip is not None:
+        return [
+            value.gather(2, index[:, None].expand(-1, value.shape[1], -1))
+            for index in columns
+        ]
+    _, columns_kernel = projection_kernels()
+    batch, rows, width = value.shape
+    result = []
+    for index in columns:
+        size = index.shape[-1]
+        output = value.new_empty((batch, rows, size))
+        if output.numel():
+            columns_kernel[((rows * size + 1023) // 1024, batch)](
+                value,
+                index,
+                output,
+                rows,
+                size,
+                width,
+                *value.stride(),
+                *index.stride(),
+                False,
+                1024,
+            )
+        result.append(output)
+    return result
 
 
 @split_columns.register_fake
@@ -145,10 +302,28 @@ def join_columns(
 ) -> torch.Tensor:
     """Write disjoint blocks into the complete column partition."""
     first = values[0]
+    if first.is_cuda and torch.version.hip is None:
+        _, columns_kernel = projection_kernels()
     batch, rows = first.shape[:2]
     output = first.new_empty((batch, rows, width))
     for value, index in zip(values, columns):
-        output.scatter_(2, index[:, None].expand(-1, rows, -1), value)
+        if first.is_cuda and torch.version.hip is None:
+            size = index.shape[-1]
+            if rows and size:
+                columns_kernel[((rows * size + 1023) // 1024, batch)](
+                    value,
+                    index,
+                    output,
+                    rows,
+                    size,
+                    width,
+                    *value.stride(),
+                    *index.stride(),
+                    True,
+                    1024,
+                )
+        else:
+            output.scatter_(2, index[:, None].expand(-1, rows, -1), value)
     return output
 
 

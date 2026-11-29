@@ -374,7 +374,7 @@ def test_zbl_cutoff_boundary(cutoff_name, trainable):
     ],
 )
 def test_zbl_screening(name, envelope):
-    fixed = ZBLBasis(name)
+    fixed = ZBLBasis(name, p=3)
     assert not tuple(fixed.parameters())
     shapes = {
         "c": (4,),
@@ -386,32 +386,38 @@ def test_zbl_screening(name, envelope):
     assert {k: v.shape for k, v in fixed.state_dict().items()} == shapes
 
     module = ZBLBasis(name, trainable=True, p=3)
-    assert {k: v.shape for k, v in module.state_dict().items()} == {
-        **shapes,
-        "decay_rates": (4,),
-    }
+    assert {k: v.shape for k, v in module.state_dict().items()} == shapes
     parameters = dict(module.named_parameters())
     initial = {
-        "a_prefactor": 0.4546,
-        "a_exp": 0.0842,
-        "c": [0.1663] * 4,
-        "decay_rates": [0.0354] * 4,
+        "a_prefactor": 0.4543,
+        "a_exp": 0.300,
     }
     assert parameters.keys() == initial.keys()
     for key, value in initial.items():
         torch.testing.assert_close(parameters[key], torch.tensor(value), rtol=0, atol=0)
-    # Distinguish the four terms after initialization.
-    with torch.no_grad():
-        module.c.add_(torch.tensor([-0.03, 0.02, 0.01, 0.04]))
-        module.decay_rates.add_(torch.tensor([0.04, 0.1, 0.02, 0.15]))
+        torch.testing.assert_close(parameters[key], getattr(fixed, key), rtol=0, atol=0)
+        assert key in dict(fixed.named_buffers())
+        assert key not in dict(module.named_buffers())
     r = torch.tensor([0.65, 1.25], requires_grad=True)
     atoms = torch.tensor([8, 14])
     edge_index = torch.tensor([[0, 1, 2, 3], [1, 0, 3, 2]])
-    inputs = (torch.tensor([0, 1, 0, 1]), edge_index, atoms)
+    node_type = torch.tensor([0, 1, 0, 1])
+    inputs = (node_type, edge_index, atoms)
+    initial_energy = [
+        m(r.repeat_interleave(2)[:, None], *inputs) for m in (fixed, module)
+    ]
+    torch.testing.assert_close(*initial_energy, rtol=0, atol=0)
+    initial_force = [-torch.autograd.grad(e.sum(), r)[0] for e in initial_energy]
+    torch.testing.assert_close(*initial_force, rtol=0, atol=0)
+
+    with torch.no_grad():
+        module.a_exp.add_(0.02)
+        module.a_prefactor.mul_(0.95)
     observed = module(r.repeat_interleave(2)[:, None], *inputs)
     reference = {k: v.detach().clone().requires_grad_() for k, v in parameters.items()}
     a = reference["a_prefactor"] * 0.529 / atoms.double().pow(reference["a_exp"]).sum()
-    phi = (reference["c"] * (-r[:, None] / a * reference["decay_rates"]).exp()).sum(-1)
+    rates = r.new_tensor([3.2, 0.9423, 0.4028, 0.2016])
+    phi = (module.c * (-r[:, None] / a * rates).exp()).sum(-1)
     cutoff = module.covalent_radii[atoms].sum()
     fn = (
         envelope(cutoff.item(), 3)
@@ -430,6 +436,42 @@ def test_zbl_screening(name, envelope):
         torch.autograd.grad(force_ref.square().sum(), tuple(reference.values())),
     )
     assert all(torch.all(g.isfinite() & (g != 0)) for g in gradients)
+
+
+@pytest.mark.parametrize("name", ["c2poly", "c3poly"])
+def test_zbl_functional_capture(name):
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    module = ZBLBasis(name, trainable=True)
+    node_type = torch.tensor([0, 1, 0])
+    edges = torch.tensor([[0, 1], [1, 0]])
+    atoms = torch.tensor([8, 14])
+    r = torch.tensor([0.65, 0.65], requires_grad=True)
+    expected = module(r[:, None], node_type, edges, atoms)
+    torch.testing.assert_close(module(r, node_type, edges, atoms), expected)
+    assert expected[2] == 0
+    empty = module(r[:0], node_type, edges[:, :0], atoms)
+    torch.testing.assert_close(empty, torch.zeros(3))
+    state = {**dict(module.named_parameters()), **dict(module.named_buffers())}
+
+    def evaluate(distance, *values):
+        energy = torch.func.functional_call(
+            module, dict(zip(state, values)), (distance, node_type, edges, atoms)
+        )
+        force = -torch.autograd.grad(energy.sum(), distance, create_graph=True)[0]
+        gradients = torch.autograd.grad(force.square().sum(), values[:2])
+        return energy, force, *gradients
+
+    captured = make_fx(evaluate, tracing_mode="symbolic", _allow_non_fake_inputs=True)(
+        r, *state.values()
+    )
+    with torch.no_grad():
+        module.a_exp.add_(0.02)
+        module.a_prefactor.mul_(0.95)
+    for distance in (r, r + 0.1):
+        torch.testing.assert_close(
+            captured(distance, *state.values()), evaluate(distance, *state.values())
+        )
 
 
 @pytest.mark.parametrize(

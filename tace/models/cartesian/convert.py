@@ -44,9 +44,9 @@ def convert_basis(model, basis="cartesian"):
     if basis == "spherical":
         kinds = config["product_basis"]["type"]
         config["product_basis"]["type"] = (
-            ["nonlinear_cgtp" if kind == "nonlinear_ictd" else kind for kind in kinds]
+            ["nl_cgtp" if kind == "nonlinear_ictd" else kind for kind in kinds]
             if isinstance(kinds, list)
-            else ("nonlinear_cgtp" if kinds == "nonlinear_ictd" else kinds)
+            else ("nl_cgtp" if kinds == "nonlinear_ictd" else kinds)
         )
     with (
         torch.random.fork_rng(devices=[]),

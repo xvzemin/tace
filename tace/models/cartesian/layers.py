@@ -386,7 +386,7 @@ def cartesian_modules(module):
         module.factor_dim = module.irreps_hidden.dim
         device = module.factor_index.device
         irreps_up = co3.Irreps(
-            [(module.num_hidden_channel, "0e")]
+            [(module.weight_numel, "0e")]
             + list(module.irreps_hidden) * module.num_inputs
         )
         slices = irreps_up.slices()

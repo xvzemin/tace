@@ -223,6 +223,7 @@ def convolution_source(
     hoist_owner=None,
     shared_owner=0,
     reuse_angular=None,
+    fold_inputs=None,
 ):
     """Emit a path tile, accumulating shared destinations before global writes."""
     mul = paths[0][3]
@@ -260,8 +261,9 @@ def convolution_source(
     cache, body = {}, []
     scheduled = []
     groups = {}
+    fold_inputs = FOLD_MIXED_INPUTS if fold_inputs is None else fold_inputs
     if (
-        FOLD_MIXED_INPUTS
+        fold_inputs
         and normalization is None
         and all(p[4] == 1 and p[8] >= 0 for p in paths)
     ):

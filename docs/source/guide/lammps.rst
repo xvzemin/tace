@@ -126,9 +126,9 @@ including edges from ghost senders. The softmax statistics and the output have
 one row per owned receiver. Cutoff and learned density normalizations accumulate
 over the same receiver rows.
 
-In memory-first mode (the default), eligible spherical CGTP layers stream
+With ``TACE_MEMORY_FIRST=1``, eligible spherical CGTP layers stream
 the directed radial MLP using the original edge harmonics, without storing
-the full ``[num_edges, num_weights]`` tensor. With ``TACE_MEMORY_FIRST=0``,
+the full ``[num_edges, num_weights]`` tensor. With the default ``TACE_MEMORY_FIRST=0``,
 these layers precompute small weight tensors. For large, wide FP32
 projections they instead store the narrower hidden features and fuse only
 the last linear map. The choice uses the edge count on the current rank.

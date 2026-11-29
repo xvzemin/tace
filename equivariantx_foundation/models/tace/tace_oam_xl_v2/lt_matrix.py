@@ -1,4 +1,4 @@
-"""Select a live TF32 GEMM algorithm for wide radial parameter reductions.
+"""Select live TF32 GEMM algorithms for radial and node-gradient reductions.
 
 This opt-in post-autodiff operator retains FP32 tensors and accumulation.
 Plans contain layouts/algorithm choices, never cached parameter values or
@@ -345,16 +345,21 @@ def fake_lt_radial_bmm(left, right):
 
 
 def eligible(left, right):
-    """Limit calibration to the measured long-reduction radial shape family."""
+    """Limit calibration to measured radial and node-gradient shape families."""
     return (
         left.dtype == right.dtype == torch.float32
         and left.ndim == right.ndim == 2
-        and left.shape[0] == 128
-        and right.shape[1] == 5376
         and left.shape[1] == right.shape[0]
-        and left.shape[1] >= 8192
-        and left.stride() == (1, 128)
-        and right.stride() == (5376, 1)
+        and (
+            left.shape[0] == 128
+            and right.shape[1] == 5376
+            and left.shape[1] >= 8192
+            or left.shape[0] == 2560
+            and right.shape[1] == 256
+            and left.shape[1] >= 4096
+        )
+        and left.stride() == (1, left.shape[0])
+        and right.stride() == (right.shape[1], 1)
         and left.data_ptr() % 256 == 0
         and right.data_ptr() % 256 == 0
         and torch.backends.cuda.matmul.fp32_precision == "tf32"
@@ -365,6 +370,9 @@ def calibrate(left, right):
     """Choose among valid algorithms, checking their current live outputs."""
     target = int(os.environ.get("EQX_XL_LT_SM_TARGET", "0"))
     requested = int(os.environ.get("EQX_XL_LT_ALGORITHM", "-1"))
+    node_gradient = left.shape[0] == 2560 and right.shape[1] == 256
+    if node_gradient:
+        target, requested = 0, -1
     plan = MatrixPlan(
         left, right, workspace_bytes=32 * 1024 * 1024, candidates=8, sm_count=target
     )
@@ -372,6 +380,8 @@ def calibrate(left, right):
     output = torch.empty_like(expected)
 
     def timing(call):
+        if node_gradient:
+            return graph_time(call)
         call()
         start, end = (
             torch.cuda.Event(enable_timing=True),
@@ -520,9 +530,15 @@ def select_radial_matrices(graph):
             and isinstance(b, torch.Tensor)
             and a.dtype == b.dtype == torch.float32
             and a.ndim == b.ndim == 2
-            and hint(a.shape[0]) == 128
-            and hint(b.shape[1]) == 5376
-            and hint(a.shape[1]) >= 8192
+            and (
+                hint(a.shape[0]) == 128
+                and hint(b.shape[1]) == 5376
+                and hint(a.shape[1]) >= 8192
+                or isinstance(a.shape[0], int)
+                and isinstance(b.shape[1], int)
+                and a.shape[0] == 2560
+                and b.shape[1] == 256
+            )
         ):
             node.target = torch.ops.eqx_oam_xl.lt_radial_mm.default
             refresh_inputs(node)

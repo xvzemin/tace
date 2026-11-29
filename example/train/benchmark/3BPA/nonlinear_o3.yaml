@@ -5,5 +5,5 @@ defaults:
 model:
   config:
     product_basis:
-      type: nonlinear_cgtp
+      type: nl_cgtp
       nonlinear: null

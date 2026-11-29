@@ -24,7 +24,7 @@ from tace.models.linear import (
 from tace.models.physical_basis import ExpWeightedjnSphericalBesselBasis
 from tace.models.spherical.base import EdgeEmbedding, EdgeUpdate, NodeEmbedding
 from tace.models.spherical.mtace import MagneticBasis
-from tace.models.spherical.prod import MaceACE, NonlinearCgtpACE
+from tace.models.spherical.prod import MaceACE
 from tace.models.spherical.symmetric_contraction import Contraction
 from tace.utils.env import enable_acceleration
 from tace.utils.precision import configure_model_precision, torch_default_dtype
@@ -147,7 +147,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
             parent_name, _, field = name.rpartition(".")
             if isinstance(
                 modules[parent_name],
-                (NodeEmbedding, EdgeEmbedding, EdgeUpdate, NonlinearCgtpACE),
+                (NodeEmbedding, EdgeEmbedding, EdgeUpdate),
             ) and field in {"embedding", "source_embedding", "target_embedding"}:
                 element_axes[f"{name}.weight"] = (0, 1.0)
         elif isinstance(module, e3nnLinear):

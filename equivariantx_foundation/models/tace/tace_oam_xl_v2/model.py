@@ -434,7 +434,7 @@ def add_element_weights(
 
 
 class NodeProduct(torch.nn.Module):
-    """Node product preserving the original gate matrix and Muon parameter."""
+    """Node product with directly projected invariant gates."""
 
     def forward(self, node_feats, node_type, sc, batch, preprojected=None):
         projected = self.linear_up(node_feats) if preprojected is None else preprojected
@@ -444,41 +444,16 @@ class NodeProduct(torch.nn.Module):
             projected = Permutation.apply(
                 projected, self.factor_index, self.factor_inverse_index
             )
-            widths = (self.num_hidden_channel,) + (self.factor_dim,) * self.num_inputs
+            widths = (self.weight_numel,) + (self.factor_dim,) * self.num_inputs
             scalars, *factor_blocks = ColumnSlices.apply(projected, widths)
         else:
             projected = projected.index_select(-1, self.factor_index)
-            scalars = projected[:, : self.num_hidden_channel]
-            factors = projected[:, self.num_hidden_channel :].reshape(
+            scalars = projected[:, : self.weight_numel]
+            factors = projected[:, self.weight_numel :].reshape(
                 node_feats.shape[0], self.num_inputs, self.factor_dim
             )
             factor_blocks = tuple(factors[:, i] for i in range(self.num_inputs))
-        affine = self.gate[0]
-        effective_weight = affine.weight * affine.alpha
-        scalar_weight = effective_weight[:, : self.num_hidden_channel]
-        species_weight = effective_weight[:, self.num_hidden_channel :]
-        species_values = F.linear(self.embedding.weight, species_weight)
-        if self.compose_gate:
-            # Only linear scalar maps are associated. Sigmoid and all original
-            # parameter objects remain unchanged.
-            gate = node_feats.new_zeros((node_feats.shape[0], scalar_weight.shape[0]))
-            index = self.gate_scalar_columns
-            for weight_index, start, width, out_width, factor in self.gate_scalar_paths:
-                matrix = self.linear_up.weight[weight_index].reshape(width, out_width)
-                combined = matrix[:, index] @ scalar_weight.T
-                gate = gate + (node_feats[:, start : start + width] @ combined) * factor
-            if self.linear_up.bias is not None:
-                bias = self.linear_up.bias[self.gate_scalar_bias_start + index]
-                gate = gate + F.linear(bias, scalar_weight)
-            if affine.bias is not None:
-                gate = gate + affine.bias
-            gate = gate + species_values[node_type]
-        else:
-            gate = (
-                F.linear(scalars, scalar_weight, affine.bias)
-                + species_values[node_type]
-            )
-        gate = self.gate[1](gate)
+        gate = self.gate(scalars)
         if getattr(self, "layout_adjoints", False):
             gate_blocks = ColumnSlices.apply(gate, self.gate_partition_widths)
         else:
@@ -626,20 +601,26 @@ class Representation(torch.nn.Module):
             frame = packed_frame(self.frame_source.frame, direction).to(
                 self.model_dtype
             )
+        weighted_radial = (
+            getattr(self, "weighted_radial", False)
+            and nodes.is_cuda
+            and message_cutoff is not None
+            and os.environ.get("EQX_XL_COMPRESSED_RADIAL", "0") == "0"
+        )
         native_attrs = None
         if (
             self.cg_layers
             and self.edge_mode in ("scheduled", "flashtp")
             and nodes.is_cuda
         ):
-            # Match the existing FP64 harmonic-times-amplitude computation
-            # before the final model-dtype cast, and share it across layers.
+            # Share harmonics across layers. Wide CG schedules move the scalar
+            # amplitude into radial weights to remove parameter angular adjoints.
             from e3nn import o3
 
             conv = self.interactions[self.cg_layers[0]].rejector.eqx_tp
             amplitude = (
                 nodes.new_ones((1, conv.amplitude_dim))
-                if message_cutoff is None
+                if message_cutoff is None or weighted_radial
                 else message_cutoff.expand(-1, conv.amplitude_dim)
             )
             sections, offset = [], 0
@@ -875,7 +856,14 @@ class Representation(torch.nn.Module):
                 and not compressed_radial
                 and not degree_stream
             ):
-                features = features[layer_radial_map]
+                if weighted_radial:
+                    from .weighted_rows import weighted_rows
+
+                    features = weighted_rows(
+                        features, message_cutoff.to(features), layer_radial_map
+                    )
+                else:
+                    features = features[layer_radial_map]
             if mode in ("uv_o2", "uu_o2"):
                 rejector = inter.rejector
                 envelope = message_cutoff
@@ -918,6 +906,8 @@ class Representation(torch.nn.Module):
                 from .edge import PACKED_EDGES, native_message
 
                 packed_message = PACKED_EDGES
+                if weighted_radial and layer_radial_map is None:
+                    features = features * message_cutoff.to(features)
                 message = native_message(
                     inter.rejector,
                     nodes,
@@ -975,10 +965,6 @@ class Representation(torch.nn.Module):
                 and hasattr(inter, "norm2")
                 and not inter.norm2.center_scalars
             ):
-                if product.compose_gate:
-                    raise ValueError(
-                        "Associated normalization and composed scalar gate are separate experiments"
-                    )
                 from .normalized_linear import normalized_linear
 
                 preprojected = normalized_linear(
@@ -1125,7 +1111,6 @@ class TACEOAMXLV2(torch.nn.Module):
         radial_projection="individual",
         compose_products=False,
         affine_radial=False,
-        compose_gate=False,
         padded_batches=False,
         radial_jets=False,
     ):
@@ -1170,9 +1155,6 @@ class TACEOAMXLV2(torch.nn.Module):
         compose_products : bool, optional
             Associate consecutive product coefficient and output matrices
             before applying them to nodes. Original parameters remain live.
-        compose_gate : bool, optional
-            Associate the invariant projection with the gate's scalar matrix.
-            This experimental schedule keeps all activations and parameters.
         affine_radial : bool, optional
             Keep the radial projection's bias as an addmm epilogue instead of
             augmenting its inner dimension with a constant-one channel.
@@ -1313,6 +1295,12 @@ class TACEOAMXLV2(torch.nn.Module):
         representation.has_local_interactions = (
             len(representation.cg_layers) != representation.num_layers
         )
+        representation.weighted_radial = (
+            representation.num_channel == 256
+            and radial_mode == "materialize"
+            and edge_mode == "scheduled"
+            and not representation.has_local_interactions
+        )
         representation.frame_method = (
             "generator"
             if representation.has_local_interactions
@@ -1375,62 +1363,6 @@ class TACEOAMXLV2(torch.nn.Module):
             product.product_layout = product_layout
             product.product_mode = product_mode
             product.compose_products = compose_products
-            product.compose_gate = compose_gate
-            if compose_gate:
-                scalar_columns = product.factor_index[
-                    : product.num_hidden_channel
-                ].cpu()
-                output_slices = product.linear_up.irreps_out.slices()
-                candidates = [
-                    i
-                    for i, ((channels, ir), sl) in enumerate(
-                        zip(product.linear_up.irreps_out, output_slices)
-                    )
-                    if ir.is_scalar()
-                    and bool(
-                        (
-                            (scalar_columns >= sl.start) & (scalar_columns < sl.stop)
-                        ).all()
-                    )
-                ]
-                if len(candidates) != 1:
-                    raise ValueError(
-                        "Scalar gate composition needs one scalar output block"
-                    )
-                output_index = candidates[0]
-                product.register_buffer(
-                    "gate_scalar_columns",
-                    (scalar_columns - output_slices[output_index].start).to(
-                        product.factor_index.device
-                    ),
-                    persistent=False,
-                )
-                product.gate_scalar_paths = []
-                for wi, instruction in enumerate(product.linear_up.linear.instructions):
-                    if instruction.i_out != output_index:
-                        continue
-                    ci, ir = product.linear_up.irreps_in[instruction.i_in]
-                    if not ir.is_scalar():
-                        raise ValueError(
-                            "Gate scalar projection must have scalar inputs"
-                        )
-                    co, _ = product.linear_up.irreps_out[output_index]
-                    product.gate_scalar_paths.append(
-                        (
-                            wi,
-                            product.linear_up.irreps_in.slices()[
-                                instruction.i_in
-                            ].start,
-                            ci,
-                            co,
-                            instruction.path_weight,
-                        )
-                    )
-                product.gate_scalar_bias_start = sum(
-                    c
-                    for c, ir in product.linear_up.irreps_out[:output_index]
-                    if ir.is_scalar()
-                )
             if product_mode == "packed" and len(product.aces) != 1:
                 raise ValueError("Packed products currently require correlation two")
             product.packed_products = []
@@ -1440,11 +1372,9 @@ class TACEOAMXLV2(torch.nn.Module):
                 device = product.factor_index.device
                 index = torch.cat(
                     (
-                        torch.arange(product.num_hidden_channel),
+                        torch.arange(product.weight_numel),
                         *(
-                            product.num_hidden_channel
-                            + i * product.factor_dim
-                            + factor_order
+                            product.weight_numel + i * product.factor_dim + factor_order
                             for i in range(product.num_inputs)
                         ),
                     )
@@ -1509,8 +1439,8 @@ class TACEOAMXLV2(torch.nn.Module):
                         )
                     widths.append(stop - start)
                     end = stop
-                if end != product.gate[0].weight.shape[0]:
-                    raise ValueError("Gate partition does not match its affine output")
+                if end != product.weight_numel:
+                    raise ValueError("Gate partition does not match its projection")
                 product.gate_partition_widths = tuple(widths)
             product.gated_products = []
             for index, (metadata, width) in enumerate(product.eqx_products):

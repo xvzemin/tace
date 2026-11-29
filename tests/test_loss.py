@@ -1176,8 +1176,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     ):
         expected.update(id(p) for p in module.weight)
     expected.add(id(model.mace.weight))
-    for product in (model.nonlinear_product, model.nonlinear_cartesian):
-        expected.add(id(product.gate[0].weight))
     density_weight = model.density.edge_density.mlp[0].weight
     expected.add(id(density_weight))
     assert by_param[id(density_weight)]["weight_decay"] == 0.0

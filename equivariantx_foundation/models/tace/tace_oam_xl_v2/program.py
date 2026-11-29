@@ -294,6 +294,11 @@ class MixedGradientPass(CustomGraphPass):
             "TACE-OAM-XL-v2 fused %d paired radial adjoints",
             pair_radial_gradients(graph),
         )
+        from .radial_layout import fuse_column_layouts
+
+        logging.info(
+            "TACE-OAM-XL-v2 radial column layouts: %s", fuse_column_layouts(graph)
+        )
 
     def uuid(self):
         from .extensions import extension_identity
@@ -344,6 +349,7 @@ class MixedGradientPass(CustomGraphPass):
                 "compressed.py",
                 "edge.py",
                 "radial_projection.py",
+                "radial_layout.py",
                 "radial_jet.py",
             )
         )

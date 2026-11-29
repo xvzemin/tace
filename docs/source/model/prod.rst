@@ -40,13 +40,13 @@ coefficients are retained. CGTP path controls are unchanged.
 Nonlinear products
 ------------------
 
-Set ``product_basis.type`` to ``nonlinear_cgtp``.
+Set ``product_basis.type`` to ``nl_cgtp``.
 For ``tace.models.CartesianTACE``, use ``nonlinear_ictd``. The Cartesian block uses
 ICTD products with the same paths and trainable parameters; ``convert_basis``
 converts between the two representations.
 It always applies Linear up to produce contraction inputs and invariant scalars.
-The scalars and a learned element embedding are concatenated, passed through an
-ordinary Linear and scaled SiLU, and used as per-path, per-channel coefficients.
+Scaled SiLU maps the invariant scalars directly to per-path, per-channel
+coefficients.
 Coefficient and output Linear maps are element-independent.
 Linear up groups equivalent irreps into channel blocks before separating the
 contraction factors. Recursive products retain every path; their adjacent

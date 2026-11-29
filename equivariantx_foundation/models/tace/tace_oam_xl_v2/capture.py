@@ -81,6 +81,19 @@ class CapturedTraining:
         if maximum < 1:
             raise ValueError("The graph cache must hold at least one entry")
 
+    def release_pool(self):
+        """Release captured workspaces while retaining compiled programs and state."""
+        torch.cuda.synchronize(self.stream.device)
+        self.entries.clear()
+        if self.pending is not None:
+            self.pending.clear()
+        self.constants.clear()
+        self.memory_pool = torch.cuda.MemPool()
+        self.pool = self.memory_pool.id
+        gc.collect()
+        torch.cuda.empty_cache()
+        self.pool_resets += 1
+
     def __call__(self, batch):
         from torch._inductor import config
 
@@ -114,6 +127,13 @@ class CapturedTraining:
                 min(batch["edge_index"].shape[1], 2),
             )
             if contract not in self.programs:
+                if self.programs:
+                    # A final partial batch has a different static graph count.
+                    # Autotuning needs device memory before execution can retry.
+                    self.release_pool()
+                    logging.info(
+                        "Released CUDA Graph workspaces before compiling a new training contract"
+                    )
                 passes = {"post_grad_custom_pre_pass": MixedGradientPass()}
                 if os.environ.get("EQX_XL_PARALLEL_MATRICES", "0") == "1":
                     passes["pre_grad_custom_pass"] = MixedGradientPass()
@@ -148,16 +168,7 @@ class CapturedTraining:
                         raise
                 # Leave the exception handler first so its traceback releases
                 # temporary tensors. Parameters and optimizer state stay live.
-                torch.cuda.synchronize(device)
-                self.entries.clear()
-                if self.pending is not None:
-                    self.pending.clear()
-                self.constants.clear()
-                gc.collect()
-                self.memory_pool = torch.cuda.MemPool()
-                self.pool = self.memory_pool.id
-                torch.cuda.empty_cache()
-                self.pool_resets += 1
+                self.release_pool()
                 logging.info(
                     "Released cached CUDA Graphs for a larger training workspace"
                 )

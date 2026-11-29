@@ -124,10 +124,10 @@ enabled, independently of this option. Edge embedding remains unchanged.
 
    * - Value
      - Behavior
-   * - Unset or ``1`` (default)
+   * - ``1``
      - Fuse the complete radial MLP into bounded edge tiles and recompute its
        hidden activations during backward, reducing retained radial activations.
-   * - ``0``
+   * - Unset or ``0`` (default)
      - Evaluate hidden layers with PyTorch and fuse only the final projection
        into the convolution.
 
@@ -139,11 +139,11 @@ memory cost also depends on the convolution and derivative workload.
 
 .. code-block:: bash
 
-   # Default: fuse the complete radial MLP.
+   # Default: fuse only the final radial projection.
    TACE_USE_EQX=1 TACE_USE_COMPILE=1 tace-train -cn tace.yaml
 
-   # Fuse only the final radial projection.
-   TACE_USE_EQX=1 TACE_USE_COMPILE=1 TACE_MEMORY_FIRST=0 tace-train -cn tace.yaml
+   # Stream the complete radial MLP to reduce memory.
+   TACE_USE_EQX=1 TACE_USE_COMPILE=1 TACE_MEMORY_FIRST=1 tace-train -cn tace.yaml
 
 FP32 matrix multiplication
 --------------------------

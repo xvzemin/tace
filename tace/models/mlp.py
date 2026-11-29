@@ -29,8 +29,8 @@ def convolution_radial(network, features):
     Returns
     -------
     radial : torch.Tensor or tuple
-        Original input partitions by default, or hidden features when
-        ``TACE_MEMORY_FIRST=0``.
+        Hidden features by default, or original input partitions when
+        ``TACE_MEMORY_FIRST=1``.
     layers : torch.nn.Sequential
         Final affine layer, or the complete radial MLP when streaming it.
 

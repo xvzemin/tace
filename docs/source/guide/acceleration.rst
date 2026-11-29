@@ -3,10 +3,9 @@
 Acceleration
 ============
 
-The standard NVIDIA GPU workflow combines EQX operators with compilation for training
-and AOTI export for inference. Set environment variables before constructing,
-loading, or exporting the model.
-The complete variable reference, defaults, and setting examples are in
+The standard NVIDIA GPU workflow combines EQX operators with AOTI for both training
+and inference. Set environment variables before constructing, loading, or exporting 
+the model. The complete variable reference, defaults, and setting examples are in
 :doc:`environment_variables`.
 
 Standard workflow
@@ -15,81 +14,48 @@ Standard workflow
 .. figure:: ../_static/acceleration.svg
    :width: 100%
 
-EQX and EquivariantX Foundation are included with TACE. EQX's PyTorch operators
-need no CUDA toolchain. Its native CUDA kernels require a compatible CUDA
-toolkit and C++ compiler. Foundation execution requires an NVIDIA CUDA device.
-
 Training
 ~~~~~~~~
 
-Train with EQX operators and compile the model:
+TACE provides two training modes that are designed to produce equivalent
+training results. We currently recommend the first mode, as the second
+is still under active development.
+
+Training with EQX and Compilation (Recommended)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+This mode enables optimized EQX operators and model compilation.
+It is applicable to all supported model architectures and training
+configurations. Users can flexibly combine these acceleration options
+by setting the corresponding environment variables.
+
+To train with both EQX operators and model compilation enabled:
 
 .. code-block:: bash
 
    TACE_USE_EQX=1 TACE_USE_COMPILE=1 tace-train -cn tace.yaml
 
-Compiled training evaluates predictions, loss, and parameter gradients in one
-Inductor program. The training loop handles gradient accumulation, clipping,
-optimizer updates, and communication. Node and edge counts are dynamic; a different
-number of structures, such as the last partial batch, uses a separate graph.
-Measure steady-state steps after the first compilation.
 
-The compiled training program is cached automatically under
-``TORCHINDUCTOR_CACHE_DIR/tace/joint/v1`` (PyTorch's cache directory when unset).
-A matching restart loads it without repeating model tracing or whole-graph
-compilation. Parameters, buffers, and trainable loss weights remain live inputs;
-resume training from the usual checkpoint. The cache matches model and loss
-configuration, source, precision, tensor layout, runtime, and device. Each CUDA
-device keeps its own entry. Incompatible or damaged entries are rebuilt.
-External CUDA operators may still initialize or compile their own kernels.
+Model-Specific Fast Training (Experimental)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Joint training uses ``NormalLoss`` or ``UncertaintyLoss``, without autocast.
-It requires PyTorch's explicit dynamic-shape and standalone Inductor APIs.
-With a custom or replaced loss function, ``tace-train`` runs the model
-and loss with ordinary autograd instead of reusing a compiled training graph.
-Other unsupported joint settings raise an error.
+This mode provides model-specific optimizations for selected
+architectures. Beyond individual operator optimizations, it enables
+more extensive fusion across the model, potentially achieving higher
+training throughput.
 
-Model-specific training with Foundation
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-On a CUDA device, run the fast entry with the same training YAML:
+To launch model-specific fast training:
 
 .. code-block:: bash
 
-   tace-fast-train -cn YOUR_CONFIG
+   tace-fast-train -cn tace.yaml
 
-The fast route selects a compatible whole-model schedule where available,
-otherwise matching regions. The loss, optimizer, scheduler,
-EMA and checkpoint format stay with TACE. Validation during fit uses the same
-plan. For generic EQX+AOTInductor training use ``tace-train`` as above,
-not ``TACE_USE_COMPILE=1`` with the eager Foundation plan.
+.. note::
 
-Supported strategies are single-device, PyTorch DDP and
-``tace.utils.strategy.SimpleDDPStrategy`` with true FP32 or FP64.
-The latter broadcasts initial parameters and buffers, then averages gradients
-at each accumulation boundary without wrapping the force calculation. Use
-PyTorch DDP if buffers must be broadcast on each forward pass.
-To select an operator backend explicitly, configure the
-:ref:`Foundation training callback <foundation-lightning-training>` with
-``backend: torch`` or ``backend: cuda``. If only existing host operators match,
-use ``tace-train`` unless supplying an explicit joint training package.
-Installed plans must preserve checkpoint keys, parameter order and optimizer roles.
-The matching XL-v2 E/F/S training recipe selects the capture schedule
-automatically. Set ``+fast_schedule=oam_v2`` to require it, or
-``+fast_schedule=foundation`` to use the ordinary Foundation planner.
+   Model-specific fast training is still under active development
+   and is not supported by all model architectures. We currently
+   recommend using the first training mode for general-purpose training.
 
-For TECE rotary attention, explicit regional CUDA can stream the radial MLP
-and attention without materializing the full edge update. It uses the model's
-existing local frames. In mixed CGTP/rotary stacks, compatible O(3)
-convolutions also stream their directed radial weights and consume the
-spherical harmonics already computed by TACE. Set ``TACE_MEMORY_FIRST=0``
-before planning to retain the host rotary interaction; streaming can reduce
-peak memory but need not reduce training step time.
-
-For single-GPU, fully labelled E/F/S MSE training, a compatible directed
-CGTP/TECE-rotary stack can instead use a regional CUDA Graph bucket.
-Call ``supports_training_buckets`` on the prepared model. Capture reserves
-additional GPU memory; measure replay time and peak reserved memory separately.
 
 Inference
 ~~~~~~~~~
@@ -115,24 +81,12 @@ see :ref:`tace-export-tutorial` for loading instructions.
 The AOTI export commands enable the compilation path automatically.
 Exporting with ``state_dict`` or ``full_model`` does **not** compile the model.
 
-By default the graph package supports changing atom and edge counts. For a
-fixed-size workload, pass ``--fixed-shapes --sample frame.extxyz --batch-size 1``
-with ``--backend aoti``. Coordinates, elements and connectivity may change,
-but **all** graph input shapes must stay the same, including neighbor and
-reciprocal-pair counts. Use the default for MD trajectories with varying counts.
-
 Alternative backends
 --------------------
 
-Backend adapters are grouped under ``tace.models.backends`` as
-``cuequivariance``, ``openequivariance`` and ``lunaequivariance``.
-EQX operators are provided by the bundled ``equivariantx`` package.
-
 EQX is enabled by default. Set ``TACE_USE_EQX=0`` before selecting another
-backend below. This changes operator implementations, not the
-training or export steps for compilation-compatible backends. Keep
-``TACE_USE_COMPILE=1`` for compiled training and ``--backend aoti`` for compiled
-inference.
+backend below. Keep ``TACE_USE_COMPILE=1`` for compiled training 
+and ``--backend aoti`` for compiled inference.
 
 .. list-table::
    :header-rows: 1
@@ -146,18 +100,16 @@ inference.
      - Convolution, ACE, element-dependent Linear, and gates
    * - 2. LunaEquivariance
      - ``TACE_USE_LUNA=1``
-     - Spherical CGTP convolution
+     - CGTP convolution
    * - 3. OpenEquivariance
      - ``TACE_USE_OEQ=1``
-     - Convolution
+     - CGTP convolution
    * - 4. cuEquivariance
      - ``TACE_USE_CUE=1``
-     - Convolution and MACE symmetric contraction
+     - CGTP convolution and symmetric contraction
 
 If several flags are enabled, each operator selects the highest-priority
-backend it supports: **EQX > Luna > OEQ > CUEQ**. EQX uses optimized PyTorch
-on CPU and native CUDA on NVIDIA GPUs. Operators with no selected backend
-use their reference implementation.
+backend it supports: **EQX > Luna > OEQ > CUEQ**. 
 
 For example, replace EQX with OEQ while keeping the same workflow:
 
@@ -167,12 +119,6 @@ For example, replace EQX with OEQ while keeping the same workflow:
 
    TACE_USE_EQX=0 TACE_USE_OEQ=1 tace-export-eval \
      -m model.ckpt --backend aoti --device cuda
-
-Explicitly disabling EQX prevents an inherited ``TACE_USE_EQX=1`` from taking
-priority. Backend flags do not replace ``TACE_USE_COMPILE`` or control TF32.
-Install the dependencies for each selected backend; a missing dependency
-raises an error rather than silently selecting another backend.
-See :ref:`installation` for installation commands.
 
 For the standard EQX workflow, the equivalent Python setup is:
 
@@ -191,9 +137,6 @@ accept ``enable_luna=True`` alongside the other backend options. For example:
    from tace.interface.ase import TACEAseCalc
 
    calc = TACEAseCalc("TACE-OAM-L", device="cuda", enable_eqx=False, enable_luna=True)
-
-An exported AOTI package already contains its chosen operator graph; these
-options do not change its backend.
 
 .. _eqx-streaming:
 
@@ -229,50 +172,6 @@ EQX in TACE
    * - Nonlinear CGTP / ICTD ACE
      - ``equivariantx_foundation.models.tace.nonlinear_ace``
 
-Supported EQX-backed convolutions stream the complete radial MLP by default.
-Set ``TACE_MEMORY_FIRST=0`` to fuse only its final projection in convolutions
-with a selectable fusion boundary. See
-:ref:`tace-memory-first` for the supported convolutions and memory tradeoff.
-
-Compiled ``nonlinear_cgtp`` training evaluates EQX bilinear products directly in
-the model's ``mul_ir`` layout.
-Inductor reuses native projections and gates across force derivatives.
-Convolutions retain EQX fusion.
-
-For ``uv_o2`` and ``uv_o2_mag``, EQX evaluates the complete radial MLP, local
-rotation, radial weighting, Linear--Gate--Linear, inverse rotation and node
-aggregation in one differentiable, tiled convolution. Channel maps use GEMM
-within each tile; tile-local hidden features are recomputed for force training
-instead of being saved by autograd. This path is enabled by ``TACE_USE_EQX=1``
-independently of ``torch.compile`` and ``TACE_MEMORY_FIRST``. RRA uses a
-separate path with query/key projections and graph softmax.
-
-EQX uses bounded CUDA Graph replay for eligible node products, independently
-of ``torch.compile``. ``EQX_USE_CUDA_GRAPH=0`` disables replay;
-``1`` also enables supported convolution captures. See
-:ref:`environment-variables` for defaults and memory tradeoffs.
-
-For fusion boundaries and standalone examples, see
-:ref:`equivariantx-api-convolutions`. To switch between equivalent CGTP forms
-without retraining:
-
-.. code-block:: python
-
-   from tace.utils.env import enable_acceleration
-   from tace.lightning import convert_cgtp, load_tace
-
-   enable_acceleration(enable_eqx=True)
-   model = load_tace("model.pt", device="cuda")
-   model = convert_cgtp(model, implementation="o2")  # "o3" for direct CGTP
-
-Use ``implementation="co3"`` for Cartesian contractions with a spherical
-product basis. With ``TACE_USE_EQX=1``, Cartesian harmonics, delta/epsilon
-contractions, and graph reduction are fused. Edge messages are not stored;
-radial projection uses bounded temporary workspaces. Cartesian-to-spherical
-projection follows the node-level channel Linear, outside the kernel.
-
-The default ``implementation="auto"`` switches each CGTP interaction to the
-other form. Conversion returns a copy; recreate its optimizer before training.
 
 Precision and warmup
 --------------------
@@ -301,8 +200,7 @@ matrix multiplication mode. Conflicting explicit settings are rejected.
 
 Choose precision before compilation or export; changing the environment does
 not recompile an AOTI package. Geometry, labels, and physical output reductions
-remain float64 independently of the network precision. Autocast and TF32 are
-alternative modes, not simultaneous settings.
+remain float64 independently of the network precision.
 
 .. _tace-export-tutorial:
 
@@ -328,10 +226,6 @@ Export and deployment
    * - ``tace-export-lammps``
      - ``mliap`` / ``aoti``
      - Eager or compiled LAMMPS ML-IAP model
-
-Commands accept checkpoints, state-dict packages, and serialized models.
-Use ``-o`` for the output path, ``-f`` for fidelity, and ``--dtype`` for
-precision. ``tace-compile`` aliases ``tace-export-eval``.
 
 .. important::
 
@@ -398,11 +292,6 @@ artifact.
 
 Specialized TACE-OAM-L execution
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-For the released five-layer, 64-channel TACE-OAM-L checkpoint, an opt-in
-lowering preserves the original readout, normalization, cutoff, and learned
-parameters. It does not apply to other OAM checkpoints. To build the
-single-rank FP32 CUDA ML-IAP loader:
 
 .. code-block:: bash
 

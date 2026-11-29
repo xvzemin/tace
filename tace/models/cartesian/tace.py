@@ -37,9 +37,9 @@ class CartesianTACE(SphericalTACE):
         product = kwargs.get("product_basis", {})
         kinds = product.get("type", "cgtp")
         product["type"] = (
-            ["nonlinear_cgtp" if kind == "nonlinear_ictd" else kind for kind in kinds]
+            ["nl_cgtp" if kind == "nonlinear_ictd" else kind for kind in kinds]
             if isinstance(kinds, list)
-            else ("nonlinear_cgtp" if kinds == "nonlinear_ictd" else kinds)
+            else ("nl_cgtp" if kinds == "nonlinear_ictd" else kinds)
         )
         super().__init__(**kwargs)
         cartesian_modules(self)
@@ -62,9 +62,9 @@ class CartesianTACE(SphericalTACE):
         self.model_config["_target_"] = "tace.models.CartesianTACE"
         kinds = self.model_config["product_basis"]["type"]
         self.model_config["product_basis"]["type"] = (
-            ["nonlinear_ictd" if kind == "nonlinear_cgtp" else kind for kind in kinds]
+            ["nonlinear_ictd" if kind == "nl_cgtp" else kind for kind in kinds]
             if isinstance(kinds, list)
-            else ("nonlinear_ictd" if kinds == "nonlinear_cgtp" else kinds)
+            else ("nonlinear_ictd" if kinds == "nl_cgtp" else kinds)
         )
         from tace.utils.precision import configure_model_precision
 

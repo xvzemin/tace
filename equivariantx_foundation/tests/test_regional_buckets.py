@@ -1784,7 +1784,7 @@ def test_multihead_bucket_switches_fidelity_without_recapture(monkeypatch, basis
     if basis == "nonlinear_ictd":
         product = model.readout_fn.representation.products[0]
         with monkeypatch.context() as patch:
-            patch.setattr(product.embedding, "scale_grad_by_freq", True)
+            patch.setitem(product._modules, "gate", torch.nn.SiLU())
             assert not supports_training_buckets(model)
         with monkeypatch.context() as patch:
             patch.setattr(product.aces[0].tp, "backend", "torch")

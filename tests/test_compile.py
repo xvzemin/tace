@@ -1189,7 +1189,7 @@ def test_joint_training_gradients(monkeypatch, backend, device, dtype, uncertain
         max_neighbors=None,
     )
     config["radial_basis"].update(hidden=[4], apply_cutoff=False)
-    config["product_basis"]["type"] = "nonlinear_cgtp"
+    config["product_basis"]["type"] = "nl_cgtp"
     config["readout_emlp"]["hidden"] = [4]
     config["scale_shift"]["enable"] = False
     targets = ["energy", "forces", "stress"]

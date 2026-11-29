@@ -19,12 +19,7 @@ from equivariantx.o3 import (
 from equivariantx.ops import config as eqx_config
 from tace.utils.env import acceleration_enabled, eqx_backend
 
-from ..linear import (
-    e3nnElementLinear,
-    e3nnLinear,
-    has_lora,
-    torchLinear,
-)
+from ..linear import e3nnElementLinear, e3nnLinear, has_lora
 from ..mlp import ACTIVATION
 from .base import Product
 from .dropout import GraphDropPath
@@ -401,7 +396,7 @@ class NonlinearCgtpACE(PathProduct):
 
         self.factor_dim = self.irreps_hidden.dim
         irreps_up = (
-            o3.Irreps([(self.num_hidden_channel, "0e")])
+            o3.Irreps([(self.weight_numel, "0e")])
             + self.irreps_hidden * self.num_inputs
         )
         slices = irreps_up.slices()
@@ -432,13 +427,7 @@ class NonlinearCgtpACE(PathProduct):
             irreps_up.sort().irreps.simplify(),
             bias=self.use_bias,
         )
-        self.embedding = torch.nn.Embedding(self.num_elements, self.num_hidden_channel)
-        self.gate = torch.nn.Sequential(
-            torchLinear(
-                2 * self.num_hidden_channel, self.weight_numel, bias=self.use_bias
-            ),
-            ACTIVATION["scaled_silu"](),
-        )
+        self.gate = ACTIVATION["scaled_silu"]()
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
         )
@@ -492,18 +481,16 @@ class NonlinearCgtpACE(PathProduct):
             # Inductor reuses the native factors across force derivatives.
             and not (self.training and acceleration_enabled("compile"))
             and not any(
-                has_lora(layer)
-                for layer in (self.linear_up, self.gate[0], *self.coefs, self.linear)
+                has_lora(layer) for layer in (self.linear_up, *self.coefs, self.linear)
             )
         ):
             from equivariantx_foundation.models.tace.nonlinear_ace import run
 
-            output = run(self, node_feats, self.embedding(node_type))
+            output = run(self, node_feats)
         else:
             projected = self.linear_up(node_feats).index_select(-1, self.factor_index)
-            scalars = projected[:, : self.num_hidden_channel]
-            weight = self.gate(torch.cat((scalars, self.embedding(node_type)), dim=-1))
-            factors = projected[:, self.num_hidden_channel :].reshape(
+            weight = self.gate(projected[:, : self.weight_numel])
+            factors = projected[:, self.weight_numel :].reshape(
                 node_feats.shape[0], self.num_inputs, self.factor_dim
             )
             corr = factors[:, 0]
@@ -795,7 +782,7 @@ class TaceACE(PathProduct):
 PRODUCT: Dict[str, torch.nn.Module] = {
     "cgtp": CgtpACE,
     "mace": MaceACE,
-    "nonlinear_cgtp": NonlinearCgtpACE,
+    "nl_cgtp": NonlinearCgtpACE,
     "tace": TaceACE,
 }
 

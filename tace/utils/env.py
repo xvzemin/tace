@@ -193,5 +193,5 @@ def get_tace_use_matrix_weight():
 
 
 def memory_first() -> bool:
-    """Stream the full radial MLP by default; set TACE_MEMORY_FIRST=0 to opt out."""
-    return os.environ.get("TACE_MEMORY_FIRST", "1") == "1"
+    """Select full radial streaming with TACE_MEMORY_FIRST=1; prefer speed otherwise."""
+    return os.environ.get("TACE_MEMORY_FIRST", "0") == "1"

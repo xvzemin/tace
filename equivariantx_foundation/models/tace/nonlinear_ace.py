@@ -201,31 +201,18 @@ def generalized_product(program, block, operands, channels, dimensions):
 
 def build(module):
     """Build one expression for the factor projections, gates and product maps."""
-    program, bindings, linear, parameter = product_program(module, 2)
+    program, bindings, linear, _ = product_program(module, 1)
     features = program.input(0, "edge", module.irreps_in.dim)
-    embedding = program.input(1, "edge", module.num_hidden_channel)
     projected = program.gather(
         linear(features, "linear_up"), module.factor_index.tolist()
     )
-    scalar = program.slice(projected, 0, module.num_hidden_channel)
-    gate_input = program.concatenate((scalar, embedding))
-    gate = module.gate[0]
-    gate_weight = parameter("gate.0", "weight", gate.in_features * gate.out_features)
-    gate_weight = program.scale(
-        program.transpose(gate_weight, gate.out_features, gate.in_features), gate.alpha
+    gates = activate(
+        program, program.slice(projected, 0, module.weight_numel), module.gate
     )
-    gates = program.matmul(
-        gate_input, gate_weight, 1, gate.in_features, gate.out_features
-    )
-    if gate.bias is not None:
-        gates = program.binary(
-            "add", gates, parameter("gate.0", "bias", gate.out_features)
-        )
-    gates = activate(program, gates, module.gate[1])
     factors = [
         program.slice(
             projected,
-            module.num_hidden_channel + i * module.factor_dim,
+            module.weight_numel + i * module.factor_dim,
             module.factor_dim,
         )
         for i in range(module.num_inputs)
@@ -353,9 +340,9 @@ def build_path_gates(module):
     )
 
 
-def run(module, features, embedding=None):
+def run(module, features):
     """Execute the cached expression without registering duplicate parameters."""
-    inputs = [features] if embedding is None else [features, embedding]
+    inputs = [features]
     for path in module.eqx_bindings:
         value = module
         for name in path:

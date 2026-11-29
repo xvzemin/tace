@@ -142,7 +142,7 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "bilinear",
         "moe",
         "correlation3",
-        "nonlinear_cgtp",
+        "nl_cgtp",
         "matrix",
         "normalization",
         "soft_cap_rms_norm",
@@ -174,11 +174,11 @@ def test_native_cartesian_model(
         "matrix",
         "normalization",
         "soft_cap_rms_norm",
-        "nonlinear_cgtp",
+        "nl_cgtp",
     ):
         config["atomic_basis"]["type"] = "cgtp"
-    if interaction == "nonlinear_cgtp":
-        config["product_basis"].update(type="nonlinear_cgtp", correlation=3)
+    if interaction == "nl_cgtp":
+        config["product_basis"].update(type="nl_cgtp", correlation=3)
         config["resnet"]["type"] = "BAB"
         config["layer_norm"]["pre_norm_type"] = "const_norm"
     if interaction == "normalization":
@@ -251,7 +251,7 @@ def test_native_cartesian_model(
     if fused:
         monkeypatch.setenv("TACE_USE_EQX", "1")
     module = convert_basis(reference)
-    if interaction == "nonlinear_cgtp":
+    if interaction == "nl_cgtp":
         from tace.models.cartesian.prod import NonlinearIctdACE
 
         assert all(
@@ -1716,7 +1716,7 @@ def make_model(
         target_property=["energy", "forces", "stress"],
     )
     config["atomic_basis"].update(type=["cgtp", interaction], num_head=1)
-    if interaction in ("mace", "nonlinear_cgtp", "nonlinear_ictd"):
+    if interaction in ("mace", "nl_cgtp", "nonlinear_ictd"):
         config["atomic_basis"]["type"] = "cgtp"
         config["product_basis"].update(type=interaction, correlation=3)
     if interaction == "nonlinear_ictd":
@@ -2065,13 +2065,13 @@ def test_attenuation_requires_cgtp(interaction, double_precision):
     assert f"layer 2 uses '{interaction}'" in str(error.value.__cause__)
 
 
-@pytest.mark.parametrize("product", ["nonlinear_cgtp", "nonlinear_ictd"])
+@pytest.mark.parametrize("product", ["nl_cgtp", "nonlinear_ictd"])
 def test_nonlinear_product_loading(tmp_path, double_precision, product):
     model = make_model(product).train()
     expected = evaluate(model)
     (expected["energy"].square().sum() + expected["forces"].square().sum()).backward()
     for block in model.readout_fn.representation.products:
-        assert block.embedding.weight.grad is not None
+        assert all(p.grad is not None for p in block.linear_up.parameters())
     path = tmp_path / "model.pt"
     export_tace(model, str(path))
     restored = load_tace(path, device=DEVICE, dtype=torch.float64).eval()
@@ -2088,7 +2088,7 @@ def test_nonlinear_product_loading(tmp_path, double_precision, product):
         "uv_o2",
         "uv_o2_mag",
         "mace",
-        "nonlinear_cgtp",
+        "nl_cgtp",
         "nonlinear_ictd",
     ],
 )
@@ -2194,7 +2194,7 @@ def test_legacy_model_defaults(tmp_path, double_precision):
 @pytest.mark.parametrize(
     "variant,interaction_bias,product_bias",
     [
-        ("nonlinear_cgtp", False, True),
+        ("nl_cgtp", False, True),
         ("nonlinear_ictd", True, False),
         ("uv_o2_mag", False, True),
         ("so2", False, False),

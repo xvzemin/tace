@@ -472,7 +472,7 @@ def test_mace_plan_retarget_efs_and_live_sgd(monkeypatch, double_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA Graph training")
-@pytest.mark.parametrize("kind", ["mace", "nonlinear_cgtp", "bilinear"])
+@pytest.mark.parametrize("kind", ["mace", "nl_cgtp", "bilinear"])
 def test_spherical_product_training_bucket(kind, monkeypatch):
     from equivariantx.ops.cuda.o3 import symmetric_contraction
     from equivariantx_foundation import optimize
@@ -565,7 +565,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
         model, opt, cases[0], max_atoms=6, max_edges=12
     )
     assert len(called) >= sum(
-        len(p.aces) if kind == "nonlinear_cgtp" else 1 for p in rep.products
+        len(p.aces) if kind == "nl_cgtp" else 1 for p in rep.products
     )
     graph = bucket.step.graph
     for data in cases:
@@ -600,7 +600,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
             elif kind == "bilinear":
                 live = (product.coefs[1].weight, product.shared_coefs[1].weight)
             else:
-                live = (product.embedding.weight, product.gate[0].weight)
+                live = tuple(product.linear_up.parameters())
             assert all(p.grad is not None and p.grad.abs().max() > 0 for p in live)
 
 

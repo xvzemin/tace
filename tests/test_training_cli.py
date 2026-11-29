@@ -26,7 +26,7 @@ def xl_training_recipe():
                     "resnet": {"linear_type": "identity"},
                     "edge_embedding": {"type": "element"},
                     "atomic_basis": {"type": "cgtp", "scatter_norm": "cutoff"},
-                    "product_basis": {"type": "nonlinear_cgtp", "correlation": 2},
+                    "product_basis": {"type": "nl_cgtp", "correlation": 2},
                 }
             },
             "optimizer": {"_target_": "tace.utils.optimizer.HybridMuonOptimizer"},
@@ -48,18 +48,28 @@ def xl_training_recipe():
     )
 
 
-def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
+@pytest.mark.parametrize("radial_basis", ["j0", "jn"])
+@pytest.mark.parametrize(
+    "layers,channels,degree",
+    [(2, 32, 1), (3, 48, 3), (8, 256, 4), (10, 128, 4), (12, 64, 2), (2, 512, 4)],
+)
+def test_fast_train_automatic_contract(
+    xl_training_recipe, monkeypatch, radial_basis, layers, channels, degree
+):
     from tace.scripts import train_fast, train_oamv2
 
     for name in train_oamv2.EXECUTION:
         monkeypatch.delenv(name, raising=False)
     cfg = xl_training_recipe
+    cfg.model.config.radial_basis.radial_basis = radial_basis
+    cfg.model.config.update(
+        num_layers=layers, num_channel=channels, Lmax=degree, lmax=degree
+    )
     original = OmegaConf.to_container(cfg)
     assert train_fast.select_schedule(cfg) == "oam_v2"
     assert OmegaConf.to_container(cfg) == original
     for key, value in (
         ("model.config.product_basis.correlation", 3),
-        ("model.config.num_channel", 64),
         ("model.config.long_range.les.enable", True),
         ("model.config.dropout.stochastic_depth", 0.1),
         ("optimizer._target_", "torch.optim.AdamW"),
@@ -84,8 +94,29 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
     assert train_fast.select_schedule(cfg) == "foundation"
 
 
+@pytest.mark.parametrize("preserve_existing", [False, True])
+@pytest.mark.parametrize("memory_first", [None, "1"])
+def test_oam_radial_execution_default(monkeypatch, preserve_existing, memory_first):
+    from tace.scripts.train_oamv2 import EXECUTION, configure_environment
+
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    for name in (
+        *EXECUTION,
+        "TACE_MEMORY_FIRST",
+        "PATH",
+        "WANDB_MODE",
+        "PYTORCH_ALLOC_CONF",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if memory_first is not None:
+        monkeypatch.setenv("TACE_MEMORY_FIRST", memory_first)
+    configure_environment(preserve_existing=preserve_existing)
+    assert os.environ["TACE_MEMORY_FIRST"] == (memory_first or "0")
+
+
+@pytest.mark.parametrize("layers,channels", [(10, 128), (8, 256)])
 def test_fast_train_resume_uses_checkpoint_metadata(
-    xl_training_recipe, tmp_path, monkeypatch
+    xl_training_recipe, tmp_path, monkeypatch, layers, channels
 ):
     from types import SimpleNamespace
 
@@ -99,6 +130,7 @@ def test_fast_train_resume_uses_checkpoint_metadata(
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
     cfg = xl_training_recipe
+    cfg.model.config.update(num_layers=layers, num_channel=channels)
     saved = OmegaConf.to_container(cfg, resolve=True)
     saved["dtype"] = {"model": "float32", "matmul": "tf32", "autocast": None}
     table = torch.nn.Parameter(torch.eye(2))
@@ -109,7 +141,7 @@ def test_fast_train_resume_uses_checkpoint_metadata(
     (table.sum() + bias.sum()).backward()
     optimizer.step()
     state = {}
-    for i in range(10):
+    for i in range(layers):
         key = f"model.readout_fn.representation.interactions.{i}.linear_up"
         state[f"{key}.linear.output_mask"] = torch.ones(2)
         state[f"{key}.weight.0"] = table.detach().clone()
@@ -263,6 +295,7 @@ def test_fast_train_hydra_specialization(tmp_path, schedule, xl_training_recipe)
     # Start cold: importing model or Inductor config before selecting the OAM
     # environment would freeze matrix layout / compile settings too early.
     xl_training_recipe.width = 4
+    xl_training_recipe.model.config.update(num_layers=8, num_channel=256)
     OmegaConf.save(xl_training_recipe, tmp_path / "base.yaml")
     (tmp_path / "recipe.yaml").write_text(
         "defaults: [base, _self_]\nchannels: ${mul:${width},2}\n"
