@@ -12,12 +12,13 @@ from ase.io import read, write
 import ase.optimize
 import ase.optimize.sciopt
 from ase.filters import UnitCellFilter, StrainFilter, ExpCellFilter, FrechetCellFilter
+
 filter_cls = {
     None: None,
     "unit": UnitCellFilter,
     "strain": StrainFilter,
     "exp": ExpCellFilter,
-    "frechet": FrechetCellFilter, # recommend
+    "frechet": FrechetCellFilter,  # recommend
 }
 optimizer_cls = {
     "BFGS": ase.optimize.BFGS,
@@ -27,7 +28,7 @@ optimizer_cls = {
     "QuasiNewton": ase.optimize.BFGSLineSearch,
     "SciPyFminBFGS": ase.optimize.sciopt.SciPyFminBFGS,
     "SciPyFminCG": ase.optimize.sciopt.SciPyFminCG,
-    "FIRE": ase.optimize.FIRE, # recommend
+    "FIRE": ase.optimize.FIRE,  # recommend
     "FIRE2": ase.optimize.FIRE2,
     "GPMin": ase.optimize.GPMin,
     "GOQN": ase.optimize.GoodOldQuasiNewton,
@@ -39,21 +40,20 @@ from tace.interface.ase import TACEAseCalc, add_dispersion
 # Foundation models are downloaded and cached automatically.
 model = "TACE-OAM-7M"
 
-dtype = 'float32'
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+dtype = "float32"
+device = "cuda" if torch.cuda.is_available() else "cpu"
 fidelity_idx = 0  # first fidelity
 
 dispersion = False
 filter = "frechet"
 optimizer = "FIRE"
-unrelaxed_atomsList = read('../data/BaTiO3.xyz', index=':')
+unrelaxed_atomsList = read("../data/BaTiO3.xyz", index=":")
 
 fmax = 0.05
 MAX_STEP = 3000
 
 
 for idx, atoms in enumerate(unrelaxed_atomsList):
-
     calc = TACEAseCalc(
         model=model,
         dtype=dtype,
@@ -63,9 +63,9 @@ for idx, atoms in enumerate(unrelaxed_atomsList):
     if dispersion:
         calc = add_dispersion(
             base_calc=calc,
-            damping= "bj",  # choices: ["zero", "bj", "zerom", "bjm"]
+            damping="bj",  # choices: ["zero", "bj", "zerom", "bjm"]
             dispersion_xc="pbe",
-            dispersion_cutoff= 40.0 * units.Bohr,
+            dispersion_cutoff=40.0 * units.Bohr,
         )
     atoms.calc = calc
 
@@ -76,7 +76,7 @@ for idx, atoms in enumerate(unrelaxed_atomsList):
 
     opt = optimizer_cls[optimizer](
         atoms_opt,
-        trajectory=f'{idx}.traj',
+        trajectory=f"{idx}.traj",
         # logfile='opt.log',
         # maxstep=0.2 # in angstrom
     )
@@ -84,5 +84,3 @@ for idx, atoms in enumerate(unrelaxed_atomsList):
     opt.run(fmax=fmax, steps=MAX_STEP)
 
     del calc
-
-

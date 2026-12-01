@@ -1,18 +1,19 @@
 Loss
 ====
 
-We support two major categories of loss functions, along with several
-additional custom losses. Users can also easily define and integrate
-their own loss functions when needed.
+List targets in ``loss_property``. Supply one entry per target, in the same
+order, in ``loss_function_name``, ``loss_property_weights`` and
+``loss_function_kwargs``. For example, ``mse_energy_per_atom`` compares
+energies per atom; ``mse_forces`` compares force components.
 
 Registered losses evaluate floating predictions, targets, and reductions in
 float64, independently of the network dtype or autocast setting. Gradients
 remain connected to the original predictions. No loss-precision option is needed.
 
-- For properties that are already *per-atom* quantities,  
+- For properties that are already *per-atom* quantities,
   the ``per_atom`` suffix is not required and is not supported.
-- ``loss_function_kwargs`` supplies extra arameters for each loss function. 
-  For example, use ``{huber_delta: 0.01}`` with a Huber loss. 
+- ``loss_function_kwargs`` supplies extra arguments for each loss function.
+  For example, use ``{huber_delta: 0.01}`` with a Huber loss.
   Parameters are checked.
 - Every loss whose property has per-atom scope accepts ``element_weights``.
   The list must contain one value for every element in the model's element table and must

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian O(2) representation matrices and time reversal."""
 
 import pytest
 import torch

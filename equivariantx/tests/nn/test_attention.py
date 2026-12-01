@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test streaming graph attention and online softmax reduction."""
 
 import pytest
 import torch

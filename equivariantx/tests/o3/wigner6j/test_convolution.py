@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Wigner-6j convolutions with edge and pair weights."""
 
 import pytest
 import torch

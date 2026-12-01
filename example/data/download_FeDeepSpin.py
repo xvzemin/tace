@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Download and split the Fe-DeepSpin LCAO dataset."""
 
 import urllib.request
@@ -40,13 +45,12 @@ def write_dataset(source_dir, output_paths, splits):
     num_atoms = len(symbols)
     index = 0
 
-    # DeepMD stores these data in eV, Angstrom, and mu_B. 
+    # DeepMD stores these data in eV, Angstrom, and mu_B.
     with ExitStack() as stack:
         outputs = [stack.enter_context(path.open("w")) for path in output_paths]
         for set_dir in sorted(source_dir.glob("set.*")):
             data = {
-                name: np.load(set_dir / f"{name}.npy", mmap_mode="r")
-                for name in FIELDS
+                name: np.load(set_dir / f"{name}.npy", mmap_mode="r") for name in FIELDS
             }
             num_frames = len(data["energy"])
             if any(len(values) != num_frames for values in data.values()):

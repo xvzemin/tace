@@ -549,6 +549,7 @@ def load_tace(
     target_property: Optional[list[str]] = None,
     dtype: Union[str, int, torch.dtype, None] = None,
     matmul: str | None = None,
+    conv_weights: str | Path | dict | None = None,
     **kwargs: Any,
 ) -> TensorModel:
     """Load a model file, a registered foundation model, or a model instance.
@@ -556,6 +557,9 @@ def load_tace(
     Foundation model names are downloaded and cached automatically. File paths
     support ``.pt``, ``.pth``, ``.ckpt``, and ``.pt2`` packages.
     Loading does not change the default PyTorch dtype.
+
+    Pass ``conv_weights="spline"``, ``"sample"``, or a YAML path to prepare
+    spatial radial heads for inference from an eager checkpoint.
     """
     set_tf32(matmul=matmul)
     if isinstance(device, (str, torch.device)) and torch.device(device).type == "mps":
@@ -628,6 +632,15 @@ def load_tace(
             f"requested {target_dtype}. Re-export the package with the target dtype."
         )
 
+    packed_heads = model.get("conv_weights") if isinstance(model, dict) else None
+    prepared = packed_heads is not None or (
+        isinstance(model, torch.nn.Module)
+        and any(hasattr(layer, "conv_weights") for layer in model.modules())
+    )
+    if prepared and (target_dtype != model_dtype or conv_weights is not None):
+        raise ValueError(
+            "Change conv_weights or dtype on the original eager checkpoint."
+        )
     training = None
     if isinstance(model, torch.nn.Module) and target_dtype != model_dtype:
         try:
@@ -673,6 +686,14 @@ def load_tace(
     if target_property:
         model.reset_target_property(target_property)
 
+    if packed_heads is not None:
+        from tace.models.conv_weights import restore_conv_weights
+
+        restore_conv_weights(model, packed_heads)
+    if conv_weights is not None:
+        from tace.models.conv_weights import prepare_conv_weights
+
+        prepare_conv_weights(model, conv_weights)
     return model
 
 
@@ -792,9 +813,24 @@ def export_tace(
     model: torch.nn.Module,
     name: str,
 ) -> None:
+    from tace.models.conv_weights import radial_owners
+
+    packed_heads = (
+        {
+            name: owner.conv_weights.pack()
+            for name, _, owner, _ in radial_owners(model)
+            if hasattr(owner, "conv_weights")
+        }
+        if any(hasattr(layer, "conv_weights") for layer in model.modules())
+        else {}
+    )
+    state = model.state_dict()
+    if packed_heads:
+        state = {name: v for name, v in state.items() if ".conv_weights." not in name}
     torch.save(
         {
-            "state_dict": model.state_dict(),
+            "state_dict": state,
+            **({"conv_weights": packed_heads} if packed_heads else {}),
             "cfg": model.readout_fn.model_config,
             "target_property": model.get_target_property(),
             "embedding_property": model.get_embedding_property(),

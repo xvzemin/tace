@@ -1,4 +1,4 @@
-"""Ordered coupling paths for channel-wise tensor products."""
+"""Coupling paths for symmetric and asymmetric O(3) contractions."""
 
 import math
 from collections import defaultdict
@@ -8,11 +8,73 @@ from e3nn import o3
 
 
 class ContractionInstruction(NamedTuple):
-    """Couple a previous-order block and an input block to one output irrep."""
+    """Couple a previous-order block and an input block to one output irrep.
+
+    Parameters
+    ----------
+    i_in1, i_in2 : int
+        Block indices in the previous order and original input, respectively.
+    ir_out : o3.Irrep
+        Output representation of this path.
+
+    Examples
+    --------
+    >>> from equivariantx.o3 import asymmetric_contraction_paths
+    >>> path, = asymmetric_contraction_paths("1o", ["1e"])[0]
+    >>> path.i_in1, path.i_in2, path.ir_out.l
+    (0, 0, 1)
+    """
 
     i_in1: int
     i_in2: int
     ir_out: o3.Irrep
+
+
+def extend_basis(polynomial, basis):
+    """Add an independent polynomial to an exact integer basis.
+
+    Parameters
+    ----------
+    polynomial : iterable of (tuple, int)
+        Monomial keys and integer coefficients of the candidate polynomial.
+    basis : dict
+        Pivot rows, updated in place when the candidate adds an independent row.
+
+    Returns
+    -------
+    bool
+        Whether the candidate extends the basis.
+
+    Examples
+    --------
+    >>> from equivariantx.o3.paths import extend_basis
+    >>> basis = {}
+    >>> extend_basis([((0,), 1)], basis)
+    True
+    >>> extend_basis([((0,), 2)], basis)
+    False
+    """
+    row = dict(polynomial)
+    while row:
+        pivot = min(row)
+        divisor = math.gcd(*row.values())
+        if row[pivot] < 0:
+            divisor = -divisor
+        row = {term: value // divisor for term, value in row.items()}
+        if pivot not in basis:
+            basis[pivot] = row
+            return True
+        previous = basis[pivot]
+        divisor = math.gcd(row[pivot], previous[pivot])
+        factor, scale = row[pivot] // divisor, previous[pivot] // divisor
+        row = {term: value * scale for term, value in row.items()}
+        for term, value in previous.items():
+            coefficient = row.get(term, 0) - factor * value
+            if coefficient:
+                row[term] = coefficient
+            else:
+                row.pop(term, None)
+    return False
 
 
 class SymmetricProductPaths:
@@ -23,9 +85,13 @@ class SymmetricProductPaths:
     irreps : o3.Irreps
         Representations of the original features. Each entry denotes an
         independent field, including repeated entries of the same irrep.
+    use_reduced_path : bool, optional
+        Keep only linearly independent paths within each output irrep and order.
+        Defaults to False, which removes only identically zero paths.
     """
 
-    def __init__(self, irreps: o3.Irreps) -> None:
+    def __init__(self, irreps: o3.Irreps, *, use_reduced_path: bool = False) -> None:
+        self.use_reduced_path = use_reduced_path
         self.irreps_in = o3.Irreps(irreps)
         self.offsets = []
         self.lowering = []
@@ -88,6 +154,7 @@ class SymmetricProductPaths:
     def filter(self, instructions, irreps_out: o3.Irreps, irreps_base: o3.Irreps):
         """Filter one correlation order and retain its polynomials for the next."""
         paths, irrep_list, polynomials = [], [], []
+        bases = defaultdict(dict)
         for i, j, k, mode, trainable in instructions:
             if mode != "uuu" or trainable:
                 raise ValueError("SymmetricProductPaths requires unweighted uuu paths")
@@ -98,7 +165,10 @@ class SymmetricProductPaths:
                 irreps_base[j].ir.l,
                 irreps_out[k].ir.l,
             )
-            if polynomial:
+            if polynomial and (
+                not self.use_reduced_path
+                or extend_basis(polynomial, bases[irreps_out[k]])
+            ):
                 paths.append((i, j, len(irrep_list), mode, trainable))
                 irrep_list.append(irreps_out[k])
                 polynomials.append(polynomial)
@@ -188,7 +258,9 @@ def contraction_paths(irreps_in, outputs, l1l2, selector):
     return tuple(orders)
 
 
-def symmetric_contraction_paths(irreps_in, outputs, *, l1l2=None):
+def symmetric_contraction_paths(
+    irreps_in, outputs, *, l1l2=None, use_reduced_path: bool = False
+):
     """Return ordered uuu paths which survive for repeated inputs.
 
     Parameters
@@ -199,8 +271,26 @@ def symmetric_contraction_paths(irreps_in, outputs, *, l1l2=None):
         Allowed outputs for each order, starting at two.
     l1l2 : str, optional
         Relation between the two coupled angular degrees.
+    use_reduced_path : bool, optional
+        Keep the first independent paths in coupling order. Defaults to False.
+
+    Returns
+    -------
+    tuple of tuple of ContractionInstruction
+        Ordered paths for each successive product.
+
+    Examples
+    --------
+    >>> from equivariantx.o3 import symmetric_contraction_paths
+    >>> symmetric_contraction_paths("1o", ["1e"])
+    ((),)
     """
-    return contraction_paths(irreps_in, outputs, l1l2, SymmetricProductPaths(irreps_in))
+    return contraction_paths(
+        irreps_in,
+        outputs,
+        l1l2,
+        SymmetricProductPaths(irreps_in, use_reduced_path=use_reduced_path),
+    )
 
 
 def asymmetric_contraction_paths(irreps_in, outputs, *, l1l2=None):
@@ -214,5 +304,16 @@ def asymmetric_contraction_paths(irreps_in, outputs, *, l1l2=None):
         Allowed outputs for each order, starting at two.
     l1l2 : str, optional
         Relation between the two coupled angular degrees.
+
+    Returns
+    -------
+    tuple of tuple of ContractionInstruction
+        Ordered paths for each successive product.
+
+    Examples
+    --------
+    >>> from equivariantx.o3 import asymmetric_contraction_paths
+    >>> len(asymmetric_contraction_paths("1o", ["1e"])[0])
+    1
     """
     return contraction_paths(irreps_in, outputs, l1l2, None)

@@ -1190,7 +1190,9 @@ def tile_rows(metadata, element_size, workspace):
     return max(256, rows // 128 * 128)
 
 
-def launch(metadata, inputs, source, target, outputs, tile_size=None, *, tile_class=None):
+def launch(
+    metadata, inputs, source, target, outputs, tile_size=None, *, tile_class=None
+):
     """Evaluate a program with bounded intermediate edge storage."""
     plan = execution_plan(metadata)
     if source.numel():

@@ -32,7 +32,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         instruction order, weight layout and path normalization are preserved.
     backend : {None, "cuda", "torch"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CUDA fuses directional couplings and aggregation
+        CUDA fuses directional couplings and aggregation
         without storing edge messages. ``"torch"`` uses PyTorch operations
         and automatic differentiation for both aligned and transverse forms.
     radial_mode : {"last", "full"}, optional

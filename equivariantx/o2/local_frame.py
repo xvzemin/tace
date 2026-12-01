@@ -1,3 +1,5 @@
+"""Transform spherical O(3) features to and from local O(2) frames."""
+
 import math
 from typing import NamedTuple, Optional
 
@@ -50,6 +52,7 @@ class LocalFrame(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> frame = o2.LocalFrame("2x0e + 2x1o + 2x1e")
     >>> wigner = o2.WignerD(mmax=1, lmax=1, method="recursive")

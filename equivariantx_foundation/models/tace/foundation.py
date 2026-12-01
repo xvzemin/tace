@@ -6,6 +6,21 @@ from pathlib import Path
 import torch
 
 
+def tabulated_radial_heads(inter, update, features, distance, source, target):
+    """Return the frozen convolution activations and the native density head."""
+    from tace.models.conv_weights import hidden_features
+
+    parts = (
+        (features, None),
+        (update.target_embedding.weight, target),
+        (update.source_embedding.weight, source),
+    )
+    inputs = inter.conv_weights(distance, source, target, parts, inter.edge_info)
+    hidden = hidden_features(inter.conv_network, inputs)
+    density = inter.scatter_norm.edge_density(parts).square().tanh()
+    return hidden, density
+
+
 def _model_copy(model, memo=None):
     from e3nn import o3
 

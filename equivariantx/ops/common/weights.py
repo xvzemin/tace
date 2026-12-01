@@ -46,6 +46,8 @@ def indexed_rows(indices, num_rows, *, dtype, reduce="sum", backend=None):
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import indexed_rows
     >>> ids = torch.tensor([[0, 1], [1, 1]])
     >>> rows = indexed_rows(ids, 2, dtype=torch.float32, reduce="mean")
     """
@@ -444,7 +446,26 @@ def radial_policy(module, network):
 
 
 class ConvolutionWeights(NamedTuple):
-    """Radial input, final projection and optional network for a convolution."""
+    """Supply radial features and their weight projection to a convolution.
+
+    Parameters
+    ----------
+    radial : torch.Tensor or tuple
+        Radial input rows or input partitions accepted by the network.
+    projection : torch.Tensor
+        Final matrix of shape ``(hidden, weights)``, or ``(0, weights)``
+        when the input or network already supplies the path weights.
+    network : module, weight provider, or None
+        Radial transformation before the final projection.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx.nn import ConvolutionWeights
+    >>> weights = ConvolutionWeights(torch.ones(2, 3), torch.ones(3, 4), None)
+    >>> (weights.radial @ weights.projection).shape
+    torch.Size([2, 4])
+    """
 
     radial: torch.Tensor | tuple
     projection: torch.Tensor
@@ -510,6 +531,7 @@ def indexed_weights(
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx.nn import indexed_weights
     >>> x, p, table = torch.randn(3, 4), torch.randn(4, 6), torch.randn(2, 6)
     >>> ids = torch.tensor([1, 0, 1])

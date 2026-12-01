@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian harmonic polynomials and their coefficient tables."""
 
 import pytest
 import torch

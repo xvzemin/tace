@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test rotation matrices that align vectors with a coordinate axis."""
 
 import pytest
 import torch

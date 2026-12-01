@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Naoki Katsura
+# License: MIT, see notice below
+################################################################################
+
 """
 To avoid dependency, copy from https://github.com/katsura-jp/pytorch-cosine-annealing-with-warmup
 

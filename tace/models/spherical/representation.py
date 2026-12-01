@@ -42,7 +42,7 @@ from .node import (
     SphericalTensorNodeEmbedding,
     WignerTensorNodeEmbedding,
 )
-from .prod import PRODUCT, CgtpACE
+from .prod import PRODUCT, CgtpACE, PathProduct
 from .scatter_norm import CutoffScatterNorm
 from .tece_oam_rra import BilinearMoEACE, UvSO2Interaction
 from .ue import UniversalEquivariantEmbedding, UniversalInvariantEmbedding
@@ -493,6 +493,13 @@ class NodeRepresentation(torch.nn.Module):
                 or (product_basis["num_expert"] or 1) > 1
             ):
                 product_cls = BilinearMoEACE
+            path_options = {}
+            if product_basis.get("use_reduced_path", False):
+                if not issubclass(product_cls, PathProduct):
+                    raise ValueError(
+                        "use_reduced_path requires cgtp, nl_cgtp, or tace products."
+                    )
+                path_options["use_reduced_path"] = True
             self.products.append(
                 product_cls(
                     layer=layer,
@@ -517,6 +524,7 @@ class NodeRepresentation(torch.nn.Module):
                     use_shared_expert=product_basis["use_shared_expert"],
                     agnostic=product_basis["agnostic"],
                     use_time_reversal=self.use_time_reversal,
+                    **path_options,
                 )
             )
             self.irreps_out = self.products[-1].irreps_out
@@ -717,6 +725,11 @@ class NodeRepresentation(torch.nn.Module):
             edge_cutoff,
             edge_wigner,
             edge_wigner_inv,
+            **(
+                {"edge_length": graph.edge_length}
+                if hasattr(self.node_embedding, "conv_weights")
+                else {}
+            ),
         )
         if hasattr(self, "uie_embedding"):
             uie_feats = self.uie_embedding(data)
@@ -1062,4 +1075,9 @@ class PairRepresentation(torch.nn.Module):
             ),
             edge_wigner,
             node_type,
+            **(
+                {"edge_length": edge_length}
+                if hasattr(self.interactions[0], "conv_weights")
+                else {}
+            ),
         )

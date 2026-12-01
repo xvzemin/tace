@@ -1,6 +1,9 @@
-# To avoid potential conflicts between torch and torch_scatter,
-# I have directly copied the scatter operation code
-# from https://github.com/rusty1s/pytorch_scatter.
+################################################################################
+# Authors: Matthias Fey
+# License: MIT, see notice below
+################################################################################
+
+# Source: https://github.com/rusty1s/pytorch_scatter.
 """
 Copyright (c) 2020 Matthias Fey <matthias.fey@tu-dortmund.de>
 

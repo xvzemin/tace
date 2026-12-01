@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test grouped tensor products across channel modes."""
 
 import os
 import subprocess

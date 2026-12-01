@@ -463,10 +463,19 @@ def run_packed(metadata, program, operands, tile=16, fragments=(), output_scale=
         slot_roles = defaultdict(set)
         for _, role, slot, _ in terms:
             slot_roles[slot].add(role)
+        distinct_layouts = all(len(value) == 1 for value in slot_roles.values())
+        if dimensions[:2] == (141, 25) and roles != {3} and distinct_layouts:
+            from .node_sweep import sweep_product
+
+            # The reduced cubic product shares each cotangent across eight
+            # gate paths without keeping the complete adjoint in registers.
+            return sweep_product(
+                metadata, program, operands, 8, True, 128, fragments, output_scale
+            )
         if (
             ((sweep and roles == {0, 1, 2}) or (tangent and roles == {0, 3}))
             and dimensions[:2] == (25, 25)
-            and all(len(value) == 1 for value in slot_roles.values())
+            and distinct_layouts
         ):
             from .node_sweep import sweep_product
 
@@ -633,7 +642,13 @@ def packed_linear(linear, value):
             if blocks is not None
             else flat.narrow(0, nodes * offset, nodes * ci * ir.dim).reshape(-1, ci)
         )
-        result = (block @ matrix.reshape(ci, co)) * instruction.path_weight
+        matrix = matrix.reshape(ci, co)
+        if getattr(linear, "normalize_weight", False):
+            result = block @ (matrix * instruction.path_weight)
+        elif ci <= co:
+            result = (block * instruction.path_weight) @ matrix
+        else:
+            result = (block @ matrix) * instruction.path_weight
         pieces[instruction.i_out].append(
             result.reshape(nodes, ir.dim, co).transpose(1, 2).reshape(nodes, -1)
         )
@@ -650,81 +665,3 @@ def packed_linear(linear, value):
             bias_offset += co
         outputs.append(result)
     return torch.cat(outputs, dim=-1)
-
-
-def composed_linear(first, last, value, *, packed=False, final_bias=False):
-    """Associate consecutive equivariant matrices before the node contraction.
-
-    ``(X A + a) B`` becomes ``X (A B) + a B``. Every original matrix and
-    its normalization remains a live differentiable argument. No parameter
-    is replaced or cached across optimizer steps.
-    """
-    nodes = value.shape[0]
-    blocks = None
-    if os.environ.get("EQX_XL_LAYOUT_ADJOINTS", "0") == "1":
-        from .layout_adjoint import ColumnSlices, packed_slices
-
-        blocks = (
-            packed_slices(value, first.irreps_in)
-            if packed
-            else ColumnSlices.apply(
-                value, tuple(c * ir.dim for c, ir in first.irreps_in)
-            )
-        )
-    pieces = [[] for _ in last.irreps_out]
-    first_bias = {}
-    offset = 0
-    for index, (channels, ir) in enumerate(first.irreps_out):
-        if ir.is_scalar() and first.bias is not None:
-            first_bias[index] = first.bias[offset : offset + channels]
-            offset += channels
-    for second_matrix, second in zip(last.weight, last.linear.instructions):
-        mid, ir = last.irreps_in[second.i_in]
-        co, _ = last.irreps_out[second.i_out]
-        b = second_matrix.reshape(mid, co)
-        for first_matrix, initial in zip(first.weight, first.linear.instructions):
-            if initial.i_out != second.i_in:
-                continue
-            ci, input_ir = first.irreps_in[initial.i_in]
-            if input_ir != ir:
-                raise ValueError("Mismatched irreps in consecutive maps")
-            start = first.irreps_in.slices()[initial.i_in].start
-            if packed:
-                x = (
-                    blocks[initial.i_in]
-                    if blocks is not None
-                    else value.reshape(-1)
-                    .narrow(0, nodes * start, nodes * ci * ir.dim)
-                    .reshape(-1, ci)
-                )
-            else:
-                x = (
-                    blocks[initial.i_in]
-                    if blocks is not None
-                    else value[:, start : start + ci * ir.dim]
-                )
-                if getattr(first, "input_layout", "mul_ir") == "ir_mul":
-                    x = x.reshape(nodes, ir.dim, ci)
-                else:
-                    x = x.reshape(nodes, ci, ir.dim).transpose(1, 2)
-            combined = first_matrix.reshape(ci, mid) @ b
-            term = (x @ combined) * (initial.path_weight * second.path_weight)
-            pieces[second.i_out].append(
-                term.reshape(nodes, ir.dim, co).transpose(1, 2).reshape(nodes, -1)
-            )
-        if second.i_in in first_bias:
-            pieces[second.i_out].append(
-                (first_bias[second.i_in] @ b) * second.path_weight
-            )
-    outputs = []
-    offset = 0
-    for (co, ir), terms in zip(last.irreps_out, pieces):
-        result = value.new_zeros((nodes, co * ir.dim)) if not terms else terms[0]
-        for term in terms[1:]:
-            result = result + term
-        if ir.is_scalar() and last.bias is not None:
-            if final_bias:
-                result = result + last.bias[offset : offset + co]
-            offset += co
-        outputs.append(result.expand(nodes, -1))
-    return torch.cat(outputs, -1)

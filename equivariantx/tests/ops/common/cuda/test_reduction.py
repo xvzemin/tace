@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test CUDA graph reductions."""
 
 import pytest
 import torch

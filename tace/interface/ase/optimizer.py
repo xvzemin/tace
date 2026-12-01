@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""ASE optimization over positions, noncollinear moments, and the cell."""
-
 import time
 from typing import Dict, Optional
 

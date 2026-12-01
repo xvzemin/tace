@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """TACE interactions, equivariance and accelerated execution."""
 
 import sys
@@ -625,6 +630,40 @@ def test_rra_edge_expansion_derivatives():
         results.append((y, *gradient, *second, jvp))
     for a, b in zip(*results, strict=True):
         torch.testing.assert_close(a, b)
+
+
+def test_tece_rotary_score_under_reflection(double_precision):
+    from tace.models.spherical.tece_oam_rra import Convolution
+
+    identity = torch.nn.Identity
+    layer = Convolution(
+        1, 1, 1, 1, 1, 1, False, False, identity(), identity(), identity(), identity()
+    ).double()
+    radial = torch.tensor([[0.5], [1.5]], dtype=torch.float64)
+    query = radial.new_tensor([0, 0, 1, 0]).reshape(1, 4, 1).expand(2, 4, 1)
+    key = radial.new_tensor([0, 0, 0, 1]).reshape(1, 4, 1).expand_as(query)
+    reflection = radial.new_tensor([1, 1, 1, -1]).reshape(1, 4, 1)
+    with torch.no_grad():
+        layer.radial_proj.weight.copy_(radial.new_tensor([1, 0]))
+        layer.radial_proj.bias.zero_()
+        for phase in (0.0, 0.3):
+            layer.radial_proj.bias[-1] = phase
+            bias, theta = layer.radial_proj(radial).chunk(2, dim=-1)
+            assert bias[0].item() != bias[1].item()
+            temperature = (
+                layer.temperature_min
+                + (layer.temperature_max - layer.temperature_min)
+                * layer.temperature_logit.sigmoid()
+            )
+            odd = (torch.pi * theta.tanh()).sin() * layer.attention_scale * temperature
+            assert bool(odd.any()) == (phase != 0)
+            torch.testing.assert_close(
+                layer.rotary_score(query, key, radial), bias - odd
+            )
+            torch.testing.assert_close(
+                layer.rotary_score(query * reflection, key * reflection, radial),
+                bias + odd,
+            )
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

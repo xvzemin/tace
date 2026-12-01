@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test the CUDA runtime build lock, compiler and kernel cache."""
 
 import logging
 import os

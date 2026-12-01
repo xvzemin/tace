@@ -1,32 +1,10 @@
-Foundational Model
-==================
+Pretrained models
+=================
 
-This tutorial demonstrates how to **load a pretrained foundational model** 
-and attach it as an ASE calculator.
-
-For more advanced topics—such as fine-tuning, or alternative interfaces, 
-please refer to the corresponding tutorials.
-
-Model Selection
----------------
-
-The models below are ordered from efficiency to accuracy.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 55 45
-
-   * - Model
-     - Indicative system size on a single 80 GB GPU
-   * - ``TACE-OMat24-7M``
-     - About 70,000 atoms (EquivariantX kernel)
-   * - ``TACE-OMat24-L``
-     - About 90,000 atoms (EquivariantX kernel)
-   * - ``TECE-OMat24-RRA-1.0``
-     - About 30,000 atoms (EquivariantX kernel)
-
-Enable a supported backend as described in :ref:`acceleration-tutorial` 
-when comparing performance.
+Pass a registered name directly to a calculator, ``load_tace`` or a CLI
+``--model`` argument. :doc:`/start/predict` gives a first example.
+The `model collection <https://huggingface.co/xvzemin/tace-foundations>`__
+contains the weights and license.
 
 Model Overview
 --------------
@@ -162,54 +140,3 @@ To list the registry keys supported by your installation:
 
 For a release not listed in the registry, download its checkpoint from
 Hugging Face and pass its local path as ``model`` to ``TACEAseCalc``.
-
-Minimal ASE Example
--------------------
-
-Below is a minimal working example showing how to use a TACE Foundational Model
-as an ASE calculator:
-
-.. code-block:: python
-
-    import torch
-    from ase.io import read
-    from tace.interface.ase import TACEAseCalc, add_dispersion
-
-    # Load a pretrained foundational model
-    # The model will be auto-downloaded to ~/.cache/tace if not present
-    model = "TACE-OAM-7M"
-
-    dtype = "float32"
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-
-    # Fidelity fidelity_idx (0 corresponds to the first fidelity)
-    fidelity_idx = 0
-
-    atoms = read("../unrelaxed.xyz", index=0)
-    calc = TACEAseCalc(
-        model=model,
-        dtype=dtype,
-        device=device,
-        fidelity_idx=fidelity_idx,
-    )
-    atoms.calc = calc
-
-Dispersion Correction (Optional)
---------------------------------
-
-Dispersion interactions can also be supported by calling third-party libraries.
-For detailed instructions, see ase guide.
-
-Honors and Milestones
----------------------
-
-* **2026-07-08 — Matbench Discovery SOTA.** ``TECE-OAM-RRA-1.0`` ranked
-  first on the default `Matbench Discovery leaderboard
-  <https://matbench-discovery.materialsproject.org/>`_ by Combined Performance
-  Score (CPS), with a score of 0.908.
-
-.. figure:: ../../../figures/matbench_tece_rra.png
-   :alt: Matbench Discovery ranking on July 8, 2026, led by TECE-OAM-RRA-1.0 with a CPS of 0.908.
-   :width: 100%
-
-   Matbench Discovery default ranking as of July 8, 2026.

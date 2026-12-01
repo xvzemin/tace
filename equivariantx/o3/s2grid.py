@@ -219,7 +219,7 @@ class S2Grid(torch.nn.Module):
         Sphere integration rule. Defaults to ``"lebedev"``.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
     dtype : torch.dtype, optional
         Buffer dtype. Defaults to the default floating-point dtype.
     device : torch.device or str, optional
@@ -247,6 +247,7 @@ class S2Grid(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o3
     >>> grid = o3.S2Grid(lmax=2, resolution=8)
     >>> x = torch.randn(5, 9)

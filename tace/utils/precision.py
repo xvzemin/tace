@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Precision policies for data, geometry, and learned features."""
-
 import contextlib
 import logging
 import os

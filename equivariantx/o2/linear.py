@@ -1,3 +1,5 @@
+"""Equivariant linear maps between O(2) features."""
+
 import math
 from typing import Iterator, NamedTuple, Optional, Sequence, Union
 
@@ -46,7 +48,7 @@ class Linear(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. Native kernels fuse shared channel maps; CPU
+        Native kernels fuse shared channel maps; CPU
         and general broadcasted parameters use Torch.
 
     Examples
@@ -359,13 +361,14 @@ class ElementLinear(ElementLinearBase):
         supplied to :meth:`forward`; the map's parameters are not copied.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use PyTorch.
+        CPU tensors use PyTorch.
     element_mode : {"pair", "single"}, optional
         Independent weights for each ordered element pair, or each element.
         Defaults to ``"pair"``.
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> linear = o2.Linear("2x0e + 2x1m", "3x0e + 2x1m")
     >>> layer = o2.ElementLinear(linear)
@@ -397,6 +400,9 @@ class UuLinear(torch.nn.Module):
     path_mode : {"sum", "expand"}, optional
         Sum input copies or retain each input-output copy path as a separate
         output channel. The external weight layout is identical in both modes.
+    backend : {None, "torch", "cuda"}, optional
+        Execution backend. Native kernels accept shared or per-node weights.
+        CPU tensors and general broadcasts use PyTorch.
 
     Notes
     -----
@@ -404,13 +410,9 @@ class UuLinear(torch.nn.Module):
     input irrep copies. Expanded paths have unit normalization. Weights are
     external; biases are not supported.
 
-    backend : {None, "torch", "cuda"}, optional
-        ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. Native kernels accept shared or per-node weights.
-        CPU tensors and general broadcasts use Torch.
-
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> linear = o2.UuLinear("4x0e + 2x1m", "2x0e + 2x1m", num_channel=2)
     >>> x = linear.irreps_in.randn(5, -1)

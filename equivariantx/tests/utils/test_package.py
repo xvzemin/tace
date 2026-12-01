@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test package imports, optional dependencies and documentation examples."""
 
 import ast
 import doctest

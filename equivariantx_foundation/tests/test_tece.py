@@ -1,3 +1,5 @@
+"""Test rotary TECE execution, compilation and export."""
+
 import pytest
 import torch
 
@@ -19,6 +21,7 @@ def test_rotary_rules_preserve_host_and_unsupported_activations(monkeypatch):
     from equivariantx_foundation.models.tace.tece_oam_rra.regional import rotary_rule
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
+    monkeypatch.setenv("TACE_MEMORY_FIRST", "1")
     block = _rotary_model().readout_fn.representation.interactions[1]
 
     def reason():
@@ -29,6 +32,8 @@ def test_rotary_rules_preserve_host_and_unsupported_activations(monkeypatch):
     assert "FP32 or FP64" in reason()
     assert block.rejector._eqx_metadata is None
     with monkeypatch.context() as mp:
+        mp.delenv("TACE_MEMORY_FIRST")
+        assert "speed-first" in reason()
         mp.setenv("TACE_MEMORY_FIRST", "0")
         assert "speed-first" in reason()
     with block.edge_info.register_forward_hook(lambda *args: None):
@@ -50,6 +55,7 @@ def test_regional_rotary_preserves_frames_and_force_training(
     from equivariantx_foundation.tests.test_tace_plan import EFS, efs_loss, graph
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
+    monkeypatch.setenv("TACE_MEMORY_FIRST", "1")
     host = _rotary_model().cuda().double().train()
     original = host.readout_fn.representation.interactions[1].rejector
     original.prepare_eqx()

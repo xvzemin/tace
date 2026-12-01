@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 import json
 import os
 import subprocess
@@ -211,14 +216,14 @@ def test_periodic_les_frozen_graph_boundaries(
     monkeypatch.setenv("TACE_USE_COMPILE", "1")
     cfg = deepcopy(readout.model_config)
     args = (readout.statistics, native.get_target_property(), [])
-    token = compile_wrapper._loading_frozen_graph.set(True)
+    token = compile_wrapper.loading_frozen_graph.set(True)
     try:
         assert type(create_model(cfg, *args)) is TensorModel
         ordinary = deepcopy(cfg)
         ordinary["long_range"]["les"]["enable"] = False
         assert isinstance(create_model(ordinary, *args), CompileTensorModel)
     finally:
-        compile_wrapper._loading_frozen_graph.reset(token)
+        compile_wrapper.loading_frozen_graph.reset(token)
     with pytest.raises(RuntimeError) as exc:
         create_model(cfg, *args)
     assert "does not support LES" in str(exc.value.__cause__)
@@ -2007,7 +2012,9 @@ def test_model_dtype_conversion(space):
         cutoff=4.1234567890123,
         max_neighbors=None,
     )
-    config["radial_basis"].update(hidden=[4], trainable=True, apply_cutoff=False)
+    config["radial_basis"].update(
+        radial_basis="j1", hidden=[4], trainable=True, apply_cutoff=False
+    )
     config["readout_emlp"]["hidden"] = [4]
     config["scale_shift"]["enable"] = False
     statistics = [
@@ -2024,12 +2031,10 @@ def test_model_dtype_conversion(space):
     atomic_energy.float64_buffers = ("atomic_energy", "alias")
     energy = atomic_energy.atomic_energy.clone()
     cutoff = readout.cutoff.clone()
-    radial = next(
-        module for module in readout.modules() if type(module).__name__ == "RadialBasis"
-    )
+    radial = readout.representation.radial_basis
     radial.scripted = torch.jit.script(torch.nn.BatchNorm1d(1, affine=False).double())
     scripted_mean = radial.scripted.running_mean.fill_(0.1234567890123).clone()
-    physical = next(radial.parameters())
+    physical = radial.radial_fn.get_parameter("zeros")
     physical.grad = torch.full_like(physical, 0.1234567890123)
     value, gradient = physical.detach().clone(), physical.grad.clone()
     for wrapper in (TensorModel, CompileTensorModel):
@@ -2056,6 +2061,7 @@ def test_model_dtype_conversion(space):
                 atomic_energy.atomic_energy, energy, atol=0, rtol=0
             )
             torch.testing.assert_close(readout.cutoff, cutoff, atol=0, rtol=0)
+            physical = radial.radial_fn.get_parameter("zeros")
             torch.testing.assert_close(physical, value, atol=0, rtol=0)
             torch.testing.assert_close(physical.grad, gradient, atol=0, rtol=0)
             if isinstance(model, CompileTensorModel):

@@ -125,6 +125,8 @@ class GroupedRadialMLP(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import GroupedRadialMLP
     >>> from torch import nn
     >>> radial = GroupedRadialMLP([3, 2], [nn.Linear(3, 4), nn.Linear(2, 1)],
     ...                          [(0, 2), (1, 1), (0, 2)])

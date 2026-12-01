@@ -336,6 +336,29 @@ class mlpLinear(torch.nn.Module):
 
 
 class e3nnLinear(torch.nn.Module):
+    """Map channels independently within each matching irrep.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : e3nn.o3.Irreps
+        Input and output representations.
+    bias : bool, optional
+        Add biases to even scalar outputs. Defaults to True.
+    internal_weights : bool, optional
+        Own the trainable weights. Defaults to True.
+    use_matrix_weight : bool or str, optional
+        Store one matrix per instruction when True or '1'. If omitted, read
+        TACE_USE_MATRIX_WEIGHT at construction. The layout then stays fixed
+        until switch_e3nn_weight_layout is called.
+
+    Examples
+    --------
+    >>> from tace.models.linear import e3nnLinear
+    >>> layer = e3nnLinear("4x0e", "8x0e", use_matrix_weight=True)
+    >>> len(layer.weight)
+    1
+    """
+
     def __init__(
         self,
         irreps_in: o3.Irreps,
@@ -343,13 +366,15 @@ class e3nnLinear(torch.nn.Module):
         *,
         bias: bool = True,
         internal_weights: bool = True,
-        use_matrix_weight: bool = get_tace_use_matrix_weight(),
+        use_matrix_weight: bool | str | None = None,
     ):
         super().__init__()
 
         self.irreps_in = o3.Irreps(irreps_in)
         self.irreps_out = o3.Irreps(irreps_out)
-        self.use_matrix_weight = use_matrix_weight == "1"
+        if use_matrix_weight is None:
+            use_matrix_weight = get_tace_use_matrix_weight()
+        self.use_matrix_weight = use_matrix_weight in (True, "1")
 
         self.linear = o3.Linear(
             irreps_in=self.irreps_in,
@@ -480,6 +505,29 @@ class ElementEmbedding(e3nnLinear):
 
 
 class e3nnElementLinear(torch.nn.Module):
+    """Apply an element-specific equivariant channel map.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : e3nn.o3.Irreps
+        Input and output representations.
+    bias : bool, optional
+        Add biases to even scalar outputs. Defaults to True.
+    num_elements : int
+        Number of independent element matrices.
+    use_matrix_weight : bool or str, optional
+        Store one matrix per instruction when True or '1'. If omitted, read
+        TACE_USE_MATRIX_WEIGHT at construction. The layout then stays fixed
+        until switch_e3nn_weight_layout is called.
+
+    Examples
+    --------
+    >>> from tace.models.linear import e3nnElementLinear
+    >>> layer = e3nnElementLinear("4x0e", "8x0e", num_elements=2, use_matrix_weight=True)
+    >>> len(layer.weight)
+    1
+    """
+
     use_eqx_linear = False
 
     def __init__(
@@ -489,14 +537,16 @@ class e3nnElementLinear(torch.nn.Module):
         *,
         bias: bool = True,
         num_elements: int,
-        use_matrix_weight: bool = get_tace_use_matrix_weight(),
+        use_matrix_weight: bool | str | None = None,
     ):
         super().__init__()
 
         self.irreps_in = o3.Irreps(irreps_in)
         self.irreps_out = o3.Irreps(irreps_out)
         self.num_elements = num_elements
-        self.use_matrix_weight = use_matrix_weight == "1"
+        if use_matrix_weight is None:
+            use_matrix_weight = get_tace_use_matrix_weight()
+        self.use_matrix_weight = use_matrix_weight in (True, "1")
 
         self.linear = o3.Linear(
             irreps_in=self.irreps_in,
@@ -595,6 +645,31 @@ class e3nnElementLinear(torch.nn.Module):
 
 
 class e3nnMoEElementLinear(torch.nn.Module):
+    """Apply independent equivariant channel maps per element and expert.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : e3nn.o3.Irreps
+        Input and output representations.
+    bias : bool, optional
+        Add biases to even scalar outputs. Defaults to True.
+    num_elements : int
+        Number of elements.
+    num_experts : int
+        Number of independent experts per element.
+    use_matrix_weight : bool or str, optional
+        Store one matrix per instruction when True or '1'. If omitted, read
+        TACE_USE_MATRIX_WEIGHT at construction. The layout then stays fixed
+        until switch_e3nn_weight_layout is called.
+
+    Examples
+    --------
+    >>> from tace.models.linear import e3nnMoEElementLinear
+    >>> layer = e3nnMoEElementLinear("4x0e", "8x0e", num_elements=2, num_experts=2, use_matrix_weight=True)
+    >>> len(layer.weight)
+    1
+    """
+
     use_eqx_linear = False
 
     def __init__(
@@ -605,7 +680,7 @@ class e3nnMoEElementLinear(torch.nn.Module):
         bias: bool = True,
         num_elements: int,
         num_experts: int,
-        use_matrix_weight: bool = get_tace_use_matrix_weight(),
+        use_matrix_weight: bool | str | None = None,
     ):
         super().__init__()
 
@@ -613,7 +688,9 @@ class e3nnMoEElementLinear(torch.nn.Module):
         self.irreps_out = o3.Irreps(irreps_out)
         self.num_elements = num_elements
         self.num_experts = num_experts
-        self.use_matrix_weight = use_matrix_weight == "1"
+        if use_matrix_weight is None:
+            use_matrix_weight = get_tace_use_matrix_weight()
+        self.use_matrix_weight = use_matrix_weight in (True, "1")
 
         if num_experts < 1:
             raise ValueError(f"num_experts must be positive, got {num_experts}")
@@ -725,7 +802,28 @@ class e3nnMoEElementLinear(torch.nn.Module):
 def switch_e3nn_weight_layout(
     model: torch.nn.Module, target: str = "toggle"
 ) -> torch.nn.Module:
+    """Convert equivariant Linear weight storage in place.
 
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Model containing supported TACE Linear layers.
+    target : {'toggle', 'flat', 'matrix'}, optional
+        Requested storage layout. Defaults to toggling each layer's layout.
+
+    Returns
+    -------
+    torch.nn.Module
+        Input model with converted parameter storage. Construct the optimizer
+        after conversion because parameter objects are replaced.
+
+    Examples
+    --------
+    >>> layer = e3nnLinear("2x0e", "3x0e", use_matrix_weight=False)
+    >>> converted = switch_e3nn_weight_layout(layer, "matrix")
+    >>> converted.use_matrix_weight
+    True
+    """
     assert target in {"toggle", "flat", "matrix"}
 
     def is_supported_module(m: torch.nn.Module) -> bool:

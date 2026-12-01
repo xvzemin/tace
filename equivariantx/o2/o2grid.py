@@ -43,7 +43,7 @@ class O2Grid(torch.nn.Module):
         For ``"integral"``, the measure is ``d alpha`` summed over the grids.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
     dtype : torch.dtype, optional
         Buffer dtype. Defaults to the default floating-point dtype.
     device : torch.device or str, optional

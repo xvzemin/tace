@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test indexed spherical O(3) linear maps and their derivatives."""
 
 import pytest
 import torch

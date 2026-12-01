@@ -32,6 +32,9 @@ def parse_args():
     )
     parser.add_argument("-o", "--output", type=str, default=None, help="Output path")
     parser.add_argument(
+        "--conv-weights", help="Frozen radial weights: spline, sample, or a YAML file"
+    )
+    parser.add_argument(
         "--backend",
         type=str,
         default="mliap",
@@ -109,6 +112,10 @@ def main():
     model.eval()
     for param in model.parameters():
         param.requires_grad = False
+    if args.conv_weights is not None:
+        from tace.models.conv_weights import prepare_conv_weights
+
+        prepare_conv_weights(model, args.conv_weights)
 
     if args.backend == REGIONAL_MPI:
         from equivariantx_foundation.targets.lammps import export_distributed

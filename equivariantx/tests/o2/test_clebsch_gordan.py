@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test real O(2) Clebsch–Gordan coupling coefficients."""
 
 import pytest
 import torch

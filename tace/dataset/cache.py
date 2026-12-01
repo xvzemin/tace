@@ -3,19 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Graph-cache metadata, statistics keys, and lossless shard copying.
-
-Examples
---------
->>> # Run in a shell; only the new destination is written.
->>> # python -m tace.dataset.cache --source graphCache1 graphCache2 \
->>> #     --destination /local/graphs --workers 8 --reserve-gib 32
-
-Copying requires complete, immutable source shards. Names, record keys and
-statistics fingerprints are preserved. Rerunning the command reuses verified
-completed shards and restarts unfinished shards without loading Python tensors.
-"""
-
 import argparse
 import hashlib
 import json
@@ -38,6 +25,19 @@ import lmdb
 from filelock import FileLock, Timeout
 
 from .read import discover_sources, source_specs, stage_readers
+
+COPY_HELP = """Graph-cache metadata, statistics keys, and lossless shard copying.
+
+Examples
+--------
+>>> # Run in a shell; only the new destination is written.
+>>> # python -m tace.dataset.cache --source graphCache1 graphCache2 \
+>>> #     --destination /local/graphs --workers 8 --reserve-gib 32
+
+Copying requires complete, immutable source shards. Names, record keys and
+statistics fingerprints are preserved. Rerunning the command reuses verified
+completed shards and restarts unfinished shards without loading Python tensors.
+"""
 
 GRAPH_SCHEMA = 3
 RECORD_SCHEMA = 1
@@ -1056,7 +1056,7 @@ def copy_graph_cache(
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=COPY_HELP)
     parser.add_argument("--source", nargs="+", required=True, type=Path)
     parser.add_argument("--destination", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=1)

@@ -1,12 +1,7 @@
-# import tomli
-# import importlib.resources
-
-# def get_version():
-#     with importlib.resources.open_text("tace", "pyproject.toml") as f:
-#         pyproject = tomli.load(f)
-#     return pyproject["project"]["version"]
-
-# __version__ = get_version()
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 __version__ = "0.2.5"
 

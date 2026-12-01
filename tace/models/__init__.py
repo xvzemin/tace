@@ -1,4 +1,7 @@
-"""TACE model representations and runtime adapters."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 # Register the operators and load legacy e3nn constants before importing models.
 import equivariantx  # noqa: F401

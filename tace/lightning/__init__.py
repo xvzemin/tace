@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 from tace.models.cartesian.convert import convert_basis
 
 from .lit_model import convert_cgtp, export_tace, load_tace

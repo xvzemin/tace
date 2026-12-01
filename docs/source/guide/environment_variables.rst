@@ -53,9 +53,16 @@ inherited values with the same names. All values must be quoted strings:
        TACE_USE_COMPILE: "1"
        WANDB_MODE: "offline"
 
-Use the shell for ``TACE_USE_MATRIX_WEIGHT``, CUDA device visibility, and
-toolkit/build settings: modules may already have been imported before
-``misc.env`` is applied.
+Use the shell for CUDA device visibility and toolkit/build settings: modules
+may already have been imported before ``misc.env`` is applied.
+``TACE_USE_MATRIX_WEIGHT`` is read when a supported Linear layer is constructed;
+changing it later does not change existing layers. Use
+``tace.models.linear.switch_e3nn_weight_layout(model, "matrix")`` or
+``switch_e3nn_weight_layout(model, "flat")`` for explicit conversion.
+
+``tace-fast-train`` always enables compilation, matrix weights and EQX.
+It ignores ``TACE_USE_COMPILE``, ``TACE_USE_MATRIX_WEIGHT`` and ``TACE_USE_EQX``
+in the shell and ``misc.env``. These switches remain available to ``tace-train``.
 
 Operator backends and compilation
 ---------------------------------
@@ -89,7 +96,7 @@ Operator backends and compilation
        See :doc:`acceleration` for supported training settings.
 
 When multiple backends are enabled, each operator selects the first supported
-one in **EQX > Luna > OEQ > CUEQ** order. Install the dependencies for the
+one in **EQX > LunaEquivariance > OEQ > CUEQ** order. Install the dependencies for the
 chosen backend. Compilation support depends on the backend and requested
 outputs. Live compilation with ``TACE_USE_COMPILE`` does not support LES.
 For frozen periodic charge-only graph export, see :doc:`les`.
@@ -191,7 +198,7 @@ Parameter layout and training features
      - ``0``
      - Store supported TACE equivariant Linear weights as separate path
        matrices instead of one flat parameter. This exposes matrix parameters
-       to optimizers such as HybridMuon. Set it before importing TACE.
+       to optimizers such as HybridMuon. Set it before constructing the layer.
    * - ``TACE_USE_U_SHIFT``
      - ``0``
      - Correct raw selective-PBE+U energy labels online. Structures containing
@@ -278,8 +285,8 @@ they are separate from the ``TACE_*`` model settings.
      - CUDA toolkit root used to build CUDA extensions. Set it before imports
        when automatic toolkit detection does not find the intended installation.
    * - ``PYTORCH_NVCC``
-     - Override the NVCC executable used by PyTorch builds and TACE's Luna
-       toolkit check. Otherwise the Luna check uses ``CUDA_HOME/bin/nvcc``.
+     - Override NVCC for PyTorch builds and the LunaEquivariance toolkit
+       check. The latter defaults to ``CUDA_HOME/bin/nvcc``.
    * - ``MAX_JOBS``
      - Limit build parallelism. EQX's kernel-compilation pool defaults to
        ``min(16, CPU count)`` workers and clamps the supplied integer between

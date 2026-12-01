@@ -38,6 +38,7 @@ def test_polynomial_zero_components_and_transforms():
     polynomial_indices.cache_clear()
     q = torch.eye(4, dtype=torch.float64, requires_grad=True)
     tangent = torch.randn_like(q)
+
     def function(value):
         return polynomial(value, 3)
 

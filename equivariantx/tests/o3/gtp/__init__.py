@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Gaunt tensor-product tests."""

@@ -17,14 +17,21 @@ def plane_projector(direction, *, backend=None):
     Parameters
     ----------
     direction : torch.Tensor
-        Unit vectors of shape (..., 3). Normalization is not performed.
+        Unit vectors of shape ``(..., 3)``. Normalization is not performed.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
 
     Returns
     -------
     torch.Tensor
-        Matrices I - n n.T of shape (..., 3, 3).
+        Matrices ``I - n n.T`` of shape ``(..., 3, 3)``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx import co2
+    >>> co2.plane_projector(torch.tensor([0., 0., 1.])).diagonal().tolist()
+    [1.0, 1.0, 0.0]
     """
     backend = resolve_backend(backend)
     if direction.shape[-1] != 3:
@@ -77,7 +84,7 @@ class PlaneProjector(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Examples
     --------
@@ -125,12 +132,12 @@ class PlanarDetracer(torch.nn.Module):
     rank : int
         Non-negative Cartesian tensor rank.
     dtype : torch.dtype, optional
-        Buffer dtype.get_default_dtype().
+        Buffer dtype. Defaults to the current floating-point dtype.
     device : torch.device or str, optional
         Buffer device. Defaults to CPU.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Notes
     -----

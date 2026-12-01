@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test recomputation of differentiable operators and streaming attention."""
 
 import pytest
 import torch

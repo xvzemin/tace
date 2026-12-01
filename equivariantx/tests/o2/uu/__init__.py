@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Channel-diagonal O(2) convolution tests."""

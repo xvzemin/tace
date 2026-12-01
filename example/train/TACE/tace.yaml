@@ -28,8 +28,8 @@ misc:
     # TACE_USE_LUNA: "1" # supported LunaEquivariance convolutions
     # TACE_USE_OEQ: "1" # supported OpenEquivariance convolutions
     # TACE_USE_CUE: "1" # supported cuEquivariance operators
-    # Per-operator priority: EQX > Luna > OEQ > CUEQ.
-    # TACE_MEMORY_FIRST: "1" # default: stream the full radial MLP; 0: fuse only the final projection
+    # Per-operator priority: EQX > LunaEquivariance > OEQ > CUEQ.
+    # TACE_MEMORY_FIRST: "1" # stream the full radial MLP; default (0): fuse only the final projection
     # EQX_USE_CUDA_GRAPH: "1" # unset: eligible node products; 0: off; 1: all supported native captures
     # Native EQX replay is independent of torch.compile and can retain extra capture memory.
     # Prefer dtype.matmul; explicit environment values must agree with it and each other.
@@ -149,7 +149,7 @@ dataset:
     # Resume with the same dataset/filter, sampler settings, world size and per-rank batch size.
   augmentation: [] # [spin_rotation, time_reversal], applied only to training samples
   split_seed: ${misc.global_seed} # this random seed is useful if auto split
-  train_file: ../data/BaTiO3.xyz
+  train_file: ../../data/BaTiO3.xyz
   valid_file: null
   # test_files: # optional test sets
   #   - dataset/test_300K.xyz

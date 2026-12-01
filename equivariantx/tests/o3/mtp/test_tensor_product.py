@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Compare matrix tensor products with Clebsch–Gordan coupling."""
 
 import math
 

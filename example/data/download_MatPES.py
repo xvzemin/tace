@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Download MatPES PBE/r2SCAN and convert both datasets to TACE extxyz."""
 
 import json
@@ -49,9 +54,7 @@ def convert(functional, source):
                 [site["properties"].get("magmom", 0.0) for site in sites]
             )
             stress = (
-                -0.1
-                * GPa
-                * voigt_6_to_full_3x3_stress(np.asarray(record["stress"]))
+                -0.1 * GPa * voigt_6_to_full_3x3_stress(np.asarray(record["stress"]))
             )
 
             atoms = Atoms(

@@ -6,7 +6,7 @@ from statistics import median
 import torch
 from torch.utils._pytree import tree_leaves
 
-from ...nn.radial import _PairBranches
+from ...nn.radial import PairRadialBranches
 from ...ops.common.weights import IndexedProjection, RadialWithContext
 
 
@@ -53,7 +53,7 @@ def select_method(
         network = network.network
     if isinstance(network, RadialWithContext):
         network = network.network
-    if isinstance(network, _PairBranches):
+    if isinstance(network, PairRadialBranches):
         edge_inputs += (network.features, network.inverse)
         network = network.network
     leaves = (

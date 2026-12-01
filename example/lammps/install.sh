@@ -1,4 +1,7 @@
-
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 # Select the architecture matching the deployment GPU:
 # -D Kokkos_ARCH_AMPERE80=ON \  # A100/A800

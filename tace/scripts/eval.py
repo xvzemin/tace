@@ -35,6 +35,9 @@ def parse_args():
         "You could also print test metrics."
     )
     parser.add_argument(
+        "--conv-weights", help="Frozen radial weights: spline, sample, or a YAML file"
+    )
+    parser.add_argument(
         "-i",
         "--input",
         type=str,
@@ -158,6 +161,7 @@ def main():
         strict=True,
         use_ema=args.ema,
         dtype=args.dtype,
+        conv_weights=args.conv_weights,
     )
     print(f"Number of parameters: {num_params(model)}")
     max_neighbors = model.get_max_neighbors()

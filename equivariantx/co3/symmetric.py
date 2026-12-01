@@ -183,7 +183,7 @@ class SymmetricBasis(torch.nn.Module):
         Non-negative Cartesian rank.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Examples
     --------

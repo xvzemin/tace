@@ -170,9 +170,7 @@ def predict(model, dataset, directions, device):
         )
         forces = output["forces"].reshape(-1, 2, 3)
         energies.append(output["energy"].detach().reshape(-1).cpu())
-        radial_forces.append(
-            (forces[:, 1] * direction).sum(dim=-1).detach().cpu()
-        )
+        radial_forces.append((forces[:, 1] * direction).sum(dim=-1).detach().cpu())
         offset += batch_size
 
     return torch.cat(energies).numpy(), torch.cat(radial_forces).numpy()
@@ -185,12 +183,8 @@ def plot(curves):
         color = colors[index % len(colors)]
         label = curve["label"]
         figure.suptitle(label)
-        axes[0].plot(
-            curve["distances"], curve["energies"], color=color, label=label
-        )
-        axes[1].plot(
-            curve["distances"], curve["forces"], color=color, label=label
-        )
+        axes[0].plot(curve["distances"], curve["energies"], color=color, label=label)
+        axes[1].plot(curve["distances"], curve["forces"], color=color, label=label)
         if curve["reference_energies"] is not None:
             axes[0].scatter(
                 curve["distances"],
@@ -265,12 +259,8 @@ def main():
         label = f"{chemical_symbols[z1]}-{chemical_symbols[z2]}"
         print(f"[{index}/{len(element_pairs)}] {label}")
         if reference is None:
-            distances = np.linspace(
-                0.5, cutoff, NUM_POINTS
-            )
-            atoms_list = generated_atoms(
-                z1, z2, distances, model.get_fidelity_idx()
-            )
+            distances = np.linspace(0.5, cutoff, NUM_POINTS)
+            atoms_list = generated_atoms(z1, z2, distances, model.get_fidelity_idx())
             directions = np.tile((1.0, 0.0, 0.0), (len(distances), 1))
             reference_energies = None
             reference_forces = None

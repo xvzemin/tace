@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test aligned O(2) convolution and its derivatives."""
 
 import pytest
 import torch

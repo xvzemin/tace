@@ -13,9 +13,9 @@ from ..lammps import AOTI_LAMMPS_GHOST_EXCHANGE, Graph
 from ..utils import compute_symmetric_displacement, stress_from_virials
 from .compile import compiled_call, trace_and_compile
 
-_loading_frozen_graph = ContextVar("tace_loading_frozen_graph", default=False)
+loading_frozen_graph = ContextVar("tace_loading_frozen_graph", default=False)
 
-_LES_FIELD_OR_SPIN_KEYS = frozenset(
+LES_FIELD_OR_SPIN_KEYS = frozenset(
     {
         "electric_field",
         "magnetic_field",
@@ -26,14 +26,14 @@ _LES_FIELD_OR_SPIN_KEYS = frozenset(
 )
 
 
-def _valid_periodic_les_cell(pbc, lattice):
+def valid_periodic_les_cell(pbc, lattice):
     # Explicit 3x3 determinant: no CUDA LU synchronization in each inference.
     a, b, c = lattice.unbind(dim=-2)
     volume = (a * torch.linalg.cross(b, c, dim=-1)).sum(-1)
     return pbc.all() & (torch.isfinite(volume) & (volume > 0)).all()
 
 
-class _GraphTensorModel(TensorModel):
+class GraphTensorModel(TensorModel):
     """Tensor ABI shared by graph export and live compilation."""
 
     shape_padding = True
@@ -103,7 +103,7 @@ class _GraphTensorModel(TensorModel):
         return "charges" in self.get_target_property()
 
 
-class CompileTensorModel(_GraphTensorModel):
+class CompileTensorModel(GraphTensorModel):
     allowed_properties = frozenset(
         {
             "energy",
@@ -276,7 +276,7 @@ class CompileTensorModel(_GraphTensorModel):
 class FlatTorchModel(torch.nn.Module):
     def __init__(
         self,
-        model: _GraphTensorModel,
+        model: GraphTensorModel,
         input_keys: Sequence[str],
         output_keys: Sequence[str],
     ) -> None:
@@ -301,7 +301,7 @@ class FlatTorchModel(torch.nn.Module):
         # assert. The graph loader validates the same precondition before launch.
         if self.periodic_les and data["lattice"].device.type == "cpu":
             torch._assert_async(
-                _valid_periodic_les_cell(data["pbc"], data["lattice"]),
+                valid_periodic_les_cell(data["pbc"], data["lattice"]),
                 "LES requires fully periodic finite cells with positive volume",
             )
         graph = self._prepare_graph(data)

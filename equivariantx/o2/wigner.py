@@ -1,3 +1,5 @@
+"""Wigner-D matrices for alignment with the y axis."""
+
 import math
 
 import torch
@@ -28,6 +30,7 @@ class WignerD(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> wigner = o2.WignerD(mmax=2, lmax=2, method="recursive")
     >>> vectors = torch.tensor([[1.0, 2.0, 3.0], [0.0, 1.0, 0.0]])

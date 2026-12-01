@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Cartesian O(3) convolution tests."""

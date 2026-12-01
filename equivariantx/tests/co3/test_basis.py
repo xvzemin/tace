@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian O(3) basis conversion and irreducible projection."""
 
 import pytest
 import torch

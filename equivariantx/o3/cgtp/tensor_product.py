@@ -28,13 +28,14 @@ class TensorProduct(o3.TensorProduct):
         Supports all e3nn connection modes, including triangular pairs.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Torch retains the generated GEMM schedule for wide channel maps.
-        CUDA uses native sparse angular products followed by channel GEMMs.
-    **kwargs
-        e3nn variance, normalization, weight and code-generation options.
+    *args, **kwargs
+        Additional variance, normalization, weight and code-generation options
+        for the underlying tensor product.
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.o3 import TensorProduct
     >>> tp = TensorProduct("2x1o", "2x1o", "2x0e", [(0, 0, 0, "uuu", True)])
     >>> tp(torch.ones(3, 6), torch.ones(3, 6)).shape
     torch.Size([3, 2])
@@ -80,7 +81,22 @@ class TensorProduct(o3.TensorProduct):
                 super()._codegen_register({name: graph})
 
     def forward(self, x, y, weight=None):
-        """Evaluate ``(..., input_dim)`` features with shared or batched weights."""
+        """Couple two spherical feature tensors.
+
+        Parameters
+        ----------
+        x, y : torch.Tensor
+            Inputs of shape ``(..., irreps_in1.dim)`` and ``(..., irreps_in2.dim)``
+            in flattened ``mul_ir`` layout, with broadcastable batch dimensions.
+        weight : torch.Tensor, optional
+            Path weights of shape ``(weight_numel,)`` when shared or
+            ``(..., weight_numel)`` otherwise. Omit when using internal weights.
+
+        Returns
+        -------
+        torch.Tensor
+            Coupled features of shape ``(..., irreps_out.dim)``.
+        """
         validate_module_precision(self, (x, y, weight))
         if x.shape[-1] != self._in1_dim or y.shape[-1] != self._in2_dim:
             raise ValueError("Input feature dimensions do not match the irreps.")
@@ -110,12 +126,66 @@ class TensorProduct(o3.TensorProduct):
 
 
 class FullyConnectedTensorProduct(o3.FullyConnectedTensorProduct, TensorProduct):
-    """All admissible weighted CG paths; see :class:`TensorProduct` for options."""
+    """Mix all admissible input and output channel triples with independent weights.
+
+    Parameters
+    ----------
+    irreps_in1, irreps_in2, irreps_out : Irreps or str
+        Two input representations and the requested output in ``mul_ir`` layout.
+    irrep_normalization : {"component", "norm", "none"}, optional
+        Normalization of representation components.
+    path_normalization : {"element", "path", "none"}, optional
+        Normalization of contributions to each output block.
+    **kwargs
+        Options for :class:`TensorProduct`, including ``backend`` and weight sharing.
+
+    Examples
+    --------
+    >>> from equivariantx import o3
+    >>> o3.FullyConnectedTensorProduct("2x0e", "3x0e", "4x0e").weight_numel
+    24
+    """
 
 
 class FullTensorProduct(o3.FullTensorProduct, TensorProduct):
-    """All admissible independent channel pairs with TensorProduct options."""
+    """Return every admissible coupling of every input channel pair, without weights.
+
+    Parameters
+    ----------
+    irreps_in1, irreps_in2 : Irreps or str
+        Input representations in flattened ``mul_ir`` layout.
+    filter_ir_out : iterable of Irrep, optional
+        Retain only these output representation types.
+    irrep_normalization : {"component", "norm", "none"}, optional
+        Normalization of representation components.
+    **kwargs
+        Options for :class:`TensorProduct`, including ``backend``.
+
+    Examples
+    --------
+    >>> from equivariantx import o3
+    >>> o3.FullTensorProduct("2x0e", "3x0e").irreps_out.dim
+    6
+    """
 
 
 class ElementwiseTensorProduct(o3.ElementwiseTensorProduct, TensorProduct):
-    """Corresponding channel pairs with TensorProduct backend and precision rules."""
+    """Couple corresponding input channels without mixing different pairs.
+
+    Parameters
+    ----------
+    irreps_in1, irreps_in2 : Irreps or str
+        Input representations with the same total multiplicity in ``mul_ir`` layout.
+    filter_ir_out : iterable of Irrep, optional
+        Retain only these output representation types.
+    irrep_normalization : {"component", "norm", "none"}, optional
+        Normalization of representation components.
+    **kwargs
+        Options for :class:`TensorProduct`, including ``backend``.
+
+    Examples
+    --------
+    >>> from equivariantx import o3
+    >>> o3.ElementwiseTensorProduct("2x0e", "2x0e").irreps_out.dim
+    2
+    """

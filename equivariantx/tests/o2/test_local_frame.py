@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test restriction to local O(2) frames and the inverse transform."""
 
 import pytest
 import torch

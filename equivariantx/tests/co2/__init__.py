@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Cartesian O(2) operator tests."""

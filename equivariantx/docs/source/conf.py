@@ -1,3 +1,5 @@
+"""Sphinx configuration for EquivariantX."""
+
 import sys
 from pathlib import Path
 

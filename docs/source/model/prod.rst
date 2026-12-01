@@ -1,69 +1,33 @@
 Product
 =======
 
-The following modules implement many-body expansions using different strategies.
-We recommend using ``CgtpACE`` in practice. For other ACE variants, interested
-users are encouraged to refer to the source code for further exploration.
+Under ``model.config.product_basis``, ``type`` selects the contraction and
+``correlation`` the maximum order. ``bias`` controls optional scalar biases
+in the product independently of the interaction and readout.
 
-``product_basis.bias`` enables scalar biases in the product's linear maps
-(default: ``true``), independently of ``atomic_basis.bias`` and
-``readout_emlp.bias``.
+* ``cgtp``: channelwise tensor products with channel mixing between orders.
+* ``mace``: the `MACE <https://github.com/ACEsuit/mace>`__ symmetric
+  contraction with element-dependent coefficients. Set ``l1l2: null``;
+  explicit MACE path selection is not supported.
+* ``nl_cgtp``: invariant, node-dependent nonlinear coefficients. The matching
+  native Cartesian block is ``nonlinear_ictd``; see :doc:`/guide/conversion`.
+* ``tace``: contraction of separately projected factors with invariant path
+  coefficients in the spherical model.
+
+The `3BPA examples <https://github.com/xvzemin/tace/tree/main/example/train/benchmark/3BPA>`__
+include spherical and Cartesian nonlinear products.
 
 .. autoclass:: tace.models.spherical.prod.CgtpACE
    :no-members:
-   :show-inheritance:
 
 .. autoclass:: tace.models.spherical.prod.MaceACE
    :no-members:
-   :show-inheritance:
-
-Select MACE symmetric contractions with the existing product configuration:
-
-.. code-block:: yaml
-
-   product_basis:
-     type: mace
-     correlation: 3
-     l1l2: null
-
-The block applies ``Linear up → symmetric contraction → Linear`` and then the
-configured residual connection. ``Linear up`` is omitted when the input and
-contraction channel counts match. EQX uses CUDA on NVIDIA GPUs and PyTorch on
-CPU by default. To select cuEquivariance on CUDA, set ``TACE_USE_EQX=0`` and
-``TACE_USE_CUE=1``. The weight layout is unchanged.
-
-Explicit selection of MACE symmetric contraction paths is not currently
-supported. Set ``product_basis.l1l2: null``; any other value raises
-``NotImplementedError``. Standard MACE paths and their element-dependent
-coefficients are retained. CGTP path controls are unchanged.
-
-Nonlinear products
-------------------
-
-Set ``product_basis.type`` to ``nl_cgtp``.
-For ``tace.models.CartesianTACE``, use ``nonlinear_ictd``. The Cartesian block uses
-ICTD products with the same paths and trainable parameters; ``convert_basis``
-converts between the two representations.
-It always applies Linear up to produce contraction inputs and invariant scalars.
-Scaled SiLU maps the invariant scalars directly to per-path, per-channel
-coefficients.
-Coefficient and output Linear maps are element-independent.
-Linear up groups equivalent irreps into channel blocks before separating the
-contraction factors. Recursive products retain every path; their adjacent
-equal-irrep blocks are merged before the coefficient Linear, as in ``CgtpACE``.
-
-The class attribute ``asymmetric=True`` selects independent inputs; set it to
-``False`` before constructing a model to reuse one input at every order.
-Both modes retain only paths that are nonzero for symmetric products. There
-are no additional configuration options. Expert mixtures and
-``product_basis.nonlinear`` are not used; leave the latter at ``null``.
-
-With ``TACE_USE_EQX=1``, CUDA execution fuses the Linear maps, coefficient
-generation and recursive products in bounded node tiles. Both representations
-retain their parameters and support force training. CPU execution uses PyTorch.
 
 .. autoclass:: tace.models.spherical.prod.NonlinearCgtpACE
    :no-members:
 
 .. autoclass:: tace.models.cartesian.prod.NonlinearIctdACE
+   :no-members:
+
+.. autoclass:: tace.models.spherical.prod.TaceACE
    :no-members:

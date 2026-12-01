@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Demonstrate why pair data do not uniquely determine magnetic one-body energy.
 
 The synthetic collinear model is

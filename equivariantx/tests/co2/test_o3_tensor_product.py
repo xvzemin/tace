@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Compare Cartesian local-frame tensor products with O(3) coupling."""
 
 import pytest
 import torch

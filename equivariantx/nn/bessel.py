@@ -235,6 +235,8 @@ def spherical_bessel_jn(
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import spherical_bessel_jn
     >>> spherical_bessel_jn(1, torch.zeros(1), derivative=1)
     tensor([0.3333])
     """
@@ -334,6 +336,8 @@ class SphericalBesselBasis(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import SphericalBesselBasis
     >>> basis = SphericalBesselBasis(6., order=(0, 1), num_basis=(3, 2))
     >>> basis(torch.zeros(4, 1), derivative=1).shape
     torch.Size([4, 5])

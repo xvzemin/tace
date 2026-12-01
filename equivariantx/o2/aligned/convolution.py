@@ -23,7 +23,7 @@ class O2O3TensorProductConv(torch.nn.Module):
         Tensor product defining paths, normalization and feature layouts.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. ``"torch"`` evaluates the selected algorithm with
+        ``"torch"`` evaluates the selected algorithm with
         optimized PyTorch operations and automatic differentiation by default.
         ``"cuda"`` selects native kernels for CUDA tensors.
         Both support ``"uvu"`` and channel-mixing ``"uvw"`` instructions.

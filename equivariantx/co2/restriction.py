@@ -104,7 +104,7 @@ class TransverseProjector(torch.nn.Module):
         Non-negative Cartesian rank. Storage has size 3**m.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Examples
     --------
@@ -153,7 +153,7 @@ class Restriction(torch.nn.Module):
         Three-dimensional angular degree. Inputs have Cartesian size 3**l.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Notes
     -----

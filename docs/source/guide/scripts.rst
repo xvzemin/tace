@@ -1,26 +1,11 @@
-TACE Scripts
-============
+Command-line reference
+======================
 
-TACE installs command-line scripts for training, inference, data preparation,
-model conversion, and deployment. Most scripts use ``argparse`` and support
-``-h`` directly:
-
-.. code-block:: bash
-
-   tace-eval -h
-   tace-export-eval -h
-
-.. important::
-
-   ``tace-train`` is launched through Hydra. Hydra resolves the configuration
-   before running the command, so the corresponding YAML file must be available
-   even when only requesting ``-h``. Run the command from the configuration
-   directory and select the YAML file with ``-cn`` when needed:
-
-   .. code-block:: bash
-
-      cd example/train/TACE
-      tace-train -cn tace.yaml -h
+Use ``COMMAND --help`` for flags. The two training commands use
+`Hydra <https://hydra.cc/docs/intro/>`__; invoke them in the directory
+containing the YAML, for example ``tace-train -cn tace.yaml --cfg job``.
+The `installed entry points <https://github.com/xvzemin/tace/blob/main/pyproject.toml>`__
+are listed below.
 
 Script Overview
 ---------------
@@ -36,7 +21,7 @@ Script Overview
    * - ``tace-fast-train``
      - Train with a Foundation model-specific or regional plan, or the OAM-v2 capture schedule
    * - ``tace-eval``
-     - Run inference on an ASE-readable structure file
+     - Predict from structures or cached graph shards
    * - ``tace-export-train``
      - Export an editable model for training or transfer
    * - ``tace-export-eval``
@@ -49,10 +34,12 @@ Script Overview
      - Split an ASE-readable dataset into train/validation/test files
    * - ``tace-finetune``
      - Generate a fine-tuning and LoRA configuration
+   * - ``tace-export-elements``
+     - Export a model with the requested element vocabulary
    * - ``tace-convert-lora``
      - Merge trained LoRA parameters into the base model
    * - ``tace-convert-cgtp``
-     - Automatically switch equivalent ``cgtp`` and ``o2_cgtp`` interactions
+     - Replace supported CGTP convolution implementations (not a model basis conversion)
    * - ``tace-update``
      - Update model statistics such as atomic energies, scale, and shift
    * - ``tace-average``
@@ -62,234 +49,89 @@ Script Overview
    * - ``tace-clean``
      - Remove standard training outputs from the current directory
 
-Training
---------
-
-``tace-train`` uses Hydra. The ``-cn`` argument selects a YAML configuration
-without its extension:
+Evaluate a dataset
+------------------
 
 .. code-block:: bash
 
-   tace-train -cn tace
+   tace-eval -m TACE-OAM-7M -i structures.xyz -o predictions.xyz --device cpu
 
-If the configuration is named ``tace.yaml`` in the configured search path, the
-default command is sufficient:
-
-.. code-block:: bash
-
-   tace-train
-
-Hydra overrides can be appended on the command line. This is useful for short
-experiments without editing the source YAML:
-
-.. code-block:: bash
-
-   tace-train -cn tace trainer.max_epochs=10 \
-     dataset.train_dataloader.batch_size=8
-
-Training checkpoints contain optimizer, scheduler, callback, and model state,
-so keep ``.ckpt`` files when a run may need to be resumed. For resume settings,
-see :doc:`details/resume`.
-
-Inference
----------
-
-``tace-eval`` reads structures through ``ase.io.read`` and writes predictions
-through ``ase.io.write``. At minimum, provide the input and model paths:
-
-.. code-block:: bash
-
-   tace-eval \
-     -i structures.xyz \
-     -m model.ckpt \
-     -o predict.xyz \
-     --device cuda \
-     -b 16
-
-Supported model inputs include checkpoints, state-dict packages, serialized
-full models, and compatible ``.pt2`` AOTI packages. Use ``-t 1`` to report test
-metrics when references are present and ``-e 0`` to disable EMA checkpoint
-parameters.
-
-Property names in a dataset can be remapped with arguments such as
-``--energy_key``, ``--forces_key``, and the other key options shown by
-``tace-eval -h``.
+``tace-eval``, ``tace-export-eval`` and ``tace-export-lammps`` accept
+``--conv-weights spline``, ``--conv-weights sample`` or a YAML path.
+See the :ref:`export workflow <conv-weights-tutorial>`.
 
 .. _eval-neighbor-lists:
 
-Neighbor lists
-~~~~~~~~~~~~~~
+Evaluation neighbor lists
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Select a :doc:`neighbor-list backend <neighbor_list>` with ``--nl_backend``:
-``ase``, ``matscipy`` (default), ``vesin``, or ``alchemiops``.
+For raw structures, ``--nl_backend`` selects a :doc:`neighbor_list` backend
+and ``-b`` sets the inference batch size. Cached graph shards can be passed
+as a quoted pattern, e.g. ``-i 'graphCache/test0_shard*.lmdb'``; this reuses
+their stored neighbor lists. Use graphs built with the model's cutoff.
 
-.. code-block:: bash
-
-   tace-eval -i structures.xyz -m model.pt -o predict.xyz \
-     --device cuda --nl_backend alchemiops -b 16
-
-For raw structures, graphs are built one structure at a time; ``-b`` controls
-model inference batches only. For large datasets, reuse the
-:ref:`batched training graph cache <training-neighbor-lists>`:
+Diatomic energy and force curves
+--------------------------------
 
 .. code-block:: bash
 
-   tace-eval -i 'graphCache/test0_shard*.lmdb' -m model.pt -o predict.xyz \
-     --device cuda -b 16
+   tace-plot-diatom -m TACE-OAM-7M
 
-TACE graph LMDB input reuses stored neighbors, so ``--nl_backend`` has no
-effect. The cached cutoff and neighbor settings must match the model; see
-:doc:`details/dataset`.
+The command writes one PNG per element in the model. For example:
 
-Model Export
-------------
+.. figure:: /figures/diatom_Si-Si.png
+   :alt: Predicted energy and radial force of a silicon dimer versus separation.
+   :width: 95%
 
-Export commands, formats, AOTI requirements, output names, and deployment
-examples are documented in the dedicated
-:ref:`TACE Export Tutorial <tace-export-tutorial>`.
+   ``diatom_Si-Si.png`` — total energy (eV) and force on the second Si atom
+   along the bond (eV/Å). These are model predictions, not DFT labels.
 
-The three primary entry points are:
-
-.. code-block:: bash
-
-   tace-export-train -m model.ckpt
-   tace-export-eval -m model.ckpt --backend state_dict
-   tace-export-lammps -m model.pt --backend mliap
-
-Use ``tace-export-eval --backend aoti`` for native ASE/TorchSim deployment and
-``tace-export-lammps --backend aoti`` for compiled LAMMPS inference. AOTI
-requires ``torch>=2.13``. ASE/TorchSim AOTI export automatically creates
-dynamic synthetic graph inputs, so ``--sample`` is not required. Use ``-f`` or
-``--fidelity_idx`` to select a fidelity during export.
-
-Dataset Preparation
--------------------
-
-``tace-split``
-~~~~~~~~~~~~~~
-
-Split a structure file into train, validation, and test sets by specifying the
-number of configurations in each output:
+Other common commands
+---------------------
 
 .. code-block:: bash
 
    tace-split -i dataset.xyz -n 800 100 100 -s 42
-
-For ``dataset.xyz``, the command writes ``dataset_train.xyz``,
-``dataset_valid.xyz``, and ``dataset_test.xyz``. Each selected structure keeps
-its original position in ``atoms.info["tace_index"]``. The requested counts
-must not exceed the number of input structures.
-
-Fine-Tuning and Model Conversion
---------------------------------
-
-``tace-finetune``
-~~~~~~~~~~~~~~~~~
-
-Generate a fine-tuning template from an existing model:
-
-.. code-block:: bash
-
-   tace-finetune -m foundation.pt
-
-This writes ``finetune_config.yaml`` in the current directory. By default the
-base parameters are frozen and LoRA adapters are enabled. Review the generated
-file before launching ``tace-train``.
-
-``tace-convert-lora``
-~~~~~~~~~~~~~~~~~~~~~
-
-Merge trained LoRA parameters into the base model for inference or export:
-
-.. code-block:: bash
-
-   tace-convert-lora -m lora-model.pt -t merge_lora
-
-The output is ``lora-model.pt-merged_lora.pt``. The merged model no longer
-requires separate LoRA adapter parameters.
-
-``tace-convert-cgtp``
-~~~~~~~~~~~~~~~~~~~~~
-
-Automatically switch each ``cgtp`` interaction to ``o2_cgtp``, and each
-``o2_cgtp`` interaction to ``cgtp``:
-
-.. code-block:: bash
-
-   tace-convert-cgtp -m model.pt --dtype float64 --device cpu
-
-Only ``--model`` (required), ``--dtype`` and ``--device`` are accepted. The
-stored dtype is preserved when omitted, and the default device is CPU.
-Other interaction types, including the ``o2`` Linear--Gate--Linear architecture,
-are unchanged. A model without convertible CGTP interactions is rejected.
-
-The state-dict package is saved beside the input as ``model-converted.pt``.
-The source file is unchanged, and an existing output is not overwritten.
-Run the same command on the converted model to reverse the conversion.
-
-Model Statistics and Averaging
-------------------------------
-
-``tace-update``
-~~~~~~~~~~~~~~~
-
-Update stored statistics using ``statistics_<fidelity_idx>.yaml`` files in the
-current directory:
-
-.. code-block:: bash
-
-   tace-update \
-     -m model.pt \
-     -u atomic_energy scale shift
-
-Available update fields are ``atomic_energy``, ``scale``, and ``shift``. The
-result is written to ``new_statistics.pt``. Element keys are chemical symbols
-or atomic numbers; their order does not matter. Unspecified elements and
-fidelities are unchanged. Unknown elements and fidelity indices are rejected.
-Update the original model before re-exporting an AOTI package.
-
-``tace-average``
-~~~~~~~~~~~~~~~~
-
-Average parameters from checkpoints or exported models with identical
-architectures:
-
-.. code-block:: bash
-
+   tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt
    tace-average -m epoch-90.ckpt epoch-95.ckpt epoch-100.ckpt -e 0
 
-The command writes ``average_model-state.pt``. This is a manual stochastic
-weight averaging workflow. EMA is disabled by default and should generally
-remain disabled when averaging multiple time-adjacent checkpoints.
+Use :doc:`checkpoint` for model export, :doc:`finetune` for LoRA and atomic
+reference energies, and :doc:`conversion` for spherical ↔ Cartesian model
+conversion. ``tace-clean`` removes generated outputs **including checkpoints**
+from the current run directory; run it only if you intend to discard them.
 
-Diatomic Curves
----------------
+.. _conv-weights-options:
 
-``tace-plot-diatom`` reads the supported elements and cutoff from a
-model and evaluates each supported homonuclear pair from 0.5 to cutoff:
+Inference convolution weights
+-----------------------------
 
-.. code-block:: bash
+Pass a separate YAML file to ``--conv-weights``; these are not training
+configuration keys.
 
-   tace-plot-diatom -m model.ckpt
-   # or
-   tace-plot-diatom -m model.ckpt -i dft_diatoms.xyz \
-     --energy_key energy --forces_key forces
+.. list-table::
+   :header-rows: 1
 
-Pass ``--heteronuclear`` to include all pairs as well. 
+   * - Key
+     - Meaning
+   * - ``type``
+     - ``spline`` or ``sample``.
+   * - ``segments_per_angstrom``
+     - Positive grid density. Defaults to 32 for ``spline``, 16 for ``sample``.
+   * - ``num_channels``
+     - Positive number of hidden channels selected per interval. Only for ``sample``; default 7, capped at the available width.
+   * - ``validate.structures``
+     - ASE-readable frames, relative to the YAML file. Omit the entire ``validate`` block for fixed resolution.
+   * - ``validate.force_mae``, ``validate.force_max``
+     - Limits on mean or maximum absolute Cartesian force-component differences in eV/Å over the validation set.
+   * - ``validate.energy_mae_per_atom``
+     - Limit on the mean absolute difference of structure energies per atom in eV.
+   * - ``validate.stress_mae``
+     - Limit on the mean absolute stress-component difference in eV/Å³.
 
-Inspection and Maintenance
---------------------------
-
-``tace-clean``
-~~~~~~~~~~~~~~
-
-Remove standard run outputs from the current working directory:
-
-.. code-block:: bash
-
-   tace-clean
-
-Targets include Hydra outputs, Lightning/W&B logs, checkpoint directories,
-index files, and generated configuration files. The command intentionally
-refuses cleanup when a target exceeds its size limit. Run it only from the
-training directory whose generated outputs should be removed.
+With validation, set at least one limit and use a model that produces the
+corresponding properties. An unsuccessful attempt doubles the grid density
+and, for ``sample``, adds two selected channels. Export fails after four
+unsuccessful resolutions. For large element vocabularies the spatial
+contribution can be tabulated before element conditioning instead of storing
+a full bank for every ordered pair. Use ``tace-export-elements`` to export a
+smaller element vocabulary when only a few species are needed.

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Compare spherical rotation generators with Wigner matrices."""
 
 import pytest
 import torch

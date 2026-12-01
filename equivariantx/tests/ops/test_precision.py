@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test supported operator dtypes and matrix precision policies."""
 
 import os
 import subprocess

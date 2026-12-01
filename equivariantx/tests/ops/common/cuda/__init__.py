@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Shared CUDA kernel and runtime tests."""

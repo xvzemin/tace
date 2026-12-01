@@ -49,6 +49,7 @@ class GauntTensorProduct(FactorizedTensorProduct):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o3
     >>> tp = o3.GauntTensorProduct("2x1o", "2x1o", "2x0e + 2x2e")
     >>> x = torch.randn(5, tp.irreps_in1.dim)

@@ -1,4 +1,7 @@
-"""Small, calculator-independent records shared by readers and graph builders."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 from __future__ import annotations
 

@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Persist jointly compiled predictions, loss and parameter gradients."""
-
 import hashlib
 import importlib.metadata
 import importlib.util

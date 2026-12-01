@@ -1,6 +1,8 @@
 TorchSim calculator
 ===================
 
+Use `TorchSim <https://torchsim.github.io/torch-sim/>`__ for batched atomistic simulations.
+
 .. code-block:: bash
 
     pip install "tace[torchsim]"

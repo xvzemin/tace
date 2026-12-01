@@ -19,7 +19,7 @@ LOGFILE = "-"
 STRUCTURE_INDEX = 0
 
 # Calculator
-DEVICE ='cuda' if torch.cuda.is_available() else 'cpu'
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 DTYPE = None
 
 KEYS = {"initial_noncollinear_magmoms": "spin"}
@@ -92,6 +92,7 @@ def main() -> None:
         print(f"Maximum {name} force: {value:.8g}")
     norms = np.linalg.norm(atoms.arrays[MAGMOM_KEY], axis=1)
     print(f"Magnetic-moment norm range: {norms.min():.8g} to {norms.max():.8g}")
+
 
 if __name__ == "__main__":
     main()

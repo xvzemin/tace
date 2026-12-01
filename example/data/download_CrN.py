@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Download and split the CrN collinear magnetic dataset."""
 
 import urllib.request
@@ -18,8 +23,7 @@ URL = (
 DATA_DIR = Path.home() / "dataset" / "CrN"
 CFG_FILE = DATA_DIR / "training_set.cfg"
 XYZ_FILES = {
-    split: DATA_DIR / f"collinear_CrN_{split}.xyz"
-    for split in ("train", "val", "test")
+    split: DATA_DIR / f"collinear_CrN_{split}.xyz" for split in ("train", "val", "test")
 }
 SYMBOLS = {0: "Cr", 1: "N"}
 
@@ -74,9 +78,7 @@ def main():
 
             # PlusStress order: xx, yy, zz, yz, xz, xy.
             xx, yy, zz, yz, xz, xy = np.fromstring(lines[virials_index + 1], sep=" ")
-            virials = np.array(
-                [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]], dtype=float
-            )
+            virials = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]], dtype=float)
 
             atoms = Atoms(
                 symbols=[SYMBOLS[int(atom_type)] for atom_type in data[:, 1]],

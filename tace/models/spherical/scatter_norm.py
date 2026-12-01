@@ -56,7 +56,28 @@ class ScatterNorm(torch.nn.Module):
         num_nodes: int,
         edge_pairs: EdgePairs | None = None,
     ) -> torch.Tensor:
-        """Normalize local node features using edges over local and ghost nodes."""
+        """Normalize node features after message aggregation.
+
+        Parameters
+        ----------
+        node_feats : torch.Tensor
+            Aggregated features with one row per local node.
+        edge_feats : torch.Tensor or IndexedFeatures
+            Edge descriptors of width ``edge_feats_channel``.
+        edge_index : torch.Tensor
+            Directed source and target indices of shape ``(2, edges)``.
+        edge_cutoff : torch.Tensor or None
+            Cutoff values of shape ``(edges, 1)``, if supplied separately.
+        num_nodes : int
+            Node count for the scatter, including any ghost nodes.
+        edge_pairs : EdgePairs, optional
+            Map from pair descriptors to directed edges.
+
+        Returns
+        -------
+        torch.Tensor
+            Normalized features of the same shape as ``node_feats``.
+        """
         raise NotImplementedError
 
 
@@ -130,6 +151,26 @@ class DensityScatterNorm(ScatterNorm):
     :math:`f` is an MLP with one hidden layer of width 64 and :math:`c_{ij}`
     is the edge cutoff. Initially, :math:`\alpha=\sqrt{\bar{N}}` and
     :math:`\beta=0`, with mean neighbor count :math:`\bar{N}`.
+
+    Parameters
+    ----------
+    avg_num_neighbors : float
+        Mean neighbor count.
+    edge_feats_channel : int
+        Number of radial input features.
+    radial_bias, radial_layer_norm : bool, optional
+        Enable bias or layer normalization in the density network.
+    mlp_type : {"mlp_v1", "mlp_v2"}, optional
+        Density network implementation.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from tace.models.spherical.scatter_norm import DensityScatterNorm
+    >>> norm = DensityScatterNorm(4.0, 3)
+    >>> edge_index = torch.tensor([[0, 1], [1, 0]])
+    >>> norm(torch.ones(2, 1), torch.ones(2, 3), edge_index, torch.ones(2, 1), 2).tolist()
+    [[0.5], [0.5]]
     """
 
     apply_cutoff = True
@@ -179,7 +220,9 @@ class DensityScatterNorm(ScatterNorm):
 
 
 class NoCutoffDensityScatterNorm(DensityScatterNorm):
-    """Normalize by learned local density without an edge cutoff factor."""
+    """Use the same learned density as :class:`DensityScatterNorm` with unit
+    cutoff factors in its denominator.
+    """
 
     apply_cutoff = False
 
@@ -210,6 +253,17 @@ def get_scatter_norm_layer(
         Apply layer normalization in the density network.
     mlp_type : {"mlp_v1", "mlp_v2"}, optional
         Density network implementation.
+
+    Returns
+    -------
+    ScatterNorm
+        Normalizer for the selected mode.
+
+    Examples
+    --------
+    >>> from tace.models.spherical.scatter_norm import get_scatter_norm_layer
+    >>> type(get_scatter_norm_layer("no_cutoff_density", 4.0, 3)).__name__
+    'NoCutoffDensityScatterNorm'
     """
     if norm_type is None or norm_type == "identity":
         norm_class = IdentityScatterNorm

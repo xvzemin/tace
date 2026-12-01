@@ -84,8 +84,25 @@ class RRAReceiver(TACEReceiver):
         if not len(vec):
             m = x.new_zeros(n, inter._linear_down_irreps_in().dim)
         else:
+            conv_feats = feats
+            if hasattr(inter, "conv_weights"):
+                conv_feats = inter.conv_weights(
+                    torch.linalg.vector_norm(vec, dim=-1),
+                    types[idx[0]],
+                    types[idx[1]],
+                    feats,
+                    inter.edge_info,
+                )
             m = inter._compute_messages(
-                projected, types, basis, feats, attrs, idx, cutoff, rotation, inverse
+                projected,
+                types,
+                basis,
+                conv_feats,
+                attrs,
+                idx,
+                cutoff,
+                rotation,
+                inverse,
             )[:n]
         return inter.scatter_norm(inter.linear_down(m), feats, idx, cutoff, n)
 

@@ -133,9 +133,7 @@ class C2PolynomialCutoff(torch.nn.Module):
         super().__init__()
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
         self.polynomial_power = int(p)
-        self.register_buffer(
-            "cutoff", torch.tensor(cutoff, dtype=torch.float64)
-        )
+        self.register_buffer("cutoff", torch.tensor(cutoff, dtype=torch.float64))
 
     def forward(
         self, x: torch.Tensor, cutoff: Union[torch.Tensor, None] = None
@@ -190,9 +188,7 @@ class C3PolynomialCutoff(torch.nn.Module):
         super().__init__()
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
         self.polynomial_power = int(p)
-        self.register_buffer(
-            "cutoff", torch.tensor(cutoff, dtype=torch.float64)
-        )
+        self.register_buffer("cutoff", torch.tensor(cutoff, dtype=torch.float64))
 
     def forward(
         self, x: torch.Tensor, cutoff: Union[torch.Tensor, None] = None
@@ -510,6 +506,7 @@ class ZBLBasis(torch.nn.Module):
     """
     See https://docs.lammps.org/pair_zbl.html
     """
+
     p: torch.Tensor
     geometry_precision = True
 
@@ -518,9 +515,7 @@ class ZBLBasis(torch.nn.Module):
         # Pre-calculate the p coefficients for the ZBL potential
         self.register_buffer(
             "c",
-            torch.tensor(
-                [0.1818, 0.5099, 0.2802, 0.02817], dtype=torch.float64
-            ),
+            torch.tensor([0.1818, 0.5099, 0.2802, 0.02817], dtype=torch.float64),
         )
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
         self.polynomial_power = int(p)
@@ -539,7 +534,9 @@ class ZBLBasis(torch.nn.Module):
             )
         else:
             self.register_buffer("a_exp", torch.tensor(0.300, dtype=torch.float64))
-            self.register_buffer("a_prefactor", torch.tensor(0.4543, dtype=torch.float64))
+            self.register_buffer(
+                "a_prefactor", torch.tensor(0.4543, dtype=torch.float64)
+            )
 
         self.is_polynomial_cutoff = False
         if cutoff_fn == "mollifier":
@@ -592,6 +589,7 @@ class ZBLBasis(torch.nn.Module):
 
     def __repr__(self):
         return f"{self.__class__.__name__}(trainable={self.trainable})"
+
 
 # class ZBLBasis(torch.nn.Module):
 #     p: torch.Tensor
@@ -671,8 +669,6 @@ class ZBLBasis(torch.nn.Module):
 
 #     def __repr__(self):
 #         return f"{self.__class__.__name__}(trainable={self.trainable})"
-
-
 
 
 class RadialBasis(torch.nn.Module):

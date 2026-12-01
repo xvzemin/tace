@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Irreducible Cartesian tensor-product tests."""

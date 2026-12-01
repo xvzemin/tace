@@ -32,7 +32,7 @@ def check_cuda_toolkit() -> None:
     )
     if version and version[1].split(".")[0] != torch.version.cuda.split(".")[0]:
         raise RuntimeError(
-            f"Luna CUDA toolkit {version[1]} does not match PyTorch CUDA "
+            f"LunaEquivariance CUDA toolkit {version[1]} does not match PyTorch CUDA "
             f"{torch.version.cuda}. Set CUDA_HOME to a matching toolkit."
         )
 
@@ -41,7 +41,7 @@ def check_cuda_toolkit() -> None:
 def luna_graph(
     source: torch.Tensor, target: torch.Tensor, num_nodes: int, index_bits: int
 ) -> list[torch.Tensor]:
-    """Build destination-sorted graph tables for a Luna convolution."""
+    """Build destination-sorted graph tables for a LunaEquivariance convolution."""
     from LunaEquivariance import make_graph
     from LunaEquivariance.lunatp.graph import get_graph_with_int64_offsets
 

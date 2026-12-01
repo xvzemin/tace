@@ -71,7 +71,7 @@ class Gate(torch.nn.Module):
         Symmetric traceless tensors multiplied by the activated gates.
     backend : {None, "cuda", "torch"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. Unsupported activations and CPU inputs use PyTorch.
+        Unsupported activations and CPU inputs use PyTorch.
 
     Examples
     --------

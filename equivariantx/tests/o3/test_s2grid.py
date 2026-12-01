@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test spherical sampling grids, quadrature and harmonic transforms."""
 
 import math
 

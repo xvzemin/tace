@@ -8,7 +8,7 @@ import torch
 from equivariantx.o3 import path_matrices
 
 
-class _SymmetricRankTwoBasisChange(torch.nn.Module):
+class SymmetricRankTwoBasisChange(torch.nn.Module):
     """Convert ``0e + 2e`` components to a Cartesian tensor."""
 
     float64_buffers = ("zero", "two")
@@ -25,17 +25,17 @@ class _SymmetricRankTwoBasisChange(torch.nn.Module):
         return t0 + t2
 
 
-class DirectPolarizability(_SymmetricRankTwoBasisChange):
+class DirectPolarizability(SymmetricRankTwoBasisChange):
     """Convert direct polarizability irreps to a Cartesian tensor."""
 
 
-class DirectVirials(_SymmetricRankTwoBasisChange):
+class DirectVirials(SymmetricRankTwoBasisChange):
     """Convert direct virial irreps to a Cartesian tensor."""
 
 
-class LESLatentQuads(_SymmetricRankTwoBasisChange):
+class LESLatentQuads(SymmetricRankTwoBasisChange):
     """Convert LES ``latent_quads`` irreps to a Cartesian tensor."""
 
 
-class LESLatentAlphas(_SymmetricRankTwoBasisChange):
+class LESLatentAlphas(SymmetricRankTwoBasisChange):
     """Convert LES ``latent_alphas`` irreps to a Cartesian tensor."""

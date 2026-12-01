@@ -60,12 +60,12 @@ The path is relative to the containing configuration; ``../../`` selects
 two directories above. ``@_global_`` controls where the contents are merged, not
 where the file is found.
 
-A variant can then inherit ``o3.yaml`` from the same directory.
-For example, ``uv_o2.yaml`` selects a local O(2) interaction and adjusts its
-angular cutoff and nonlinearity:
+To switch the same run to a local O(2) interaction, change the three
+highlighted values. The angular cutoff ``mmax: 3`` is unchanged.
 
 .. literalinclude:: ../../../../example/train/benchmark/3BPA/uv_o2.yaml
    :language: yaml
+   :emphasize-lines: 10-12
 
 The merge order is ``tace.yaml``, then ``o3.yaml``, then
 ``uv_o2.yaml``. The magnetic examples in ``example/train/mTACE`` follow

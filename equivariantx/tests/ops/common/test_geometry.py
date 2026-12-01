@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test edge-direction rotation coefficients and derivatives."""
 
 import pytest
 import torch

@@ -1,37 +1,35 @@
-ASE calculators
-===============
+ASE calculations
+================
+
+Use an `ASE <https://docs.ase-lib.org/>`__ calculator with a registered
+model name, an eager model or a compiled package. For a first prediction see
+:doc:`/start/predict`.
 
 .. code-block:: python
 
-    from ase.build import bulk
-    from tace.interface.ase import TACEAseCalc
+   from ase.build import bulk
+   from tace.interface.ase import TACEAseCalc
 
-    atoms = bulk("Cu")
-    atoms.calc = TACEAseCalc("TACE-OAM-L", dtype="float32")
-    energy = atoms.get_potential_energy()
-    forces = atoms.get_forces()
-    stress = atoms.get_stress()
+   atoms = bulk("Cu")
+   atoms.calc = TACEAseCalc("TACE-OAM-L", device="cpu", dtype="float32")
+   energy, forces, stress = (
+       atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress()
+   )
 
-For D3 dispersion, use ``atoms.calc = add_dispersion(atoms.calc)`` with
-``add_dispersion`` from ``tace.interface.ase``.
+For this periodic cell ASE returns a total energy in eV, one force vector in
+eV/Å per atom, and six stress components in eV/Å³. For a multi-fidelity
+model, pass ``fidelity_idx`` to select the fitted head; the index must match
+the training data. Use the `ASE examples <https://github.com/xvzemin/tace/tree/main/example/ase>`__
+for relaxation, molecular vibrations and transition-state searches.
 
 .. _ase-neighbor-lists:
 
 Neighbor lists
 --------------
 
-``neighborlist_backend`` selects the backend for either calculator.
-The default is ``"matscipy"``. See :doc:`neighbor_list`.
-
-For MD, set ``neighbor_skin=0.5`` (angstroms), for example
-``TACEAseCalc("TACE-OAM-7M", neighbor_skin=0.5)``. The calculator stores
-one list of candidate image pairs and filters it at the physical cutoff
-on every call. At fixed cell a displacement of at least half the skin
-rebuilds the list. For a changing, fully periodic cell, deformation also
-counts against the skin. Changes to the boundary conditions or atom count
-always rebuild, as do cell changes with partial periodicity. A wrapped
-position can trigger a rebuild. The default ``0.0`` disables reuse. Per-edge
-properties keep the original neighbor ordering and use a fresh list.
+Set ``neighborlist_backend`` to select a :doc:`neighbor_list` implementation
+(default: ``"matscipy"``). For repeated calls in MD, ``neighbor_skin=0.5``
+reuses a candidate list with a 0.5 Å skin. The default ``0.0`` disables reuse.
 
 Additional inputs
 -----------------
@@ -48,6 +46,17 @@ Additional inputs
     atoms.calc = GeneralTACEAseCalc(
         "mtace.pt", keys={"initial_noncollinear_magmoms": "spin"}
     )
+
+Only if your model needs an additional D3 correction, install ``tace[d3]``
+and wrap the base calculator; do not add a correction already present in
+its targets:
+
+.. code-block:: python
+
+   from tace.interface.ase import TACEAseCalc, add_dispersion
+
+   atoms.calc = add_dispersion(TACEAseCalc("TACE-OAM-L", device="cpu"),
+                               dispersion_xc="pbe")
 
 .. autoclass:: tace.interface.ase.TACEAseCalc
    :no-members:

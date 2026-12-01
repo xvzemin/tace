@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Samuel G. Fadel
+# License: MIT, see notice below
+################################################################################
+
 """
 From torch_ema
 It's not a completely official implementation. We made a few modifications.

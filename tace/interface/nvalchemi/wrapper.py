@@ -1,4 +1,7 @@
-"""NValCHEMI adapter for energy, forces and stress."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 import os
 from pathlib import Path

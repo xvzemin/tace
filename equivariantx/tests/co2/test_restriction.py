@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test restriction of Cartesian tensors to a transverse plane."""
 
 import math
 

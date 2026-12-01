@@ -1,7 +1,8 @@
 NValCHEMI
 =========
 
-Install the optional dependency with ``pip install "tace[nvalchemi]"``.
+For the `NVIDIA ALCHEMI Toolkit <https://github.com/NVIDIA/nvalchemi-toolkit>`__,
+install the optional dependency with ``pip install "tace[nvalchemi]"``.
 For a batched NValCHEMI structure on the model device:
 
 .. code-block:: python

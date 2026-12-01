@@ -33,6 +33,8 @@ class AtomicEnergy(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
+    >>> from tace.models.blocks import AtomicEnergy
     >>> reference = AtomicEnergy([{1: -0.5, 8: -2.0}], [1, 8])
     >>> reference(torch.tensor([1, 0])).shape
     torch.Size([2, 1])
@@ -97,26 +99,18 @@ class ScaleShift(torch.nn.Module):
     shift_trainable : bool, default False
         Whether the shifts are trainable parameters.
     all_atoms : bool, default False
-        Apply the same scale-and-shift rule to every atom when True.
-        False retains the legacy single-atom special case described below.
+        Apply the affine map to every atom. If false, zero each enabled
+        scale and shift for one-atom graphs without edges.
 
-    Notes
-    -----
-    Always prefer ``all_atoms=True`` for new training and include isolated-atom
-    DFT energy labels in the training set, consistent with each fidelity's
-    energy convention and DFT settings. These samples must contribute to the
-    energy loss.
-    
-    Warnings
+    Examples
     --------
-    ``all_atoms=False`` is retained for historical model compatibility. It
-    sets enabled scales and shifts to zero only for structures containing
-    exactly one atom and no edges. Single-atom periodic cells with neighbor
-    edges are not affected. This special case can violate energy additivity:
-    disconnected atoms evaluated together can have a different total energy
-    from the same atoms evaluated separately. It does not enforce a consistent
-    dissociation limit. Changing this option on an existing model requires
-    validation or finetuning.
+    >>> import torch
+    >>> from tace.models.blocks import ScaleShift
+    >>> layer = ScaleShift([26], [{26: 2.0}], [{26: -1.0}], all_atoms=True)
+    >>> index = torch.tensor([0])
+    >>> edges = torch.empty((2, 0), dtype=torch.long)
+    >>> layer(torch.tensor([3.0]), index, torch.tensor([0, 1]), edges, index, index).item()
+    5.0
     """
 
     float64_buffers = ("scale", "shift")
@@ -146,8 +140,8 @@ class ScaleShift(torch.nn.Module):
 
         if self.has_scale:
             scale_list = []
-            for d in scale_dicts:
-                scale_list.append([d.get(z, 1.0) for z in atomic_numbers])
+            for scales in scale_dicts:
+                scale_list.append([scales.get(z, 1.0) for z in atomic_numbers])
             scale_tensor = torch.tensor(scale_list, dtype=torch.float64)
             if scale_trainable:
                 self.scale = torch.nn.Parameter(scale_tensor)
@@ -156,8 +150,8 @@ class ScaleShift(torch.nn.Module):
 
         if self.has_shift:
             shift_list = []
-            for d in shift_dicts:
-                shift_list.append([d.get(z, 0.0) for z in atomic_numbers])
+            for shifts in shift_dicts:
+                shift_list.append([shifts.get(z, 0.0) for z in atomic_numbers])
             shift_tensor = torch.tensor(shift_list, dtype=torch.float64)
             if shift_trainable:
                 self.shift = torch.nn.Parameter(shift_tensor)
@@ -165,6 +159,26 @@ class ScaleShift(torch.nn.Module):
                 self.register_buffer("shift", shift_tensor)
 
     def forward(self, node_energy, node_type, ptr, edge_index, batch, node_fidelity):
+        """Apply the affine map to the learned atomic energies.
+
+        Parameters
+        ----------
+        node_energy : torch.Tensor
+            Learned energy of each atom, shape ``(atoms,)``.
+        node_type, node_fidelity : torch.Tensor
+            Element-table and fidelity indices, each of shape ``(atoms,)``.
+        ptr : torch.Tensor
+            Atom offsets of shape ``(graphs + 1,)``.
+        edge_index : torch.Tensor
+            Directed source and target indices of shape ``(2, edges)``.
+        batch : torch.Tensor
+            Graph index of each atom, shape ``(atoms,)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Affine-transformed energies, shape ``(atoms,)``, in float64.
+        """
         node_energy = node_energy.to(torch.float64)
         if not (self.has_scale or self.has_shift):
             return node_energy

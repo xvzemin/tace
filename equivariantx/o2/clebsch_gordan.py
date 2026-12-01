@@ -81,7 +81,6 @@ def clebsch_gordan_product(
         Retain one broadcast channel axis instead of both input axes.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution provider.
 
     Returns
     -------

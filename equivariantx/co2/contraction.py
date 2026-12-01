@@ -188,10 +188,23 @@ class AsymmetricContraction(torch.nn.Module):
 
 
 class SymmetricContraction(AsymmetricContraction):
-    """Contract repeated planar STF features. Parameters match AsymmetricContraction.
+    """Contract repeated planar STF features.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : Irreps or str
+        Planar Cartesian input and requested output blocks in flat ``mul_ir`` layout.
+        All blocks must have the same multiplicity.
+    correlation : int
+        Highest product order, including order one.
+    path_mode : {"sum", "expand"}, optional
+        Sum paths of each output type or keep them as separate features.
+    backend : {None, "torch", "cuda"}, optional
+        Execution backend.
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2
     >>> op = co2.SymmetricContraction("4x1m", "4x0e", 2)
     >>> op(torch.randn(3, 8), torch.ones(op.weight_numel)).shape

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Wigner-D rotations and their derivatives."""
 
 import pytest
 import torch

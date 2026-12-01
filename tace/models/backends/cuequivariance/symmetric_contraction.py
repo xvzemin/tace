@@ -1,4 +1,7 @@
-"""Symmetric contractions with shared coupling paths."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 import torch
 

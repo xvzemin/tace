@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test sparse spherical Clebsch–Gordan convolution and path weights."""
 
 import pytest
 import torch

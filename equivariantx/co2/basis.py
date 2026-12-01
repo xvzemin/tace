@@ -121,7 +121,7 @@ class ChangeOfBasis(torch.nn.Module):
         and discards components outside the symmetric traceless subspace.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution provider. CUDA uses a fixed-matrix kernel with an exact
+        CUDA uses a fixed-matrix kernel with an exact
         transpose for derivatives.
 
     Notes
@@ -131,6 +131,7 @@ class ChangeOfBasis(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2
     >>> to_cartesian = co2.ChangeOfBasis("2x2m")
     >>> to_spherical = co2.ChangeOfBasis("2x2m", inverse=True)
@@ -197,10 +198,11 @@ class Projector(torch.nn.Module):
         Defaults to "matrix".
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CUDA uses the analytic Cartesian projector.
+        CUDA uses the analytic Cartesian projector.
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2
     >>> project = co2.Projector("2m")
     >>> x = torch.arange(4.0).reshape(2, 2)

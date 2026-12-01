@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test channel-mixing O(2) convolution and its compiled execution."""
 
 import pytest
 import torch

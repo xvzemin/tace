@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test symmetric Cartesian basis transforms and their adjoints."""
 
 import pytest
 import torch

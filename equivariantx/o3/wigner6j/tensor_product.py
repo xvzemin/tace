@@ -84,6 +84,7 @@ class Wigner6jTensorProduct(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o3
     >>> tp = o3.Wigner6jTensorProduct(
     ...     "2x1o", "1x1o", "1x1o", "2x2e", "2x1o",

@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Download the latest official HORM release to ~/dataset/HORM and convert it.
 
 The author's LMDB records contain Python pickles and must be trusted.

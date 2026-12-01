@@ -105,6 +105,7 @@ class ChangeOfBasis(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co3
     >>> to_cartesian = co3.ChangeOfBasis("2x2e")
     >>> to_spherical = co3.ChangeOfBasis("2x2e", inverse=True)
@@ -186,10 +187,11 @@ class Projector(torch.nn.Module):
         Defaults to all entries. Scalar and vector projections are identities.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co3
     >>> project = co3.Projector("2e")
     >>> x = torch.randn(3, 3)

@@ -173,7 +173,7 @@ def _pair_interaction(layer):
     if type(layer) is not edge_inter.O3CgtpEdgeInteraction:
         return "The host owns this pair interaction.", None
     product = layer.rejector
-    rowwise = getattr(edge_inter, "_RowwisePairProduct", None)
+    rowwise = getattr(edge_inter, "RowwisePairProduct", None)
     if type(product) not in (UvuTensorProduct, rowwise):
         return "Preserve the host pair tensor product.", None
     reason = "Host directed-edge CG product."
@@ -225,7 +225,7 @@ def _pair_interaction(layer):
 
 
 class _InferencePairProduct(
-    getattr(edge_inter, "_RowwisePairProduct", UvuTensorProduct)
+    getattr(edge_inter, "RowwisePairProduct", UvuTensorProduct)
 ):
     """Reuse the host row-wise kernel only for the verified eager FP32 signature."""
 
@@ -380,7 +380,7 @@ def pair_interaction_region(host, *, backend, task, automatic):
         or (layer.irreps_hidden, layer.irreps_sh, layer.irreps_out)
         != (p.irreps_in1, p.irreps_in2, p.irreps_out)
         or not hasattr(
-            getattr(edge_inter, "_RowwisePairProduct", None), "_setup_rowwise"
+            getattr(edge_inter, "RowwisePairProduct", None), "_setup_rowwise"
         )
         or not _ordinary_pair_paths(p)
     ):

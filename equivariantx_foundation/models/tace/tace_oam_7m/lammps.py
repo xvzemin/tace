@@ -96,7 +96,10 @@ def export_lammps(model, output, *, capacity, aoti_package=None):
         (i.edge_info.mlp, i.scatter_norm.edge_density.mlp) for i in rep.interactions
     ]
     loader = SevenCapacityLammpsCalc if capacity else SevenLammpsCalc
-    if tangent_embedding(rep) is not None:
+    if (
+        not hasattr(rep.interactions[0], "conv_weights")
+        and tangent_embedding(rep) is not None
+    ):
         rep.__class__ = SevenDistanceTangent
         if not capacity and len({(m[1].eps, m[4].eps) for m, _ in heads}) == 1:
             rep.__class__ = BatchedSeven

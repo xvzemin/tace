@@ -36,6 +36,7 @@ class ElementLinear(ElementLinearBase):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co3
     >>> layer = co3.ElementLinear(co3.Linear("2x2e", "1x2e", project=True))
     >>> layer(torch.randn(3, 18), torch.randn(2, 2), torch.tensor([0, 1, 0])).shape
@@ -63,6 +64,7 @@ class MoEElementLinear(MoEElementLinearBase):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co3
     >>> layer = co3.MoEElementLinear(co3.Linear("2x2e", "1x2e"), 2)
     >>> layer(torch.randn(3, 36), torch.randn(2, 2, 2), torch.tensor([1, 1, 0])).shape
@@ -106,7 +108,7 @@ class Linear(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. Native kernels fuse shared channel maps; CPU
+        Native kernels fuse shared channel maps; CPU
         and general broadcasted parameters use Torch.
 
     Examples

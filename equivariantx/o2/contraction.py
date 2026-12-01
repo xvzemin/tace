@@ -355,6 +355,7 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> contraction = o2.AsymmetricContraction("2x1m", "2x0e+2x0o", 2, algorithm="recursive")
     >>> x, y = torch.randn(5, 4), torch.randn(5, 4)
@@ -563,6 +564,7 @@ class SymmetricContraction(AsymmetricContraction):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> contraction = o2.SymmetricContraction("2x0e + 2x1m", "2x0e", 3)
     >>> x = contraction.irreps_in.randn(5, -1)

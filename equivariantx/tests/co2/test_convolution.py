@@ -1,3 +1,5 @@
+"""Test local-frame and frame-free Cartesian O(2) convolutions."""
+
 import pytest
 import torch
 from e3nn import o3

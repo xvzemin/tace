@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test metadata caching and specialization of operator plans."""
 
 import pytest
 import torch

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test spherical O(3) tensor-product paths, symmetry and normalization."""
 
 import math
 

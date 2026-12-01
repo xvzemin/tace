@@ -1,5 +1,5 @@
+// Compile and launch CUDA kernels for EquivariantX operators.
 // Copyright (c) 2026 Zemin Xu.
-// A small, model-independent CUDA compiler and launcher.
 #include <cuda.h>
 #include <nvrtc.h>
 #include <pybind11/pybind11.h>

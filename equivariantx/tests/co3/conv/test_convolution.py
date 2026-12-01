@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian O(3) convolutions against explicit edge products."""
 
 import pytest
 import torch

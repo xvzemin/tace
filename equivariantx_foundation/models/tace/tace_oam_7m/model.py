@@ -153,7 +153,18 @@ class SevenRepresentation(NodeRepresentation):
                 features = inter.handle_lammps(
                     features, graph.lmp_data, graph.lmp_natoms, i
                 )
-            msg = self.edge_message(inter, edge, features, inputs, index, n, src, dst)
+            if hasattr(inter, "conv_weights"):
+                from ..foundation import tabulated_radial_heads
+
+                radial, attrs, cutoff = inputs
+                h, density = tabulated_radial_heads(
+                    inter, edge, radial, graph.edge_length, src, dst
+                )
+                msg = message(inter, features, attrs, h, density, cutoff, index, n)
+            else:
+                msg = self.edge_message(
+                    inter, edge, features, inputs, index, n, src, dst
+                )
             x = update_node(inter, product, msg, x, local, data["batch"])
             descriptors.append(x)
         return dict(

@@ -40,7 +40,7 @@ class StreamedRotaryInteraction(UvSO2Interaction):
         ):
             # The indexed expression carries both maps as live int64 operands.
             # Do not specialize an exported graph to the example's endpoints.
-            layers = self.edge_info.mlp
+            layers = self.conv_network.mlp
             radial, network = mapped_radial_inputs(
                 edge_features, layers[:-1], edge_index, features
             )

@@ -21,7 +21,8 @@ the CUDA build dependencies.
    import equivariantx as eqx
 
 With e3nn 0.4.x, import ``equivariantx`` before ``e3nn.o3``. Available O(3) degrees
-are limited by that version's CG table. Global time-odd irreps require:
+are limited by that version's CG table. Local ``o2`` and ``co2`` accept time-reversal
+labels directly. Global time-odd ``o3`` and ``co3`` irreps require:
 
 .. code-block:: bash
 
@@ -35,3 +36,5 @@ import to CUDA when available and optimized PyTorch otherwise.
 ``backend="torch"`` uses PyTorch on the input device, including GPUs. CUDA
 implementations are loaded on demand. ``import equivariantx as eqx`` registers the operators
 needed by compiled models without loading CUDA implementations or compiling kernels.
+Import ``equivariantx`` before loading a compiled ``.pt2`` package containing EQX
+operators.

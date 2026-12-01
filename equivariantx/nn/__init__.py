@@ -6,6 +6,7 @@ from ..ops.common.weights import ConvolutionWeights, indexed_rows, indexed_weigh
 from .activation import PolynomialActivation
 from .attention import StreamingGraphAttention
 from .bessel import SphericalBesselBasis, spherical_bessel_jn
+from .conv_weights import SampleConvWeights, SplineConvWeights
 from .grouped_radial import GroupedRadialMLP
 from .layer_norm import (
     EquivariantLayerNorm,
@@ -17,6 +18,8 @@ from .radial import MultiCutoffRadial, indexed_radial
 from .softmax import GraphSoftmax, graph_softmax
 
 __all__ = [
+    "SplineConvWeights",
+    "SampleConvWeights",
     "StreamingGraphAttention",
     "SphericalBesselBasis",
     "spherical_bessel_jn",

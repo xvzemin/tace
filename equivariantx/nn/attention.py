@@ -35,15 +35,7 @@ class StreamingGraphAttention(Replay):
     eps : float
         Added to the denominator after shifting by the target-node maximum.
     backend : {None, "cuda", "torch"}, optional
-        ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        ``"cuda"`` replays tiles during differentiation. ``"torch"`` retains
-        the PyTorch online-softmax graph and uses automatic differentiation.
-
-    Notes
-    -----
-    Tracing exposes the tensor program for compiler fusion and standalone
-    export. The number of tiles is specialized; compiled activation memory
-    can differ from eager CUDA replay.
+        Execution backend. The default selects CUDA when available.
 
     Examples
     --------

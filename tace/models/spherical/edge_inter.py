@@ -21,7 +21,7 @@ from .fused import UvO2TensorProduct, UvuTensorProduct
 from .paths import generate_paths
 
 
-class _RowwisePairProduct(UvuTensorProduct):
+class RowwisePairProduct(UvuTensorProduct):
     """Couple one directed edge per row, without a node reduction."""
 
     def __init__(self, *args, **kwargs):
@@ -65,7 +65,7 @@ class _RowwisePairProduct(UvuTensorProduct):
 
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse=recurse)
-        if type(self) is _RowwisePairProduct:
+        if type(self) is RowwisePairProduct:
             self._certify_cg()
         return self
 
@@ -76,7 +76,7 @@ class _RowwisePairProduct(UvuTensorProduct):
 
     def __setstate__(self, state):
         super().__setstate__(state)
-        if type(self) is _RowwisePairProduct:
+        if type(self) is RowwisePairProduct:
             self._certify_cg()
 
     def _canonical_cg(self):
@@ -202,7 +202,7 @@ class O3CgtpEdgeInteraction(EdgeInteraction):
                 self.irreps_hidden, self.irreps_sh, self.irreps_out
             )
         ):
-            product = _RowwisePairProduct
+            product = RowwisePairProduct
         self.rejector = product(
             self.irreps_hidden,
             self.irreps_sh,
@@ -221,16 +221,31 @@ class O3CgtpEdgeInteraction(EdgeInteraction):
         edge_cutoff: torch.Tensor,
         edge_wigner: torch.Tensor | None = None,
         node_type: torch.Tensor | None = None,
+        edge_length: torch.Tensor | None = None,
     ) -> torch.Tensor:
         source, target = edge_index
         edge_feats = self.linear_up(
             torch.cat((node_feats[source], node_feats[target]), dim=-1)
         )
-        weights = self.radial_weights(edge_radial_basis, node_type, edge_index)
+        weights = self.radial_weights(
+            edge_radial_basis, node_type, edge_index, edge_length
+        )
         return self.rejector(edge_feats, edge_attrs, weights * edge_cutoff)
 
-    def radial_weights(self, radial, node_type, edge_index):
+    def radial_weights(self, radial, node_type, edge_index, edge_length=None):
         """Project radial features and element-table rows without one-hot inputs."""
+        if hasattr(self, "conv_weights"):
+            from ..conv_weights import convolution_network
+
+            source, target = node_type[edge_index[0]], node_type[edge_index[1]]
+            elements = torch.eye(
+                self.num_elements, device=radial.device, dtype=radial.dtype
+            )
+            inputs = ((radial, None), (elements, source), (elements, target))
+            inputs = self.conv_weights(
+                edge_length, source, target, inputs, self.edge_info
+            )
+            return convolution_network(self)(inputs)
         if self.radial_basis.get("widths") is not None:
             source, target = edge_index
             return self.edge_info(
@@ -278,11 +293,14 @@ class O2EdgeInteraction(O3CgtpEdgeInteraction):
         edge_cutoff: torch.Tensor,
         edge_wigner: torch.Tensor | None = None,
         node_type: torch.Tensor | None = None,
+        edge_length: torch.Tensor | None = None,
     ) -> torch.Tensor:
         node_feats = self.linear_up(node_feats)
         source, target = edge_index
         edge_feats = torch.cat((node_feats[source], node_feats[target]), dim=-1)
-        weights = self.radial_weights(edge_radial_basis, node_type, edge_index)
+        weights = self.radial_weights(
+            edge_radial_basis, node_type, edge_index, edge_length
+        )
         return self.rejector(edge_feats, edge_wigner, weights * edge_cutoff)
 
 

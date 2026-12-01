@@ -1,4 +1,4 @@
-###############################################################################
+################################################################################
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
@@ -31,7 +31,12 @@ from .paths import (
 
 
 class PathProduct(Product):
-    def __init__(self, *args, instructions=None, **kwargs):
+    def __init__(
+        self, *args, instructions=None, use_reduced_path: bool = False, **kwargs
+    ):
+        if use_reduced_path and instructions is not None:
+            raise ValueError("use_reduced_path cannot be combined with instructions.")
+        self.use_reduced_path = use_reduced_path
         self.instructions = (
             None
             if instructions is None
@@ -81,6 +86,9 @@ class CgtpACE(PathProduct):
         Ordered coupling paths for degrees two and above.
     **kwargs
         Parameters of :class:`~tace.models.spherical.base.Product`.
+    use_reduced_path : bool, optional
+        Keep a linearly independent basis of repeated-input CG paths at each
+        order. Defaults to False.
     """
 
     use_generalized_cg = False
@@ -109,7 +117,9 @@ class CgtpACE(PathProduct):
         self.irreps_base = self.irreps_hidden
         product_in1 = self.irreps_hidden
         symmetric_paths = (
-            SymmetricProductPaths(product_in1) if self.correlation > 2 else None
+            SymmetricProductPaths(product_in1, use_reduced_path=self.use_reduced_path)
+            if self.correlation > 2 or self.use_reduced_path
+            else None
         )
         for nu in range(2, self.correlation + 1):
             ace = UuuTensorProduct(
@@ -348,6 +358,10 @@ class NonlinearCgtpACE(PathProduct):
         Parameters of :class:`~tace.models.spherical.base.Product`.
     instructions : sequence of sequences, optional
         Ordered coupling paths for degrees two and above.
+    use_reduced_path : bool, optional
+        Apply the repeated-input CGTP path selection. Defaults to False.
+        This restricts independent nonlinear factors; it is not an equivalent
+        reparameterization of the unreduced model.
     """
 
     asymmetric = True
@@ -370,7 +384,7 @@ class NonlinearCgtpACE(PathProduct):
         self.aces = torch.nn.ModuleList()
         self.coefs = torch.nn.ModuleList()
         irreps = self.irreps_hidden
-        paths = SymmetricProductPaths(irreps)
+        paths = SymmetricProductPaths(irreps, use_reduced_path=self.use_reduced_path)
         self.gate_slices = []
         self.weight_numel = 0
         for degree in range(1, self.correlation + 1):
@@ -547,6 +561,9 @@ class TaceACE(PathProduct):
         output. Defaults to :func:`~tace.models.spherical.paths.symmetric_contraction_paths`.
     **kwargs
         Parameters of :class:`~tace.models.spherical.base.Product`.
+    use_reduced_path : bool, optional
+        Apply repeated-input path selection before projecting independent
+        factors. Defaults to False.
     """
 
     use_generalized_cg = True
@@ -568,7 +585,10 @@ class TaceACE(PathProduct):
         orders = self.instructions
         if orders is None:
             orders = symmetric_contraction_paths(
-                self.irreps_hidden, self.irreps_tp_out_list, l1l2=self.l1l2
+                self.irreps_hidden,
+                self.irreps_tp_out_list,
+                l1l2=self.l1l2,
+                use_reduced_path=self.use_reduced_path,
             )
         c = self.num_hidden_channel
         self.fully_connected = bool(self.fully_connected)

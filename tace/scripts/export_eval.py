@@ -18,7 +18,7 @@ from tace.dataset.quantity import KEYS, KeySpecification, update_keyspec_from_kw
 from tace.foundations import tace_foundations
 from tace.lightning import export_tace, load_tace
 from tace.models.compile import export_aotinductor
-from tace.models.compile.wrapper import _LES_FIELD_OR_SPIN_KEYS, _loading_frozen_graph
+from tace.models.compile.wrapper import LES_FIELD_OR_SPIN_KEYS, loading_frozen_graph
 from tace.utils.env import enable_acceleration
 
 ALLOWED_BACKEND = ["state_dict", "full_model", "aoti"]
@@ -37,6 +37,9 @@ def parse_args():
         help="Model file or registered foundation model name",
     )
     parser.add_argument("-o", "--output", type=str, default=None, help="Output path")
+    parser.add_argument(
+        "--conv-weights", help="Frozen radial weights: spline, sample, or a YAML file"
+    )
     parser.add_argument(
         "--backend",
         type=str,
@@ -137,8 +140,8 @@ def _build_sample_data(
     dataset = []
     for atoms in islice(ase.io.iread(sample_path, index=index), limit):
         if les and (
-            _LES_FIELD_OR_SPIN_KEYS.intersection(atoms.info)
-            or _LES_FIELD_OR_SPIN_KEYS.intersection(atoms.arrays)
+            LES_FIELD_OR_SPIN_KEYS.intersection(atoms.info)
+            or LES_FIELD_OR_SPIN_KEYS.intersection(atoms.arrays)
         ):
             raise ValueError(
                 "Frozen LES graph inference does not accept external fields or spin inputs."
@@ -172,7 +175,7 @@ def main():
     )
     if args.backend == "aoti":
         enable_acceleration(enable_compile=True)
-    graph_load = _loading_frozen_graph.set(args.backend == "aoti")
+    graph_load = loading_frozen_graph.set(args.backend == "aoti")
     try:
         model = load_tace(
             args.model,
@@ -182,11 +185,15 @@ def main():
             dtype=args.dtype,
         )
     finally:
-        _loading_frozen_graph.reset(graph_load)
+        loading_frozen_graph.reset(graph_load)
     model.reset_fidelity_idx(args.fidelity_idx)
     model.eval()
     for param in model.parameters():
         param.requires_grad = False
+    if args.conv_weights is not None:
+        from tace.models.conv_weights import prepare_conv_weights
+
+        prepare_conv_weights(model, args.conv_weights)
 
     sample_data = None
     if args.backend == "aoti" and args.sample:

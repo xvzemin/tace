@@ -1,98 +1,12 @@
+################################################################################
+# Authors: deepmd-kit contributors
+# License: LGPL-3.0-or-later
+################################################################################
+
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Adapted from deepmd-kit b5bc7fc9eebb90bc1c61a365bdb2b8ace1aae14a.
-"""
-HybridMuon optimizer with Muon, Adam, and AdamW parameter updates.
-
-Parameter groups control routing and decoupled weight decay independently:
-
-- Muon requires a non-degenerate matrix in ``muon_mode``. Module-specific
-  roles, such as embeddings and normalization gains, are assigned by the
-  caller's parameter grouping.
-- ``"2d"`` accepts only rank-two parameters. ``"flat"`` explicitly flattens
-  all axes except the last into rows. ``"slice"`` treats the original last
-  two axes as matrix dimensions and all leading axes as independent batches.
-- Singleton axes are never removed. Scalars, vectors, empty tensors, and
-  parameters with either trailing matrix dimension <= 1 fall back to Adam.
-- Names are diagnostic unless matched by an explicit ``adam_patterns`` rule,
-  which forces Adam. There are no implicit bias/scale/prefix naming rules.
-- Every route obeys its group's ``weight_decay``. Set it to zero explicitly
-  for biases, normalization gains, or other parameters that should not decay.
-
-Algorithm
----------
-For Muon-routed parameters, the update is:
-
-    1. Momentum update (Nesterov):
-       m_t = beta * m_{t-1} + (1 - beta) * g_t
-       update = beta * m_t + (1 - beta) * g_t
-
-    2. Orthogonalization:
-       - Standard path (hybrid two-stage Newton-Schulz, DeepSeek-V4 style):
-         X_0 = G / ||G||_F
-         A_k = X_k @ X_k^T
-         X_{k+1} = a*X_k + (b*A_k + c*A_k^2) @ X_k
-         * Fast stage: ``NS_STEPS_FAST`` iters with ``NS_COEFF_FAST``
-           (3.4445, -4.7750, 2.0315) — drives singular values near 1.
-         * Polish stage: ``NS_STEPS_POLISH`` iters with ``NS_COEFF_POLISH``
-           (2.0, -1.5, 0.5) — exact Newton iteration stabilizes sigma at 1.
-       - Gram path (when ``enable_gram=True`` and the matrix is rectangular):
-         X_0 = G / ||G||_F
-         R_k = X_k @ X_k^T
-         Z_k = b*R_k + c*R_k^2
-         Q_k = Z_k + a*I                              [restart]
-         Q_k = Q_{k-1} @ (Z_k + a*I)                 [accumulation]
-         RZ_k = a*R_k + R_k @ Z_k
-         R_{k+1} = a*RZ_k + Z_k @ RZ_k
-         X_out = Q_last @ X_restart
-         Uses float32 normalization followed by float16 iteration with
-         five Polar-Express coefficient tuples (kept unchanged; the
-         Polar-Express recipe already tight-calibrates sigma→1 on its final
-         step and does not accept an extra Newton polish cleanly).
-
-    3. Scaling: scale = coeff * sqrt(max(m, n))  [match-RMS mode]
-                scale = sqrt(max(1, m/n))        [rectangular mode]
-
-    4. Parameter update: theta -= lr * scale * orth(update)
-
-For Adam-routed parameters, standard Adam moments are used.
-AdamW behavior (decoupled weight decay) is applied whenever the group's
-``weight_decay`` is nonzero, regardless of parameter rank.
-
-Dtype Behavior
---------------
-- Standard Newton-Schulz path: bfloat16 iterations
-- Gram Newton-Schulz path: float32 normalization + float16 iterations
-- NS output directly applied to parameters after casting back to the input dtype
-- Adam state (exp_avg, exp_avg_sq): always float32 for numerical stability
-- Muon momentum buffer: follows gradient dtype (grad -> buffer -> update)
-- Adam gradients: cast to float32 for update computation
-
-References
-----------
-.. [1] Keller Jordan, "Muon: An optimizer for hidden layers in neural networks."
-       https://kellerjordan.github.io/posts/muon/
-       https://github.com/KellerJordan/Muon
-.. [2] Moonshot team, "Muon is Scalable for LLM Training," arXiv:2502.16982, 2025.
-       https://arxiv.org/abs/2502.16982
-.. [3] Moonlight GitHub Repository.
-       https://github.com/MoonshotAI/Moonlight
-.. [4] Flash-Muon.
-       https://github.com/lintianyang/flash-muon (MIT License, Tianyang Lin)
-.. [5] Magma: Momentum-Aligned Gradient Masking for Stable Optimizer Updates.
-       arXiv:2602.15322, 2026.
-       https://arxiv.org/abs/2602.15322
-       Implements block-wise momentum-gradient alignment scoring with EMA smoothing
-       and soft scaling for improved stability under heavy-tailed gradient noise.
-       HybridMuon uses a stabilized variant (Magma-lite) with sigmoid range stretching
-       and continuous soft scaling [0.1, 1.0] instead of Bernoulli masking, optimized
-       for MLIP force-field training.
-.. [6] Dao-AILab, "gram-newton-schulz."
-       https://github.com/Dao-AILab/gram-newton-schulz
-.. [7] DeepSeek-AI, "DeepSeek-V4: Towards Highly Efficient Million-Token
-       Context Intelligence," 2026. Section 2.4 introduces the two-stage
-       hybrid Newton-Schulz (8 fast + 2 polish iterations) and uses
-       gamma=0.18 for update-RMS rescaling with AdamW ε=1e-20.
-"""
+# Flash-Muon: Tianyang Lin (MIT), https://github.com/lintianyang/flash-muon
+# Gram Newton–Schulz: https://github.com/Dao-AILab/gram-newton-schulz
 
 from __future__ import (
     annotations,
@@ -739,21 +653,20 @@ class HybridMuonOptimizer(Optimizer):
         Enable Magma-lite damping on Muon updates with default True.
         This computes momentum-gradient cosine alignment per Muon block,
         applies EMA smoothing, and rescales Muon updates in [0.1, 1.0].
-        Adam/AdamW paths are unchanged. Empirically beneficial for
-        MLIP / SeZM training under heavy-tailed gradient noise from
-        conservative-force (second-order) autograd.
+        Adam/AdamW paths are unchanged.
 
     Examples
     --------
+    >>> import torch
+    >>> from tace.utils.optimizer.hybrid_muon import HybridMuonOptimizer
     >>> model = torch.nn.Linear(4, 8)
     >>> optimizer = HybridMuonOptimizer(
     ...     [{"params": [model.weight]}, {"params": [model.bias], "weight_decay": 0.0}],
     ...     named_parameters=model.named_parameters(),
     ... )
-    >>> for epoch in range(epochs):
-    ...     optimizer.zero_grad()
-    ...     loss.backward()
-    ...     optimizer.step()
+    >>> optimizer.zero_grad()
+    >>> model(torch.ones(1, 4)).sum().backward()
+    >>> optimizer.step()
     """
 
     def __init__(

@@ -99,7 +99,7 @@ the product and coefficient maps separately. Expert, shared and gate weights
 remain trainable. Small training batches gather only the species rows used by
 the bilinear contraction. Explicit CUDA can also fuse eligible asymmetric
 path-gated products and use CUDA for eligible FP32 multi-block spherical
-interaction RMS norms. In memory-first mode (the default), regional CUDA
+interaction RMS norms. With `TACE_MEMORY_FIRST=1`, regional CUDA
 streams compatible TECE rotary attention on the host's existing frames.
 In mixed CGTP/rotary stacks, eligible directed O(3) layers also stream their
 radial MLP and reuse the host's spherical harmonics. This does not change
@@ -246,7 +246,11 @@ the ordinary TACE ASE calculator.
 For single-device E/F/stress training with an external optimizer:
 
 ```python
-from equivariantx_foundation.targets.aoti import export_training, load_training, training_inputs
+from equivariantx_foundation.targets.aoti import (
+    export_training,
+    load_training,
+    training_inputs,
+)
 
 model = optimize(model.train(), family="tace", task="training")
 export_training(model, objective, batch, "train.pt2")
@@ -332,14 +336,16 @@ edge counts:
 
 ```python
 from equivariantx_foundation.models.tace.training import (
-    BucketedEFSTrainingStep, supports_training_buckets,
+    BucketedEFSTrainingStep,
+    supports_training_buckets,
 )
 
 model = optimize(model.train(), family="tace", task="training")
 optimizer = torch.optim.SGD(model.parameters(), lr=1e-3)
 if supports_training_buckets(model):
-    step = BucketedEFSTrainingStep(model, optimizer, example_batch,
-                                   max_atoms=256, max_edges=4608)
+    step = BucketedEFSTrainingStep(
+        model, optimizer, example_batch, max_atoms=256, max_edges=4608
+    )
     metrics = step(batch)  # includes optimizer.step()
 ```
 

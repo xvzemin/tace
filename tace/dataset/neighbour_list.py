@@ -3,18 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Neighbor-list construction and backend behavior.
-
-The single-system interface returns the physical lattice unchanged. The packed
-batch interface returns NumPy arrays and builds all AlchemiOps systems together,
-including systems with different cells and periodic boundary conditions.
-
-Missing cell vectors are completed only for backend computation; the physical
-lattice returned to the model is unchanged. Shift components along nonperiodic
-directions are always normalized to zero, and only zero-shift self edges are
-removed.
-"""
-
 import warnings
 from typing import Optional, Tuple, Union
 

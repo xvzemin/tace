@@ -14,36 +14,27 @@ pip install ./tace
 
 Requires Python >= 3.10, PyTorch >= 2.4, e3nn >= 0.4.4, and SciPy >= 1.15.
 For fused kernels, provide a compatible CUDA toolkit and C++ compiler.
-Kernels compile on first use and are cached.
+CUDA kernels compile on first use and are cached.
 
-The default `backend=None` uses `equivariantx.ops.config.DEFAULT_BACKEND`,
-set once at import to CUDA when available and optimized PyTorch otherwise.
-Select `backend="torch"` to use PyTorch explicitly, including on GPUs.
+## First computation
 
-For numerical comparisons, set `equivariantx.ops.config.TORCH_REFERENCE = True`
-with `backend="torch"` before building the module. To load an AOTInductor package
-that retains EQX CUDA operators, import `equivariantx` before loading the `.pt2`.
-
-Operators support FP32 and FP64 storage and follow PyTorch's TF32 matrix
-multiplication setting. FP16 and BF16 are not supported.
-
-Eligible CUDA row-product programs automatically replay CUDA Graphs, including
-their registered derivatives. Shape buckets and shared temporary storage limit
-capture overhead for changing batch sizes. `EQX_USE_CUDA_GRAPH=1` also replays
-convolutions at repeated sizes, or nearby graph sizes for eligible local O(2)
-programs, trading reserved memory for speed. Set it
-to `0` to disable replay. CPU execution is unchanged.
-
-Import the package as:
+Change a pair of vectors from channel-first to component-first order:
 
 ```python
+import torch
 import equivariantx as eqx
+
+layout = eqx.o3.TransposeIrrepsLayout("2x1o", source="mul_ir", target="ir_mul")
+x = torch.arange(6, dtype=torch.float32)
+print(layout(x).tolist())  # [0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
+torch.testing.assert_close(layout.inverse(layout(x)), x)
 ```
 
-With e3nn 0.4.x, import `equivariantx` before `e3nn.o3`; supported degrees depend on its
-CG table. `o2` and `co2` support time-reversal labels directly. Time-odd
-`o3` and `co3` irreps require the
-[time-reversal e3nn extension](https://github.com/xvzemin/e3nn/tree/time-reversal).
+The default backend selects CUDA when available and optimized PyTorch otherwise.
+Use `backend="torch"` to select PyTorch explicitly, including on a GPU.
+Operators support FP32 and FP64 and respect the TF32 matmul setting.
+See [installation and runtime options](docs/source/installation.rst) for time-reversal
+support and loading compiled models.
 
 ## API
 
@@ -60,9 +51,6 @@ Each space provides convolutions, symmetric and asymmetric contractions, and
 and [shared neural network modules](https://tace.readthedocs.io/en/latest/equivariantx/api/nn.html).
 Model adapters and specialized execution are in the bundled
 [EquivariantX Foundation](../equivariantx_foundation/README.md) package.
-
-Spherical O(2) uses flattened `ir_mul` storage; Cartesian operators use `mul_ir`.
-See the API for parameters and examples.
 
 ## Tests
 

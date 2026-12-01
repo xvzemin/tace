@@ -65,12 +65,12 @@ def create_model(
         and is_tace_model
         and wrapper_path == "tace.models.TensorModel"
     ):
-        from tace.models.compile.wrapper import _loading_frozen_graph
+        from tace.models.compile.wrapper import loading_frozen_graph
 
         # Only a frozen graph exporter can load a native LES host here.
         # Its readout is validated by export_aotinductor, not enabled for fit.
         if not (
-            _loading_frozen_graph.get()
+            loading_frozen_graph.get()
             and model_config.get("long_range", {}).get("les", {}).get("enable", False)
         ):
             wrapper_path = "tace.models.CompileTensorModel"

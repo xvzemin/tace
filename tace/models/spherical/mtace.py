@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Magnetic representations and interactions."""
-
 from collections.abc import Mapping
 from numbers import Real
 from typing import Optional, Union
@@ -665,7 +663,7 @@ class O3MagneticWigner6jInteraction(O3CgtpInteraction):
     ) -> torch.Tensor:
         if magnetic_node_attrs is None or magnetic_edge_feats is None:
             raise ValueError("w6j_mag requires magnetic harmonics and edge features.")
-        weights = self.edge_info(edge_feats)
+        weights = self.conv_network(edge_feats)
         if edge_cutoff is not None:
             weights = weights * edge_cutoff
         magnetic_weights = self.magnetic_edge_info(magnetic_edge_feats)

@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Operator registration, precision and kernel tests."""

@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Shared operator kernel tests."""

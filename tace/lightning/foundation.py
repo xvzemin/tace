@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Foundation execution for the ordinary Lightning training loop."""
-
 import logging
 import os
 from contextlib import contextmanager
@@ -268,8 +266,11 @@ def _ema_backup_bytes(callback, module, *, initializing=False):
         or any(
             ref() is not p
             or type(shadow) is not torch.Tensor
-            or (shadow.shape, shadow.dtype, shadow.device) != (p.shape, p.dtype, p.device)
-            for p, ref, shadow in zip(params, average._params_refs, average.shadow_params)
+            or (shadow.shape, shadow.dtype, shadow.device)
+            != (p.shape, p.dtype, p.device)
+            for p, ref, shadow in zip(
+                params, average._params_refs, average.shadow_params
+            )
         )
     ):
         return None
@@ -301,7 +302,11 @@ def _profile_validation(trainer, planner, module):
         if cb is planner:
             before_swap = True
         if isinstance(cb, EMACallback):
-            if type(cb) is not EMACallback or not before_swap or profile.ema is not None:
+            if (
+                type(cb) is not EMACallback
+                or not before_swap
+                or profile.ema is not None
+            ):
                 return None
             size = _ema_backup_bytes(cb, module, initializing=trainer.sanity_checking)
             if size is None:
@@ -804,7 +809,8 @@ class FoundationTrainingCallback(Callback):
                 or getattr(pl_module.model, "forward_loss", None) is not step
                 or (
                     self._validation_profile.ema is not None
-                    and _ema_backup_bytes(self._validation_profile.ema, pl_module) is None
+                    and _ema_backup_bytes(self._validation_profile.ema, pl_module)
+                    is None
                 )
                 or not step.can_retain(self._validation_profile.peak)
                 or not step.can_resume(

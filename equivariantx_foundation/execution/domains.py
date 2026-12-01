@@ -7,7 +7,9 @@ import torch
 
 def available_bytes(device):
     free, _ = torch.cuda.mem_get_info(device)
-    return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return (
+        free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    )
 
 
 def receiver_tiles(types, index, tile):
@@ -201,11 +203,16 @@ class EnergyDomains:
             size = 0
             try:
                 energy = vec.new_empty(len(z))
-                derivative = torch.zeros_like(vec) if new_derivative is None else new_derivative()
+                derivative = (
+                    torch.zeros_like(vec)
+                    if new_derivative is None
+                    else new_derivative()
+                )
                 if self.cores is None:
                     if getattr(r, "plan_domains", False) and vec.is_cuda:
                         self.parts = max(
-                            self.parts, r.domain_count(self.count, available_bytes(vec.device))
+                            self.parts,
+                            r.domain_count(self.count, available_bytes(vec.device)),
                         )
                     self.cores = chart_partition(csr, index, vec, self.parts)
                 for core in self.cores:
@@ -267,7 +274,8 @@ class EnergyDomains:
             # The last group is the core in its original row order.
             rows = (
                 x[local if i == layers - 1 else torch.searchsorted(g, ids)]
-                if w else None
+                if w
+                else None
                 for i, (g, x, w) in enumerate(
                     zip(groups, states, r.readout_widths, strict=True)
                 )

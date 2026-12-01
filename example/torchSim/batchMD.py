@@ -2,9 +2,10 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-'''
+"""
 This is an example of molecular dynamics simulation for extended systems.
-'''
+"""
+
 import torch
 import torch_sim as ts
 
@@ -25,31 +26,31 @@ from ase.io import read
 from tace.interface.torchsim import TACETorchSimCalc
 
 # === model ===
-dtype = 'float32'
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+dtype = "float32"
+device = "cuda" if torch.cuda.is_available() else "cpu"
 
-BaTiO3 = read('../data/BaTiO3.xyz', '0')
+BaTiO3 = read("../data/BaTiO3.xyz", "0")
 init_conf = BaTiO3
 
 init_atomsList = [init_conf] * 2
 # Foundation models are downloaded and cached automatically.
 model = "TACE-OAM-7M"
 
-dtype = 'float32'
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+dtype = "float32"
+device = "cuda" if torch.cuda.is_available() else "cpu"
 fidelity_idx = 0  # first fidelity
 model = TACETorchSimCalc(
     model,
     fidelity_idx=fidelity_idx,
     device=device,
-    dtype=dtype, 
+    dtype=dtype,
     compute_forces=True,
     compute_stress=True,
 )
 
 # === torchSim ===
 integrator = "nvt_nose_hoover"
-T = 300 # in K
+T = 300  # in K
 TIME_STEP = 0.001  # in ps
 # TOTAL_STEP = 300 * 1000
 TOTAL_STEP = 10000
@@ -64,22 +65,22 @@ prop_calculators = {
             momenta=state.momenta, masses=state.masses
         ),
         "forces": lambda state: state.forces,
-    # can add more SAVE_FREQ
+        # can add more SAVE_FREQ
     }
 }
 batch_reporter = ts.TrajectoryReporter(
-    filenames, 
+    filenames,
     state_frequency=SAVE_FREQ,
     prop_calculators=prop_calculators,
 )
 
 # Automatically manage the memory of multiple Gpus to full capacity
 final_state = ts.integrate(
-    system=init_atomsList, 
-    model=model,  
-    integrator=integrator_cls[integrator], 
-    n_steps=TOTAL_STEP,  
-    temperature=T, # in K
+    system=init_atomsList,
+    model=model,
+    integrator=integrator_cls[integrator],
+    n_steps=TOTAL_STEP,
+    temperature=T,  # in K
     timestep=TIME_STEP,
     trajectory_reporter=batch_reporter,
     autobatcher=True,
@@ -90,7 +91,7 @@ final_state = ts.integrate(
 # === convert to Atoms ===
 # final_atoms: list[ase.Atoms] = final_state.to_atoms()
 
-# # === data processing === 
+# # === data processing ===
 # final_energies_per_atom = []
 # for sys_idx, filename in enumerate(filenames):
 #     with ts.TorchSimTrajectory(filename) as traj:
@@ -100,4 +101,3 @@ final_state = ts.integrate(
 #         print(
 #             f"System {sys_idx}: {final_energy:.6f} eV, {final_energy / n_atoms:.6f} eV/atom"
 #         )
-

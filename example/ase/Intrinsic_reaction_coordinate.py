@@ -16,7 +16,7 @@ from tace.interface.ase import TACEAseCalc
 
 model = "TACE-OAM-7M"
 dtype = "float32"
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+device = "cuda" if torch.cuda.is_available() else "cpu"
 calc = TACEAseCalc(
     model=model,
     dtype=dtype,
@@ -29,26 +29,24 @@ steps = 1000
 
 
 TS = read("o5_aa.ts_opt.traj", -1)
-TS.calc = calc   
+TS.calc = calc
 irc_file = Path("o5_aa.irc.traj")
 irc = IRC(
     TS,
     logfile="-",
     trajectory=str(irc_file),
-    dx=0.1,    # default 0.1, unit Angstrom * sqrt(amu), larger, faster, less true traj
+    dx=0.1,  # default 0.1, unit Angstrom * sqrt(amu), larger, faster, less true traj
     eta=1e-4,  # default 1e-4
-    gamma=0.1, # default 0.1
+    gamma=0.1,  # default 0.1
     # gamma=0.4, # default 0.1
-    keep_going=False, 
+    keep_going=False,
 )
-irc.run(fmax=fmax, steps=steps, direction='forward')
+irc.run(fmax=fmax, steps=steps, direction="forward")
 split = irc.nsteps
-irc.run(fmax=fmax, steps=steps, direction='reverse')
-tmp_atomsList = read(str(irc_file), ':')
-forward = tmp_atomsList[:split+1]
+irc.run(fmax=fmax, steps=steps, direction="reverse")
+tmp_atomsList = read(str(irc_file), ":")
+forward = tmp_atomsList[: split + 1]
 forward.reverse()
-backward = tmp_atomsList[split+1:]
+backward = tmp_atomsList[split + 1 :]
 irc_file.unlink()
 write(str(irc_file), forward + backward)
-
-

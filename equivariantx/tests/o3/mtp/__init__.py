@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Matrix tensor-product tests."""

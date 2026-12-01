@@ -312,7 +312,6 @@ class TensorModel(torch.nn.Module):
             BEC = BEC.transpose(1, 0)  #        # [atoms, 3 (pol), 3 (pos)]
             ALPHA = torch.stack(ALPHAList, dim=1)  # [B,3,3]
 
-
         # Sampled Hessian training is disabled, only allow eval.
         if self.flags.compute_hessian:
             num_atoms = graph.positions.shape[0]

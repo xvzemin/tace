@@ -34,7 +34,19 @@ class AsymmetricContraction(SphericalContraction):
 
 
 class SymmetricContraction(AsymmetricContraction):
-    """Contract powers of one Cartesian STF feature. Parameters match AsymmetricContraction.
+    """Contract powers of one Cartesian STF feature.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : Irreps or str
+        Cartesian input and requested output blocks in flat ``mul_ir`` layout.
+        All blocks must have the same multiplicity.
+    correlation : int
+        Highest product order, including order one.
+    path_mode : {"sum", "expand"}, optional
+        Sum paths of each output type or keep them as separate features.
+    backend : {None, "torch", "cuda"}, optional
+        Execution backend.
 
     Examples
     --------

@@ -45,9 +45,7 @@ _cart/
 .ipynb_checkpoints
 
 # White list
-!cartesian_arch.png
-!favicon.svg
-!logo.svg
+!figures/logo.svg
 !requirements.txt
 !BaTiO3.xyz
 !Jd.pt
@@ -56,7 +54,9 @@ _cart/
 !tace/models/cartesian/
 !tace/models/cartesian/*.py
 !example/data/liquid-64.xyz
-!o2.svg
+!figures/arch.svg
 !docs/source/_static/acceleration.svg
+!docs/source/figures/diatom_Si-Si.png
+!docs/source/figures/horm_hessian.png
 !equivariantx/docs/source/_static/frames.svg
 !equivariantx/docs/source/_static/convolutions.svg

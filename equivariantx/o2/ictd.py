@@ -24,8 +24,14 @@ def path_matrices(rank):
         Intermediate irreps, starting with the even scalar. Higher
         orders precede lower ones. At order zero, even precedes odd.
     matrix : torch.Tensor
-        CPU float64 matrix of shape (2**rank, path[-1].dim) with
+        CPU float64 matrix of shape ``(2**rank, path[-1].dim)`` with
         orthonormal columns. Rows follow flattened Cartesian index order.
+
+    Examples
+    --------
+    >>> from equivariantx import o2
+    >>> [tuple(matrix.shape) for _, matrix in o2.path_matrices(2)]
+    [(4, 2), (4, 1), (4, 1)]
     """
     if not isinstance(rank, int) or rank < 0:
         raise ValueError("rank must be a non-negative integer.")
@@ -83,9 +89,8 @@ class ICTD(torch.nn.Module):
         Non-negative Cartesian tensor rank.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
     dtype : torch.dtype, optional
-        Buffer dtype.get_default_dtype().
+        Buffer dtype. Defaults to the current floating-point dtype.
     device : torch.device or str, optional
         Buffer device. Defaults to CPU.
 
@@ -115,6 +120,7 @@ class ICTD(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> decomposition = o2.ICTD(2)
     >>> decomposition.irreps_out.dim

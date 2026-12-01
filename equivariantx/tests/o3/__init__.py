@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Spherical O(3) operator tests."""

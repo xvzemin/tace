@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test O(2) tensor-product paths, equivariance and derivatives."""
 
 from copy import deepcopy
 

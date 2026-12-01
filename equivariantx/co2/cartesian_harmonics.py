@@ -27,7 +27,7 @@ class CartesianHarmonics(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Examples
     --------

@@ -37,6 +37,7 @@ def graph_softmax(
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx.nn import graph_softmax
     >>> graph_softmax(torch.zeros(3, 1), torch.tensor([0, 0, 1]), 2).flatten()
     tensor([0.5000, 0.5000, 1.0000])
@@ -92,6 +93,7 @@ class GraphSoftmax(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import nn
     >>> nn.GraphSoftmax()(torch.zeros(3), ptr=torch.tensor([0, 2, 3]))
     tensor([0.5000, 0.5000, 1.0000])

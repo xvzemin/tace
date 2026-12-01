@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test circular grid transforms and reconstruction of O(2) features."""
 
 import pytest
 import torch

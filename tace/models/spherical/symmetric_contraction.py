@@ -1,7 +1,9 @@
 ################################################################################
 # Authors: Ilyes Batatia
-# Symmetric contraction algorithm presented in the MACE paper
+# License: MIT, see LICENSE.md
 ################################################################################
+
+# Symmetric contraction algorithm presented in the MACE paper
 
 import collections
 import dataclasses

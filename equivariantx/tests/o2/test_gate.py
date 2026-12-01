@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test O(2) gate equivariance, parity and derivatives."""
 
 import pytest
 import torch

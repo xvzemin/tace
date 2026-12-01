@@ -1,25 +1,8 @@
-Node Embedding
+Node embedding
 ==============
 
-Among the node embedding methods provided below, we recommend using ``LinearNodeEmbedding`` in most cases. 
-Other embedding strategies may not consistently achieve the best performance across different datasets. 
-The linear embedding, which relies solely on element, is the most conservative and stable choice.
-
-In principle, node embeddings can also incorporate information from the local environment (including scalar and tensor features). 
-However, based on our current experiments, the linear approach remains the most reliable.
-
-.. autoclass:: tace.models.spherical.node.LinearNodeEmbedding
-   :no-members:
-   :show-inheritance:
-
-``node_embedding.type: linear`` uses an element lookup table initialized
-with unit variance, independent of the number of elements.
-Legacy linear weights are converted when loading a state dictionary, preserving
-their original normalization and predictions.
-
-Tensor embeddings aggregate element scalars multiplied by radial weights and
-component-normalized spherical harmonics. The following four types share the
-same output layout:
+``model.config.node_embedding.type: linear`` uses a learned element lookup
+table. For geometry-dependent input features, select a tensor variant below.
 
 .. list-table:: Tensor embeddings
    :header-rows: 1
@@ -40,17 +23,10 @@ same output layout:
      - Inverse Wigner rotation of local scalars
      - Radial basis and both element embeddings
 
-The radial network uses ``radial_basis.hidden``, ``radial_basis.mlp_norm`` and
-the top-level model option ``mlp_type``, as described in :ref:`radial-mlp`.
-With ``mlp_v1`` and unspecified normalization,
-LayerNorm is applied when the input width differs from the radial basis width.
-``mlp_v2`` does not apply normalization unless explicitly requested. An empty
-hidden list gives a linear projection without normalization or activation.
+Set the radial MLP widths and normalization as in :ref:`radial-mlp`.
 
-Element-independent weights do not remove element information from the node
-features. Corresponding spherical and Wigner variants share learned weights
-and produce the same output when supplied with the same normalized directions.
-The names ``tensor`` and ``o2_tensor`` are not accepted.
+.. autoclass:: tace.models.spherical.node.LinearNodeEmbedding
+   :no-members:
 
 .. autoclass:: tace.models.spherical.node.SphericalTensorNodeEmbedding
    :no-members:

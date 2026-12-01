@@ -1,3 +1,5 @@
+"""Tensor products of real O(2) representations."""
+
 import math
 from typing import Iterator, Optional, Sequence
 
@@ -65,6 +67,7 @@ class TensorProduct(torch.nn.Module):
     Couple two order-one inputs into an even scalar, an odd scalar, and an
     order-two output, with independent weights for each path.
 
+    >>> import torch
     >>> from equivariantx import o2
     >>> tp = o2.TensorProduct(
     ...     "2x1m", "2x1m", "2x0e + 2x0o + 2x2m",

@@ -68,6 +68,8 @@ def indexed_radial(radial, network, tables):
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import indexed_radial
     >>> x = torch.randn(4, 2)
     >>> table = torch.randn(3, 5)
     >>> rows = torch.tensor([2, 0, 1, 2])
@@ -127,7 +129,7 @@ class _HiddenBranches(NamedTuple):
         return program.concatenate(blocks)
 
 
-class _PairBranches(NamedTuple):
+class PairRadialBranches(NamedTuple):
     network: _HiddenBranches
     features: torch.Tensor
     inverse: torch.Tensor
@@ -166,6 +168,7 @@ class MultiCutoffRadial(torch.nn.Module):
 
     Examples
     --------
+    >>> from equivariantx.nn import MultiCutoffRadial
     >>> import torch
     >>> from torch import nn
     >>> model = MultiCutoffRadial([nn.Linear(4, 8), nn.Linear(6, 8)])
@@ -362,7 +365,7 @@ class MultiCutoffRadial(torch.nn.Module):
         if radial_mode == "full":
             provider = _HiddenBranches(tuple(hidden), tuple(widths), tuple(affine))
             if edge_pairs is not None:
-                provider = _PairBranches(
+                provider = PairRadialBranches(
                     provider, torch.cat(blocks, -1), edge_pairs.inverse
                 )
                 return ConvolutionWeights(envelopes, torch.cat(matrices, 0), provider)

@@ -1,10 +1,10 @@
-"""Architecture-specialized E/F/S training for TACE-OAM-XL-v2."""
+"""Match TACE-OAM-XL-v2 models to the joint training plan."""
 
 TASKS = {"joint_training"}
 
 
 def matches(model, *, task):
-    """Check a nonlinear correlation-two architecture for joint E/F/S training."""
+    """Check the reduced OAM-v2 architecture for joint E/F/S training."""
     from tace.models.spherical.representation import NodeRepresentation
 
     from ..matching import spherical_release_representation
@@ -17,10 +17,11 @@ def matches(model, *, task):
     return True
 
 
-def optimize(model, **options):
+def optimize(model):
+    """Convert the supported model with the fixed OAM-v2 execution schedule."""
     from .model import TACEOAMXLV2
 
-    return TACEOAMXLV2.from_tace(model, **options)
+    return TACEOAMXLV2.from_tace(model)
 
 
 def __getattr__(name):

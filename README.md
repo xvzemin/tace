@@ -3,54 +3,28 @@
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 <!-- [![Matbench Discovery](https://img.shields.io/badge/Matbench%20Discovery-SOTA-brightgreen?style=for-the-badge)](https://matbench-discovery.materialsproject.org/) -->
 
-# Tensor Atomic/Edge Cluster Expansion (TACE/TECE)
+# <img src="figures/logo.svg" width="60" alt=""> Tensor Atomic/Edge Cluster Expansion 
 
-> Cartesian TACE is under refactoring.
-Spherical/Cartesian conversion, including magnetic models, is available through `tace.lightning.convert_basis`.
 
 TACE is designed with physical priors and strong inductive biases to enhance extrapolation capability. 
 It performs Atomic Cluster Expansion and Edge Cluster Expansion based on spherical tensors 
 or irreducible Cartesian tensors, with an optional attention architecture.
 
-## O(3) Cartesian Architecture
-
-<img src="figures/cartesian_arch.png" width="100%" align="center">
-
-```math
-(A\otimes_k^\delta B)_{\boldsymbol i\boldsymbol j}
-=\frac{1}{\sqrt{3^k}}\sum_{\boldsymbol a}
-A_{\boldsymbol i\boldsymbol a}B_{\boldsymbol a\boldsymbol j},
-\qquad l_3=l_1+l_2-2k,
-````
-
-```math
-(A\otimes_k^\epsilon B)_{\boldsymbol i w\boldsymbol j}
-=\frac{1}{\sqrt{2}}\frac{1}{\sqrt{3^k}}\sum_{\boldsymbol a,u,v}
-A_{\boldsymbol i u\boldsymbol a}\epsilon_{wuv}
-B_{\boldsymbol a v\boldsymbol j},
-\qquad l_3=l_1+l_2-2k-1.
-````
-
-## Time-reversal O(3) Spherical/O(2)/Magnetic Architecture
-
-The SO(2) implementation in TACE will be gradually replaced by an O(2) formulation 
-to ensure complete parity support for O(3). Backward compatibility will be maintained for the SO(2) implementation, 
-while backward compatibility for the O(2) implementation is not currently guaranteed.
-
-<img src="figures/o2.svg" width="100%" align="center">
-
-```math
-\left.(l,p,t)_{O(3)\times\mathbb Z_2^{\mathcal T}}
-\right\downarrow_{O(2)\times\mathbb Z_2^{\mathcal T}}
-=
-\underbrace{\bigl(0,p(-1)^l,t\bigr)}_{\text{1D},\,m=0}
-\oplus
-\underbrace{\bigoplus_{m=1}^{l}(m,0,t)}_{\text{2D},\,m>0}.
-````
+![TACE and TECE architecture with spherical and Cartesian O(3) and O(2) representations and time reversal](figures/arch.svg)
 
 ## Documentation
 
-[TACE DOCS](https://tace.readthedocs.io/en/latest/index.html)
+[Documentation](https://tace.readthedocs.io/en/latest/)
+
+[Installation](docs/source/install/install.rst)
+
+[Data and downloads](docs/source/start/data.rst)
+
+[First training run](docs/source/start/train.rst)
+
+[Spherical ↔ Cartesian model conversion](docs/source/guide/conversion.rst) 
+
+[Configuration reference](docs/source/reference/configuration.rst)
 
 ## Foundation Model
 
@@ -60,17 +34,11 @@ while backward compatibility for the O(2) implementation is not currently guaran
 
 ## Install, Train and Tutorial
 
-The docs contain a complete tutorial. 
-
-We also provide complete input files and example scripts for training, ASE,
-TorchSim, LAMMPS, and other workflows in the
-[TACE examples](https://github.com/xvzemin/tace/tree/main/example).
-
 ```bash
 # Minimal install and training example
 git clone https://github.com/xvzemin/tace
 cd tace
-pip install . # or pip install tace
+pip install .
 cd example/train/TACE
 tace-train -cn tace.yaml
 ```
@@ -123,9 +91,6 @@ TACE currently supports the following plugin:
 
 - ✅ Supports integration with [OpenMM-ML](https://github.com/openmm/openmm-ml) (OpenMM-ML -> ASE -> TACE).
 
-- ✅ Supports integration with [USPEX](https://uspex-team.org/)
-  (USPEX -> LAMMPS-ML-IAP -> TACE).
-
 ## Contact
 
 For bugs or feature requests, please use the
@@ -150,7 +115,9 @@ For bugs or feature requests, please use the
 
 ## Citing
 
-If you use TACE, please cite our papers:
+See the [Citation](docs/source/reference/citation.rst) and [Publications](docs/source/reference/publications.rst) for more details.
+
+If you use TACE/TECE, please cite our papers:
 
 ```bibtex
 @misc{xu2026spectralspatialtensoratomiccluster,
@@ -194,9 +161,12 @@ If you use cartnn, Cartesian-3j, cMACE, cNequIP, cAllegro, please cite our paper
 @inproceedings{xu2026a,
   title={A Cartesian-3j Framework for Machine Learning Interatomic Potentials},
   author={Zemin Xu and Chenyu Wu and Wenbo Xie and Peijun Hu},
-  booktitle={Forty-third International Conference on Machine Learning},
+  booktitle={Proceedings of the 43rd International Conference on Machine Learning},
+  series={Proceedings of Machine Learning Research},
+  volume={306},
+  pages={142308--142323},
   year={2026},
-  url={https://openreview.net/forum?id=9ZWK6gneWq}
+  url={https://proceedings.mlr.press/v306/xu26br.html}
 }
 ```
 

@@ -11,6 +11,7 @@ from e3nn import o3
 from equivariantx.nn import indexed_weights
 from tace.utils.env import acceleration_enabled, eqx_backend, memory_first
 
+from ..conv_weights import convolution_network
 from ..lammps import Graph
 from ..layer_norm import get_normalization_layer
 from ..linear import IndexedFeatures, e3nnLinear, radial_features
@@ -57,15 +58,16 @@ class O3CgtpInteraction(Interaction):
         pass
 
     def _radial_projection(self, edge_feats, element=None, edge_pairs=None):
-        if self.radial_widths is not None:
-            radial, projection, radial_network = self.edge_info.stream(
+        network = self.conv_network
+        if self.radial_widths is not None and hasattr(network, "stream"):
+            radial, projection, radial_network = network.stream(
                 edge_feats,
                 backend=self.rejector.eqx_tp.backend,
                 paired=edge_pairs is not None,
             )
             bias = None
         else:
-            radial, layers = convolution_radial(self.edge_info, edge_feats)
+            radial, layers = convolution_radial(network, edge_feats)
             last = layers[-1]
             projection, bias = last.get_weight(), last.bias
             radial_network = (
@@ -97,7 +99,7 @@ class O3CgtpInteraction(Interaction):
         return radial, projection, radial_network
 
     def _conv_weights(self, edge_feats, element, edge_pairs=None):
-        weights = self.edge_info(edge_feats)
+        weights = self.conv_network(edge_feats)
         if element is not None:
             table, endpoints = element
             if edge_pairs is not None and isinstance(table, tuple):
@@ -107,6 +109,10 @@ class O3CgtpInteraction(Interaction):
             offset = a[endpoints[0]] + b[endpoints[1]]
             weights = torch.add(weights, offset.to(weights), alpha=0.5)
         return weights if edge_pairs is None else edge_pairs.expand(weights)
+
+    @property
+    def conv_network(self):
+        return convolution_network(self)
 
     def _setup(self) -> None:
         self._prepare_setup()
@@ -315,6 +321,25 @@ class O3CgtpInteraction(Interaction):
         nlocal = lmp_natoms[0] if lmp_data is not None else None
         num_receivers = nlocal if nlocal is not None else node_types.size(0)
 
+        if hasattr(self, "conv_weights"):
+            index = (
+                edge_index
+                if edge_pairs is None
+                else edge_index[:, edge_pairs.representatives]
+            )
+            distance = (
+                graph.edge_length
+                if edge_pairs is None
+                else graph.edge_length[edge_pairs.representatives]
+            )
+            conv_features = self.conv_weights(
+                distance,
+                node_types[index[0]],
+                node_types[index[1]],
+                edge_feats,
+                self.edge_info,
+            )
+
         # The reference last-layer path expects dense inputs; full streaming
         # retains the partitions until each edge tile is evaluated.
         if (
@@ -379,7 +404,7 @@ class O3CgtpInteraction(Interaction):
                     node_feats,
                     node_types,
                     edge_radial_basis,
-                    edge_feats,
+                    conv_features if hasattr(self, "conv_weights") else edge_feats,
                     edge_attrs,
                     edge_index,
                     message_cutoff,
@@ -616,10 +641,10 @@ class UvO2Interaction(O3CgtpInteraction):
         elif self.use_eqx and self.rejector.eqx_tp is not None and node_feats.is_cuda:
             conv_weights, radial_network = (
                 radial_features(edge_feats),
-                self.edge_info.mlp,
+                self.conv_network.mlp,
             )
         else:
-            conv_weights, radial_network = self.edge_info(edge_feats), None
+            conv_weights, radial_network = self.conv_network(edge_feats), None
             if edge_pairs is not None:
                 conv_weights = edge_pairs.expand(conv_weights)
                 edge_pairs = None
@@ -738,7 +763,9 @@ class UuO2Interaction(O3CgtpInteraction):
                 edge_pairs=edge_pairs,
                 **receiver,
             )
-        conv_weights = self.edge_info(edge_feats)
+        conv_weights = self.conv_network(edge_feats)
+        if edge_pairs is not None:
+            conv_weights = edge_pairs.expand(conv_weights)
         return self.rejector(
             node_feats,
             conv_weights,

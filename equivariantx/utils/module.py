@@ -17,6 +17,7 @@ def default_dtype(dtype):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import utils
     >>> previous = torch.get_default_dtype()
     >>> with utils.default_dtype(torch.float64):
@@ -49,6 +50,7 @@ def copy_model(model):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import utils
     >>> layer = torch.nn.Linear(2, 3)
     >>> copied = utils.copy_model(layer)
@@ -85,6 +87,7 @@ def convert_modules(model, factory, *, inplace=False):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import utils
     >>> model = torch.nn.Sequential(torch.nn.ReLU(), torch.nn.Linear(2, 3))
     >>> def factory(module):

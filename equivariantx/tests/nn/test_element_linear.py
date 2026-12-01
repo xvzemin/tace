@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test linear maps conditioned on one element or an element pair."""
 
 import pytest
 import torch

@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""General ASE calculator with explicitly mapped embedding inputs."""
-
 from typing import Dict, Optional
 
 import numpy as np

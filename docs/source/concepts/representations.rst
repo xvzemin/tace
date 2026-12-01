@@ -1,0 +1,43 @@
+Spherical and Cartesian representations
+=======================================
+
+A degree-:math:`\ell` spherical tensor has :math:`2\ell+1` independent
+components. A symmetric traceless Cartesian tensor of the same rank represents
+the same information, even when stored with :math:`3^\ell` entries. A fixed
+change of basis relates them. It changes neither the physical rotation nor the
+parity of the represented quantity.
+
+.. image:: /../../figures/arch.svg
+   :alt: TACE and TECE architecture with global and local frames, spherical and Cartesian representations, and time reversal.
+   :width: 100%
+
+A trained model can therefore change representation without refitting **if
+its operators are transformed together**. Matching the angular cutoff alone
+is not sufficient: the two architectures must also match coupling paths,
+channel weights, normalization and readout. Changing the set of paths or the
+message-passing architecture is a change of model, not a basis conversion.
+
+TACE's spherical :math:`O(3)` convention follows
+`e3nn <https://docs.e3nn.org/en/stable/>`__. The
+`Cartesian TACE paper <https://arxiv.org/abs/2509.14961>`__ describes the
+irreducible Cartesian construction. Local :math:`O(2)` additionally selects
+a bond axis; see the `local-frame paper <https://arxiv.org/abs/2608.16592>`__
+and the `TECE paper <https://arxiv.org/abs/2607.10664>`__ for edge features
+and radial rotary attention. See :doc:`/equivariantx` for operators in the
+four spaces and :doc:`/guide/conversion` to convert a checkpoint.
+
+.. _magnetic-symmetries:
+
+Spin rotations and time reversal
+--------------------------------
+
+A non-SOC potential is invariant under a common rotation of all spins
+independent of the lattice. With spin–orbit coupling (SOC), a joint rotation
+of the lattice and the spins remains a symmetry, but rotating only the
+spins can change the energy. This is why the :doc:`magnetic training guide
+</guide/mTACE>` starts with different model choices for CrN and Fe-DeepSpin.
+
+Spatial parity and time reversal distinguish different operations. A magnetic
+moment is an axial vector: spatial inversion leaves it unchanged, while time
+reversal flips its sign. The `mTACE paper <https://arxiv.org/abs/2608.16592>`__
+describes the parity conventions used by the magnetic models.

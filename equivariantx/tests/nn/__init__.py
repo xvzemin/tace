@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Equivariant neural-network layer tests."""

@@ -100,7 +100,14 @@ class ReceiverTiles(AffineOAMReceiver):
         basis, cutoff = rep.radial_basis(length, z, idx, rep.atomic_numbers)
         feats = rep.edge_embedding(None, z, basis.to(rep.model_dtype), idx, None)
         attr = edge_attributes(vec, length, cutoff, rep.model_dtype)
-        h, density = radial_heads(params, feats, z[idx[0]], z[idx[1]])
+        if hasattr(inter, "conv_weights"):
+            from ..foundation import tabulated_radial_heads
+
+            h, density = tabulated_radial_heads(
+                inter, rep.edge_updates[i], feats, length, z[idx[0]], z[idx[1]]
+            )
+        else:
+            h, density = radial_heads(params, feats, z[idx[0]], z[idx[1]])
         return inter.rejector.reshape_in(x), attr, h, density
 
     def update(self, i, tile, y, xc):

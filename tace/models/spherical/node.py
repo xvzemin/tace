@@ -3,7 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-
 import math
 from typing import Union
 
@@ -163,17 +162,34 @@ class SphericalTensorNodeEmbedding(NodeEmbedding):
         cutoff,
         wigner,
         wigner_inv,
+        edge_length=None,
     ):
         """Return aggregated node features in flattened ``mul_ir`` layout."""
         source, target = edge_index
         scalars = self.node_embedding(node_type)
-        if self.element_dependent:
-            edge_feats = torch.cat(
-                (edge_feats, scalars[source], scalars[target]), dim=-1
+        if hasattr(self, "conv_weights"):
+            from ..conv_weights import convolution_network
+
+            inputs = (
+                ((edge_feats, None), (scalars, source), (scalars, target))
+                if self.element_dependent
+                else edge_feats
             )
-        weights = self.edge_info(edge_feats).view(
-            source.shape[0], len(self.irreps_out), self.num_channel
-        )
+            inputs = self.conv_weights(
+                edge_length,
+                node_type[source],
+                node_type[target],
+                inputs,
+                self.edge_info,
+            )
+            weights = convolution_network(self)(inputs)
+        else:
+            if self.element_dependent:
+                edge_feats = torch.cat(
+                    (edge_feats, scalars[source], scalars[target]), dim=-1
+                )
+            weights = self.edge_info(edge_feats)
+        weights = weights.view(source.shape[0], len(self.irreps_out), self.num_channel)
         features = scalars[source, None, :] * weights
         if self.use_wigner:
             message = self.frame.to_global(features.flatten(1), wigner_inv)

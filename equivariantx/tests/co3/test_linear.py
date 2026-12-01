@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian O(3) linear maps, including element-dependent maps."""
 
 import pytest
 import torch

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test polynomial activations, their derivatives and equivariance."""
 
 import pytest
 import torch
@@ -147,6 +147,7 @@ def test_analytic_derivatives(monkeypatch, backend, degree, device):
         degree=degree, backend=backend, dtype=torch.float64, device=device
     )
     x = (torch.randn(5, device=device, dtype=torch.float64) * 0.2).requires_grad_()
+
     def ordinary(x):
         return reference(x / layer.bound, layer.coefficients)
 

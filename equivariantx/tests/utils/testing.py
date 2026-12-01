@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Shared precision, derivative and equivariance checks for operator tests."""
 
 import ast
 import doctest

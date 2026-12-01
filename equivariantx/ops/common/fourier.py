@@ -141,6 +141,8 @@ def fourier_radial(
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import fourier_radial
     >>> fourier_radial(torch.zeros(2), torch.ones(2, 3), torch.ones(4, 3), 1, 10.).shape
     torch.Size([2, 4])
     """

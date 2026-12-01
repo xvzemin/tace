@@ -1,27 +1,34 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 import re
 from pathlib import Path
 
 from docutils import nodes
 from docutils.parsers.rst import Directive, directives
 
-
 _KEY = re.compile(r"^(?P<indent> *)(?P<key>[^\s:#][^:]*)\s*:")
 _COMMENTED_KEY = re.compile(r"^# (?P<indent> *)(?P<key>[^\s:#][^:]*)\s*:")
 
 
 def _section(lines, key, start, end, parent_indent):
-    candidates = []
-    for index in range(start, end):
-        match = _KEY.match(lines[index])
+    indent = None
+    for section_start in range(start, end):
+        match = _KEY.match(lines[section_start])
         if match is None:
             continue
-        indent = len(match.group("indent"))
-        if indent > parent_indent and match.group("key").strip() == key:
-            candidates.append((indent, index))
-    if not candidates:
+        depth = len(match.group("indent"))
+        if depth <= parent_indent:
+            continue
+        if indent is None:
+            indent = depth
+        if depth == indent and match.group("key").strip() == key:
+            break
+    else:
         raise ValueError(f"YAML key {key!r} was not found")
 
-    indent, section_start = min(candidates)
     section_end = end
     for index in range(section_start + 1, end):
         match = _KEY.match(lines[index]) or _COMMENTED_KEY.match(lines[index])

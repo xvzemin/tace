@@ -14,13 +14,13 @@ from tace.interface.ase import TACEAseCalc
 # Foundation models are downloaded and cached automatically.
 model = "TACE-OAM-7M"
 
-dtype = 'float32'
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+dtype = "float32"
+device = "cuda" if torch.cuda.is_available() else "cpu"
 fidelity_idx = 0  # first fidelity
 
 dispersion = False
 filter = "frechet"
-atoms = read('../data/BaTiO3.xyz', index=0)
+atoms = read("../data/BaTiO3.xyz", index=0)
 
 atoms.calc = TACEAseCalc(
     model=model,

@@ -1,4 +1,7 @@
-"""The two training commands share Hydra and data preparation, not execution policy."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 import os
 import subprocess
@@ -10,25 +13,23 @@ import pytest
 from omegaconf import OmegaConf
 
 
+@pytest.mark.parametrize("recipe", ["TACE/tace.yaml", "TACE-LES/tace-les.yaml"])
+def test_recipe_uses_bundled_training_data(recipe):
+    from hydra import compose, initialize_config_dir
+
+    path = Path(__file__).resolve().parents[1] / "example" / "train" / recipe
+    with initialize_config_dir(version_base="1.3", config_dir=str(path.parent)):
+        cfg = compose(config_name=path.name)
+    assert (path.parent / cfg.dataset.train_file).is_file()
+
+
 @pytest.fixture
 def xl_training_recipe():
-    return OmegaConf.create(
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import ARCHITECTURE
+
+    cfg = OmegaConf.create(
         {
-            "model": {
-                "config": {
-                    "_target_": "tace.models.SphericalTACE",
-                    "num_layers": 10,
-                    "num_channel": 128,
-                    "Lmax": 4,
-                    "lmax": 4,
-                    "mlp_type": "mlp_v2",
-                    "radial_basis": {"radial_basis": "j0"},
-                    "resnet": {"linear_type": "identity"},
-                    "edge_embedding": {"type": "element"},
-                    "atomic_basis": {"type": "cgtp", "scatter_norm": "cutoff"},
-                    "product_basis": {"type": "nl_cgtp", "correlation": 2},
-                }
-            },
+            "model": {"config": {"_target_": "tace.models.SphericalTACE"}},
             "optimizer": {"_target_": "tace.utils.optimizer.HybridMuonOptimizer"},
             "loss": {
                 "_target_": "tace.utils.loss.NormalLoss",
@@ -46,30 +47,28 @@ def xl_training_recipe():
             },
         }
     )
+    for path, value in ARCHITECTURE.items():
+        OmegaConf.update(cfg.model.config, path, value, force_add=True)
+    return cfg
 
 
-@pytest.mark.parametrize("radial_basis", ["j0", "jn"])
-@pytest.mark.parametrize(
-    "layers,channels,degree",
-    [(2, 32, 1), (3, 48, 3), (8, 256, 4), (10, 128, 4), (12, 64, 2), (2, 512, 4)],
-)
-def test_fast_train_automatic_contract(
-    xl_training_recipe, monkeypatch, radial_basis, layers, channels, degree
-):
+def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
     from tace.scripts import train_fast, train_oamv2
 
     for name in train_oamv2.EXECUTION:
         monkeypatch.delenv(name, raising=False)
     cfg = xl_training_recipe
-    cfg.model.config.radial_basis.radial_basis = radial_basis
-    cfg.model.config.update(
-        num_layers=layers, num_channel=channels, Lmax=degree, lmax=degree
-    )
     original = OmegaConf.to_container(cfg)
     assert train_fast.select_schedule(cfg) == "oam_v2"
     assert OmegaConf.to_container(cfg) == original
     for key, value in (
-        ("model.config.product_basis.correlation", 3),
+        ("model.config.product_basis.correlation", 2),
+        ("model.config.product_basis.use_reduced_path", False),
+        ("model.config.atomic_basis.type", "uu_o2"),
+        ("model.config.atomic_basis.type", "uv_o2"),
+        ("model.config.num_layers", 8),
+        ("model.config.num_channel", 256),
+        ("model.config.radial_basis.radial_basis", "j0"),
         ("model.config.long_range.les.enable", True),
         ("model.config.dropout.stochastic_depth", 0.1),
         ("optimizer._target_", "torch.optim.AdamW"),
@@ -84,14 +83,15 @@ def test_fast_train_automatic_contract(
             "tace.utils.callbacks.FoundationTrainingCallback",
         ),
         ("resume_from_model", "another.ckpt"),
-        ("misc.env.TACE_USE_EQX", "0"),
         ("fast_schedule", "foundation"),
     ):
         changed = OmegaConf.create(original)
         OmegaConf.update(changed, key, value)
         assert train_fast.select_schedule(changed) == "foundation", key
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "0")
-    assert train_fast.select_schedule(cfg) == "foundation"
+    for name in train_fast.FIXED_ENVIRONMENT:
+        monkeypatch.setenv(name, "0")
+        cfg.misc.env[name] = "0"
+    assert train_fast.select_schedule(cfg) == "oam_v2"
 
 
 @pytest.mark.parametrize("preserve_existing", [False, True])
@@ -114,9 +114,8 @@ def test_oam_radial_execution_default(monkeypatch, preserve_existing, memory_fir
     assert os.environ["TACE_MEMORY_FIRST"] == (memory_first or "0")
 
 
-@pytest.mark.parametrize("layers,channels", [(10, 128), (8, 256)])
 def test_fast_train_resume_uses_checkpoint_metadata(
-    xl_training_recipe, tmp_path, monkeypatch, layers, channels
+    xl_training_recipe, tmp_path, monkeypatch
 ):
     from types import SimpleNamespace
 
@@ -130,7 +129,7 @@ def test_fast_train_resume_uses_checkpoint_metadata(
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
     cfg = xl_training_recipe
-    cfg.model.config.update(num_layers=layers, num_channel=channels)
+    layers = cfg.model.config.num_layers
     saved = OmegaConf.to_container(cfg, resolve=True)
     saved["dtype"] = {"model": "float32", "matmul": "tf32", "autocast": None}
     table = torch.nn.Parameter(torch.eye(2))
@@ -237,7 +236,7 @@ def test_training_entry_policies(monkeypatch):
     train.main.__wrapped__(cfg)
     train_fast.launch(cfg)
     assert [c.kwargs["fast"] for c in fit.call_args_list] == [False, True]
-    assert building == [True, False] and fitting == [True, True]
+    assert building == [True, True] and fitting == [True, True]
     assert all(
         c.kwargs["module_type"] is train.LightningWrapperModel
         for c in fit.call_args_list
@@ -292,10 +291,8 @@ def test_fast_train_sweep_does_not_mix_process_policies(monkeypatch):
 
 @pytest.mark.parametrize("schedule", ["auto", "oam_v2"])
 def test_fast_train_hydra_specialization(tmp_path, schedule, xl_training_recipe):
-    # Start cold: importing model or Inductor config before selecting the OAM
-    # environment would freeze matrix layout / compile settings too early.
+    # Select the compiler policy before importing Inductor in a fresh process.
     xl_training_recipe.width = 4
-    xl_training_recipe.model.config.update(num_layers=8, num_channel=256)
     OmegaConf.save(xl_training_recipe, tmp_path / "base.yaml")
     (tmp_path / "recipe.yaml").write_text(
         "defaults: [base, _self_]\nchannels: ${mul:${width},2}\n"
@@ -351,3 +348,42 @@ with patch('equivariantx_foundation.registry.require_cuda'), patch('torch.cuda.s
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "captured OAM-v2" in result.stdout
+
+
+@pytest.mark.parametrize("schedule", ["foundation", "oam_v2"])
+def test_fast_train_fixes_acceleration_flags(monkeypatch, xl_training_recipe, schedule):
+    from tace.scripts import train, train_fast, train_oamv2
+
+    cfg = xl_training_recipe
+    cfg.fast_schedule = schedule
+    for key in train_fast.FIXED_ENVIRONMENT:
+        monkeypatch.setenv(key, "0")
+        cfg.misc.env[key] = "0"
+    before = OmegaConf.to_container(cfg)
+    monkeypatch.setattr("equivariantx_foundation.registry.require_cuda", Mock())
+    seen = []
+
+    def run(selected, **kwargs):
+        assert all(os.environ[key] == "1" for key in train_fast.FIXED_ENVIRONMENT)
+        assert all(
+            selected.misc.env[key] == "1" for key in train_fast.FIXED_ENVIRONMENT
+        )
+        seen.append(selected)
+
+    monkeypatch.setattr(train, "train_from_config", run)
+    monkeypatch.setattr(train_oamv2, "launch", run)
+    train_fast.launch(cfg)
+    assert len(seen) == 1
+    assert OmegaConf.to_container(cfg) == before
+
+
+def test_explicit_oam_rejects_old_architecture_before_data(
+    monkeypatch, xl_training_recipe
+):
+    from tace.scripts import train, train_oamv2
+
+    cfg = xl_training_recipe
+    cfg.model.config.num_layers = 8
+    monkeypatch.setattr(train, "train_from_config", Mock(side_effect=AssertionError))
+    with pytest.raises(ValueError, match="Unsupported OAM-v2 architecture: num_layers"):
+        train_oamv2.launch(cfg)

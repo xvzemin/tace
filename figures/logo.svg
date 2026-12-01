@@ -1,20 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 64" role="img" aria-labelledby="title desc">
-  <title id="title">TACE</title>
-  <desc id="desc">Centered Tensor Atomic Cluster Expansion logo</desc>
-  <g transform="translate(31 2)">
-    <circle cx="30" cy="30" r="23" fill="#07151f" stroke="#4fd1c5" stroke-width="2"/>
-    <path d="M14 19h32M30 19v29" fill="none" stroke="#f5f1e8" stroke-width="5" stroke-linecap="round"/>
-    <circle cx="14" cy="19" r="4" fill="#ff8d6b"/>
-    <circle cx="46" cy="19" r="4" fill="#ff8d6b"/>
-    <circle cx="30" cy="48" r="4" fill="#ff8d6b"/>
-  </g>
-  <text
-    x="99"
-    y="43"
-    fill="#07151f"
-    font-family="Inter, Arial, sans-serif"
-    font-size="35"
-    font-weight="760"
-    letter-spacing="3"
-  >TACE</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="113" height="56" viewBox="4 4 113 56" role="img" aria-labelledby="title desc">
+  <title id="title">TACE / TECE</title>
+  <desc id="desc">One circular aperture for TACE and a linked pair for TECE.</desc>
+  <path fill="#4355a3" fill-rule="evenodd" d="M14,6H41.8Q44.1,6 45.9,7.8L60.5,22.4Q61.9,23.8 63.3,22.4L64.9,20.8Q66.1,19.6 64.9,18.4L53.2,6.7Q52.5,6 53.6,6H98Q101,6 103.4,8.1L112.7,16.8Q115,18.8 115,22V39.5Q115,43.2 112,45.4L98,56Q95.4,58 92.3,58H53.6Q52.5,58 53.2,57.3L64.9,45.6Q66.1,44.4 64.9,43.2L63.3,41.6Q61.9,40.2 60.5,41.6L45.9,56.2Q44.1,58 41.8,58H13Q6,58 6,51V14Q6,6 14,6Z M40,32a10,10 0 1,1 -20,0a10,10 0 1,1 20,0Z M83.099,30.351l6.955,-3.097a8,8 0 1,1 2.847,6.395l-6.955,3.097a8,8 0 1,1 -2.847,-6.395Z"/>
 </svg>

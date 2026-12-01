@@ -43,6 +43,7 @@ class EquivariantLayerNorm(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import nn, co2
     >>> norm = nn.EquivariantLayerNorm(co2.Irreps("3x0e + 2x2m"))
     >>> norm(torch.randn(5, 11)).shape
@@ -258,6 +259,7 @@ class SoftCapRmsNorm(EquivariantLayerNorm):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import nn
     >>> norm = nn.SoftCapRmsNorm("4x0e + 2x1o", p=2.0, max_rms=1.5)
     >>> norm(torch.zeros(3, 10)).shape
@@ -279,6 +281,7 @@ class MergeRmsNorm(EquivariantLayerNorm):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import nn
     >>> nn.MergeRmsNorm("4x0e + 2x1o")(torch.randn(3, 10)).shape
     torch.Size([3, 10])
@@ -314,6 +317,7 @@ class MergeLayerNorm(EquivariantLayerNorm):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import nn, o2
     >>> norm = nn.MergeLayerNorm(o2.Irreps("4x0e + 2x0o + 3x1m"))
     >>> norm(torch.randn(2, 5, 12)).shape

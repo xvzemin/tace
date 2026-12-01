@@ -1,3 +1,5 @@
+"""Real circular harmonics for planar vectors."""
+
 import torch
 
 from ..ops import resolve_backend
@@ -27,7 +29,6 @@ def circular_harmonics(
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Torch recurrence or native CUDA expression. CPU inputs use Torch.
 
     Returns
     -------
@@ -35,6 +36,13 @@ def circular_harmonics(
         Tensor with shape ``(..., 1 + 2 * mmax)`` in contiguous order from
         ``0ee`` through ``mmax``. Every positive-order entry stores its real
         cosine and sine components in that order.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx import o2
+    >>> o2.circular_harmonics(torch.tensor([1.0, 0.0]), 2).tolist()
+    [1.0, 1.0, 0.0, 1.0, 0.0]
     """
     backend = resolve_backend(backend, input.device)
     if not isinstance(mmax, int):
@@ -71,7 +79,6 @@ class CircularHarmonics(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend; joint compilation exposes exact tensor algebra.
 
     Notes
     -----

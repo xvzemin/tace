@@ -204,9 +204,13 @@ def adjoint_plan(metadata, columns, device, tangent, node_grad, *, paired=False)
         for group in grouped.values()
         for i in range(0, len(group), 16)
     ]
-    code = [adjoint_source(p, columns, tangent, node_grad, paired=paired) for p in groups]
+    code = [
+        adjoint_source(p, columns, tangent, node_grad, paired=paired) for p in groups
+    ]
     compiled = kernels(code, device)
-    return tuple((compiled[src], p[0][3] // 32) for src, p in zip(code, groups, strict=True))
+    return tuple(
+        (compiled[src], p[0][3] // 32) for src, p in zip(code, groups, strict=True)
+    )
 
 
 def coordinate_adjoint(metadata, src, dst, x, y, w, g, dx, dy, radial_grad, wdot=None):

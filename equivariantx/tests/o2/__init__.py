@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Circular O(2) operator tests."""

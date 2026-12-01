@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Read-only selection of cached graphs before training and epoch sampling."""
-
 import logging
 import math
 import multiprocessing

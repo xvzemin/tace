@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test circular harmonic equivariance, time parity and derivatives."""
 
 import pytest
 import torch

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test module copying, conversion and default floating-point dtypes."""
 
 import pytest
 import torch

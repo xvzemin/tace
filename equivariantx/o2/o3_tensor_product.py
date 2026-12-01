@@ -1,3 +1,5 @@
+"""Couple spherical features to edge harmonics in a local frame."""
+
 import math
 from typing import Optional, Sequence
 
@@ -68,7 +70,7 @@ class O3TensorProduct(torch.nn.Module):
         Defaults to ``-1`` (polar vector).
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Notes
     -----

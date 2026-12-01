@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test the recurrence for coupling planar and spherical features."""
 
 import math
 

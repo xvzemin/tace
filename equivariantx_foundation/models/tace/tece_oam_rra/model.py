@@ -211,7 +211,7 @@ class RRAInteraction(UvSO2Interaction):
         if edge_cutoff is not None:
             attention = attention * edge_cutoff
         weights = (
-            self.edge_info(edge_feats)
+            self.conv_network(edge_feats)
             if projected_weights is None
             else projected_weights
         )

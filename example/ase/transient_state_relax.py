@@ -16,7 +16,7 @@ from tace.interface.ase import TACEAseCalc
 
 model = "TACE-OAM-7M"
 dtype = "float32"
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+device = "cuda" if torch.cuda.is_available() else "cpu"
 calc = TACEAseCalc(
     model=model,
     dtype=dtype,
@@ -29,12 +29,12 @@ steps = 1000
 
 ts_file = f = Path(str("../data/TS2-AA-on-phase-O5.vasp"))
 TS = read(ts_file, 0)
-TS.calc = calc   
+TS.calc = calc
 
 ts_opt = Sella(
     TS,
     trajectory="o5_aa.ts_opt.traj",
-    logfile='-',
+    logfile="-",
     # eta=1e-4,        # Finite difference step size
     # gamma=0.4,       # Convergence criterion for iterative diagonalization
     # delta0=1.3e-3,   # Initial trust radius

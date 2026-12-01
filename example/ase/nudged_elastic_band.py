@@ -14,7 +14,7 @@ from tace.interface.ase import TACEAseCalc
 model = "TACE-OAM-7M"
 model = "/share2/vortex/xuzemin/last.ckpt"
 dtype = "float32"
-device = 'cuda' if torch.cuda.is_available() else 'cpu'
+device = "cuda" if torch.cuda.is_available() else "cpu"
 calc = TACEAseCalc(
     model=model,
     dtype=dtype,
@@ -26,18 +26,18 @@ calc = TACEAseCalc(
 fmax = 0.03
 steps = 1000
 
-irc_file = f = Path("o5_aa.irc.traj") # run ts_irc.py first
-irc_atomsList = read(irc_file, ':')
- 
+irc_file = f = Path("o5_aa.irc.traj")  # run ts_irc.py first
+irc_atomsList = read(irc_file, ":")
+
 
 IS = irc_atomsList[0].copy()
-FS   = irc_atomsList[-1].copy()
+FS = irc_atomsList[-1].copy()
 
 del irc_atomsList
 
 for atoms in [IS, FS]:
     atoms.calc = calc
-    FIRE(atoms, logfile='-').run(fmax, steps)
+    FIRE(atoms, logfile="-").run(fmax, steps)
 
 n_images = 8
 images = [IS]
@@ -58,8 +58,8 @@ for img in images:
 
 opt = FIRE(
     neb,
-    # trajectory="full_neb.traj", 
-    logfile='-'
+    # trajectory="full_neb.traj",
+    logfile="-",
 )
 
 converged = opt.run(fmax, steps)
@@ -67,7 +67,7 @@ converged = opt.run(fmax, steps)
 if converged:
     print("NEB succeed")
 else:
-    print("NEB fail") 
+    print("NEB fail")
 
 # TS = sorted(images, key=lambda x: x.get_potential_energy())[-1]
 for img in images:

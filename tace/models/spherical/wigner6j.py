@@ -385,8 +385,7 @@ class O3Wigner6jTensorProductConv(torch.nn.Module):
                 * reference_edge_edge_tp.instructions[i_out].path_weight
             )
             recoupled_scale = (
-                self.node_tp.instructions[ins.i_in1].path_weight
-                * ins.path_weight
+                self.node_tp.instructions[ins.i_in1].path_weight * ins.path_weight
             )
             reference_component_scale = math.sqrt(path.ir12.dim * path.ir_out.dim)
             recoupled_component_scale = math.sqrt(ir13.dim * path.ir_out.dim)

@@ -124,6 +124,9 @@ class TACEAseCalc(Calculator):
         Enable the corresponding acceleration backend when loading the model.
     enable_compile : bool, optional
         Enable the compiled model path.
+    conv_weights : str, pathlib.Path or dict, optional
+        Frozen radial evaluator: ``"spline"``, ``"sample"``, or its YAML settings.
+        Omit for native weights or an already prepared model.
     **kwargs
         Arguments to the ASE calculator.
 
@@ -149,6 +152,7 @@ class TACEAseCalc(Calculator):
         enable_compile: bool = False,
         enable_eqx: bool | None = None,
         enable_luna: bool = False,
+        conv_weights: str | Path | dict | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -196,6 +200,10 @@ class TACEAseCalc(Calculator):
             model.reset_fidelity_idx(fidelity_idx)
         else:
             self.fidelity_idx = model.get_fidelity_idx()
+        if conv_weights is not None:
+            from tace.models.conv_weights import prepare_conv_weights
+
+            prepare_conv_weights(model, conv_weights)
         self.keySpecification = KeySpecification()
         update_keyspec_from_kwargs(self.keySpecification, KEYS)
         self.model = model

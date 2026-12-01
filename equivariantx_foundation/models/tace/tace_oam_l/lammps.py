@@ -10,6 +10,19 @@ from tace.interface.lammps.mliap import TACEAOTILammpsCalc
 
 def export_lammps(model, output, *, capacity, aoti_package=None):
     """Export a local-owner force package and optional receiver capacity model."""
+    if hasattr(model.readout_fn.representation.interactions[0], "conv_weights"):
+        from ..foundation import export_local_lammps, frozen_export_copy
+        from .model import optimize_oam_l
+        from .receiver import CapacityOAMLammpsCalc
+
+        frozen = frozen_export_copy(optimize_oam_l(model, fused_projection=True))
+        return export_local_lammps(
+            frozen,
+            output,
+            loader_class=CapacityOAMLammpsCalc if capacity else OAMLammpsCalc,
+            aoti_package=aoti_package,
+            receiver_model=frozen if capacity else None,
+        )
     from .tangent import (
         _frozen_oam_l_copy,
         _tangent_from_frozen,

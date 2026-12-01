@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test tensor-product convolution compilation and CUDA graph capture."""
 
 import pytest
 import torch

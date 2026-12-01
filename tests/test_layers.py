@@ -1,4 +1,7 @@
-"""Feature embeddings, readouts, initialization, and scatter normalization."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 from copy import deepcopy
 from functools import partial
@@ -1710,3 +1713,33 @@ def test_tace_indexed_linear(
             atol=tol,
             rtol=tol,
         )
+
+
+@pytest.mark.parametrize("kind", [e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear])
+def test_linear_layout_fixed_at_construction(monkeypatch, kind):
+    from tace.models.linear import switch_e3nn_weight_layout
+
+    kwargs = {}
+    if kind is not e3nnLinear:
+        kwargs["num_elements"] = 3
+    if kind is e3nnMoEElementLinear:
+        kwargs["num_experts"] = 2
+    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "0")
+    flat = kind("4x0e+4x1o", "6x0e+6x1o", **kwargs)
+    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1")
+    matrix = kind("4x0e+4x1o", "6x0e+6x1o", **kwargs)
+    assert isinstance(flat.weight, torch.nn.Parameter)
+    assert isinstance(matrix.weight, torch.nn.ParameterList)
+    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "0")
+    assert isinstance(matrix.weight, torch.nn.ParameterList)
+    inputs = torch.randn(5, flat.irreps_in.dim)
+    args = (inputs,) if kind is e3nnLinear else (inputs, torch.tensor([0, 1, 2, 0, 1]))
+    reference = flat(*args)
+    for target in ("matrix", "flat", "matrix"):
+        switch_e3nn_weight_layout(flat, target)
+        assert flat.use_matrix_weight == (target == "matrix")
+        torch.testing.assert_close(flat(*args), reference, rtol=1e-12, atol=1e-12)
+    assert isinstance(
+        kind("4x0e", "6x0e", use_matrix_weight="1", **kwargs).weight,
+        torch.nn.ParameterList,
+    )

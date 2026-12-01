@@ -132,12 +132,37 @@ class TransposeIrrepsLayout(torch.nn.Module):
         return self.reorder_flat(x, False) if target == "mul_ir" else x
 
     def forward(self, features):
+        """Convert features from the source layout to the target layout.
+
+        Parameters
+        ----------
+        features : torch.Tensor
+            Flat input ``(..., irreps.dim)`` when ``flat_in=True``. With explicit
+            axes use ``(..., channels, components)`` for ``mul_ir`` and
+            ``(..., components, channels)`` for ``ir_mul``.
+
+        Returns
+        -------
+        torch.Tensor
+            The same features in target order, flattened if ``flat_out=True``.
+        """
         return self.transform(
             features, self.source, self.target, self.flat_in, self.flat_out
         )
 
     def inverse(self, features):
-        """Transpose from target to source."""
+        """Restore source order without a change of basis.
+
+        Parameters
+        ----------
+        features : torch.Tensor
+            Features in the output shape and layout of :meth:`forward`.
+
+        Returns
+        -------
+        torch.Tensor
+            Features in the input shape and layout of :meth:`forward`.
+        """
         return self.transform(
             features, self.target, self.source, self.flat_out, self.flat_in
         )

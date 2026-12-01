@@ -38,6 +38,7 @@ def w3j(
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co3, o3
     >>> q = co3.path_matrix(2)
     >>> c = o3.w3j(2, 2, 2, paths=(None, q, q), dtype=q.dtype)
@@ -132,7 +133,7 @@ class ICTD(torch.nn.Module):
         Non-negative Cartesian tensor rank.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
     dtype : torch.dtype, optional
         Buffer dtype. Defaults to the PyTorch default floating-point dtype.
     device : torch.device or str, optional
@@ -164,6 +165,7 @@ class ICTD(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o3
     >>> decomposition = o3.ICTD(2)
     >>> decomposition.irreps_out.dim

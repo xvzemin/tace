@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Shared numerical-test settings and isolation of process-wide state."""
 
 import pytest

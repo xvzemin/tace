@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test O(2) linear maps with internal and external weights."""
 
 import pytest
 import torch

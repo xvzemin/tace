@@ -20,12 +20,12 @@ from tace.dataset.element import TorchElement
 from ..utils import prepare_direct_hessian_inputs
 from .compile import inductor_options, trace_to_fx
 from .wrapper import (
-    _LES_FIELD_OR_SPIN_KEYS,
+    LES_FIELD_OR_SPIN_KEYS,
     CompileTensorModel,
     FlatLammpsModel,
     FlatTorchModel,
-    _GraphTensorModel,
-    _valid_periodic_les_cell,
+    GraphTensorModel,
+    valid_periodic_les_cell,
 )
 
 TACE_AOTI_FORMAT = "tace_graph_v1"
@@ -492,7 +492,7 @@ def as_joint_export_model(model, sample):
     _validate_periodic_les_inputs(sample, sample=True)
     # Standalone loaders enforce these without importing TACE or the LES solver.
     wrapped._joint_local_only = True
-    wrapped._joint_forbidden_inputs = _LES_FIELD_OR_SPIN_KEYS
+    wrapped._joint_forbidden_inputs = LES_FIELD_OR_SPIN_KEYS
     if device == "cuda":
         wrapped._joint_serial_trace = True
         wrapped._joint_positive_periodic_cell = ("pbc", "lattice")
@@ -553,7 +553,7 @@ def _periodic_les_graph_model(model, *, joint=False):
         raise ValueError(
             "LES graph export requires a field-free, nonmagnetic TACE with a fixed periodic LES 0.2.0 charge-only solver and energy/forces/stress targets."
         )
-    wrapped = _GraphTensorModel(readout)
+    wrapped = GraphTensorModel(readout)
     wrapped._periodic_les_graph = True
     wrapped.reset_fidelity_idx(model.get_fidelity_idx())
     # Share live state; preserve each child module's individual mode.
@@ -562,7 +562,7 @@ def _periodic_les_graph_model(model, *, joint=False):
 
 
 def _validate_periodic_les_inputs(data, *, sample=False):
-    if any(data.get(k) is not None for k in _LES_FIELD_OR_SPIN_KEYS):
+    if any(data.get(k) is not None for k in LES_FIELD_OR_SPIN_KEYS):
         raise ValueError(
             "LES graph export does not accept external fields or spin inputs."
         )
@@ -581,7 +581,7 @@ def _validate_periodic_les_inputs(data, *, sample=False):
         and pbc.shape == (ptr.numel() - 1, 3)
     ):
         raise ValueError(msg + "; expected boolean pbc[G,3] and lattice[G,3,3].")
-    valid = _valid_periodic_les_cell(pbc, cell.detach().to(torch.float64))
+    valid = valid_periodic_les_cell(pbc, cell.detach().to(torch.float64))
     if sample or cell.device.type == "cpu":
         if not bool(valid):
             raise ValueError(msg)

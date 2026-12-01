@@ -1,0 +1,418 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1280" height="968" viewBox="0 0 1280 968" role="img" aria-labelledby="title description">
+  <title id="title">TACE and TECE: one architecture, four tensor representations</title>
+  <desc id="description">TACE and TECE share the architecture shown here. In the four-space map the left column shows the global and local frames, the middle shows O(3) and O(2), and the right shows CO(3) and CO(2). Both spherical parity families include degrees zero through three. After alignment, the wires show the degree-three parity maps. For natural parity zero order is 0e and each positive-order pair is unchanged. For unnatural parity zero order is 0o and each positive-order pair is swapped, with the first output negated. The same maps apply to the lower degrees, shown in matching colors. Horizontal arrows change between spherical and Cartesian bases. Cartesian edge alignment and projection give all local orders from zero through the source degree. Dashed diagonals mark trace constraints. Time reversal is independent of spatial parity.</desc>
+  <style>
+    text { fill:#000000; font-family:"Liberation Serif","Times New Roman",Times,serif; }
+    .title { font-size:48px; font-weight:700; letter-spacing:1.5px; }
+    .head { font-size:28px; font-weight:700; }
+    .section { font-size:26px; font-weight:700; }
+    .space { font-size:32px; font-weight:700; }
+    .body { font-size:22px; }
+    .small { font-size:20px; }
+    .math { font-size:23px; font-style:italic; }
+    .feature { font-size:18px; font-style:italic; text-anchor:middle; }
+    .feature-sub { font-size:11px; }
+    .mid { text-anchor:middle; }
+    path, rect, line, polyline, polygon { stroke-linecap:round; stroke-linejoin:round; }
+    #unit-square, #voxel-faces path { stroke-linejoin:miter; }
+    .panel, .frame, .bracket, .trace-guide, .ink-arrow, .axis { fill:none; stroke:#000000; }
+    .panel { stroke-width:1.6; } .frame { stroke-width:1.2; }
+    .bracket { stroke-width:1.6; }
+    .cell, .ghost-cell { fill:currentColor; stroke:#000000; stroke-width:1.4; }
+    .ghost-cell { fill-opacity:.22; }
+    .trace-guide { stroke-width:1.5; stroke-dasharray:4 3; }
+    .ink-arrow { stroke-width:2.6; }
+    .axis { stroke-width:1.8; }
+    .route { fill:none; stroke:#000000; stroke-width:1.5; }
+    .arrow-end { marker-end:url(#wire-tip); }
+    .axis-label { font-size:17px; font-style:italic; text-anchor:middle; }
+    .coral { color:#fd614d; } .teal { color:#50848f; }
+    .gold { color:#fedc61; } .sage { color:#a1b9aa; }
+    .peach { color:#fead74; } .blue { color:#2e9bfc; }
+  </style>
+  <defs>
+    <g id="atom"><circle r="1" fill="currentColor" stroke="#000000" stroke-width=".105"/></g>
+    <path id="environment-edges" d="M0,-48 -70,-90.75 M0,-48 70,-74.25 M0,-48 59,-37.2 M0,48 -59,75.45 M0,48 43,95.35 M0,48 57,60.4"/>
+    <g id="edge-environment">
+      <use xlink:href="#environment-edges" fill="none" stroke="#000000" stroke-width="4.4"/>
+      <path d="M0,48 V-48" stroke="#000000" stroke-width="6.5"/>
+      <g stroke="#000000" stroke-width="2.3">
+        <circle cx="59" cy="-37.2" r="17" fill="#fd614d"/><circle cx="-70" cy="-90.75" r="17" fill="#fedc61"/>
+        <circle cx="57" cy="60.4" r="19" fill="#a1b9aa"/><circle cx="0" cy="48" r="25" fill="#fd614d"/>
+        <circle cx="0" cy="-48" r="24" fill="#fead74"/><circle cx="-59" cy="75.45" r="18" fill="#fead74"/>
+        <circle cx="70" cy="-74.25" r="17" fill="#50848f"/><circle cx="43" cy="95.35" r="18" fill="#2e9bfc"/>
+      </g>
+    </g>
+    <g id="global-environment">
+      <use xlink:href="#edge-environment" transform="rotate(-32)"/>
+      <g class="mid" font-size="34" font-style="italic" font-weight="bold"><text x="25.44" y="51.7">i</text><text x="-25.44" y="-29.7">j</text></g>
+    </g>
+    <g id="local-environment">
+      <path d="M-25,-111 25,-83 V102 L-25,74Z" fill="#fbeedc" stroke="#000000" stroke-width="1.3"/>
+      <path d="M-48,0 C-48,-15 48,-15 48,0" fill="none" stroke="#000000" stroke-width="2.8"/>
+      <use xlink:href="#edge-environment"/>
+      <path d="M-48,0 C-48,15 48,15 48,0 l-5,4" fill="none" stroke="#000000" stroke-width="2.8"/>
+      <g class="mid" font-size="34" font-style="italic" font-weight="bold"><text y="59">i</text><text y="-37">j</text></g>
+    </g>
+    <g id="frame-xz-axes" class="axis arrow-end">
+      <path d="M0,0 H38"/><path d="M0,0 -24,18"/>
+    </g>
+    <path id="frame-origin" d="M0,-2.9 2.9,0 0,2.9 -2.9,0Z" fill="white" stroke="#000000" stroke-width="1.2"/>
+    <g id="flow">
+      <path d="M0,0 H29" class="ink-arrow"/><path d="M36,0 26,-5 V5Z" fill="#000000"/>
+    </g>
+    <marker id="wire-tip" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" viewBox="0 0 8 8">
+      <path d="M0,0 8,4 0,8Z" fill="#000000"/>
+    </marker>
+    <path id="wire-down" class="route arrow-end" d="M0,0 V66"/>
+    <g id="wire-swap">
+      <path class="route arrow-end" d="M0,0 V10 L32,56 V66"/>
+      <path class="route" d="M32,0 V10 L18,30.1"/>
+      <path class="route arrow-end" d="M14,35.9 0,56 V66"/>
+    </g>
+    <g id="change" fill="none" stroke="#000000" stroke-width="2.8">
+      <path d="M-32,-4 H32 l-7,-5 M32,4 H-32 l7,5"/>
+    </g>
+    <rect id="unit-square" width="28" height="28"/>
+    <g id="tile" class="cell"><use xlink:href="#unit-square" x="-14" y="-14"/></g>
+    <g id="zero"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">0</tspan></text></g>
+    <g id="p1"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">+1</tspan></text></g>
+    <g id="n1"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">−1</tspan></text></g>
+    <g id="p2"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">+2</tspan></text></g>
+    <g id="n2"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">−2</tspan></text></g>
+    <g id="p3"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">+3</tspan></text></g>
+    <g id="n3"><use xlink:href="#tile"/><text class="feature" y="2.5">x<tspan class="feature-sub" dy="4">−3</tspan></text></g>
+    <g id="local-zero"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">0</tspan></text></g>
+    <g id="local-p1"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">+1</tspan></text></g>
+    <g id="local-n1"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">−1</tspan></text></g>
+    <g id="local-p2"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">+2</tspan></text></g>
+    <g id="local-n2"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">−2</tspan></text></g>
+    <g id="local-p3"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">+3</tspan></text></g>
+    <g id="local-n3"><use xlink:href="#tile"/><text class="feature" y="2.5">x&#x303;<tspan class="feature-sub" dy="4">−3</tspan></text></g>
+    <g id="local-negated-n1"><use xlink:href="#tile"/><text class="feature"><tspan x="-8.6" y="2.5" font-size="14">−</tspan><tspan x="-2" y="2.5">x&#x303;</tspan><tspan x="5.8" y="6.5" font-size="10">−1</tspan></text></g>
+    <g id="local-negated-n2"><use xlink:href="#tile"/><text class="feature"><tspan x="-8.6" y="2.5" font-size="14">−</tspan><tspan x="-2" y="2.5">x&#x303;</tspan><tspan x="5.8" y="6.5" font-size="10">−2</tspan></text></g>
+    <g id="local-negated-n3"><use xlink:href="#tile"/><text class="feature"><tspan x="-8.6" y="2.5" font-size="14">−</tspan><tspan x="-2" y="2.5">x&#x303;</tspan><tspan x="5.8" y="6.5" font-size="10">−3</tspan></text></g>
+    <g id="voxel-faces">
+      <path d="M0,0 10,-9 H38 L28,0Z"/><path d="M28,0 38,-9 V19 L28,28Z"/>
+      <use xlink:href="#unit-square"/>
+    </g>
+    <g id="voxel" class="cell"><use xlink:href="#voxel-faces"/></g>
+    <g id="trace-voxel">
+      <path d="M0,0 10,-9 H38 V19 L28,28 H0Z" fill="white"/>
+      <use xlink:href="#voxel-faces" class="ghost-cell"/>
+    </g>
+    <g id="vector2"><use xlink:href="#voxel"/><use xlink:href="#voxel" x="28"/></g>
+    <g id="vector3"><use xlink:href="#vector2"/><use xlink:href="#voxel" x="56"/></g>
+    <g id="traceless-matrix2">
+      <use xlink:href="#voxel" y="28"/><use xlink:href="#trace-voxel" x="28" y="28"/>
+      <use xlink:href="#trace-voxel"/><use xlink:href="#voxel" x="28"/>
+      <path class="trace-guide" d="M2,2 54,54 M12,-7 64,45"/>
+    </g>
+    <g id="traceless-matrix3">
+      <use xlink:href="#vector2" y="56"/><use xlink:href="#trace-voxel" x="56" y="56"/>
+      <use xlink:href="#voxel" y="28"/><use xlink:href="#trace-voxel" x="28" y="28"/><use xlink:href="#voxel" x="56" y="28"/>
+      <use xlink:href="#trace-voxel"/><use xlink:href="#vector2" x="28"/>
+      <path class="trace-guide" d="M2,2 82,82 M12,-7 92,73"/>
+    </g>
+    <g id="tensor2">
+      <use xlink:href="#traceless-matrix2" x="10" y="-9"/><use xlink:href="#traceless-matrix2"/>
+    </g>
+    <g id="tensor3">
+      <use xlink:href="#traceless-matrix3" x="20" y="-18"/><use xlink:href="#traceless-matrix3" x="10" y="-9"/><use xlink:href="#traceless-matrix3"/>
+    </g>
+  </defs>
+  <rect width="1280" height="968" fill="white"/>
+
+  <g id="architecture">
+    <g id="model-names" transform="translate(640 40)" role="group" aria-label="TACE and TECE">
+      <text class="title" x="-55" y="16" text-anchor="end">TACE</text>
+      <svg x="-40" y="-20" width="80" height="40" viewBox="4 4 113 56" aria-hidden="true">
+        <path fill="#4355a3" fill-rule="evenodd" d="M14,6H41.8Q44.1,6 45.9,7.8L60.5,22.4Q61.9,23.8 63.3,22.4L64.9,20.8Q66.1,19.6 64.9,18.4L53.2,6.7Q52.5,6 53.6,6H98Q101,6 103.4,8.1L112.7,16.8Q115,18.8 115,22V39.5Q115,43.2 112,45.4L98,56Q95.4,58 92.3,58H53.6Q52.5,58 53.2,57.3L64.9,45.6Q66.1,44.4 64.9,43.2L63.3,41.6Q61.9,40.2 60.5,41.6L45.9,56.2Q44.1,58 41.8,58H13Q6,58 6,51V14Q6,6 14,6Z M40,32a10,10 0 1,1 -20,0a10,10 0 1,1 20,0Z M83.099,30.351l6.955,-3.097a8,8 0 1,1 2.847,6.395l-6.955,3.097a8,8 0 1,1 -2.847,-6.395Z"/>
+      </svg>
+      <text class="title" x="55" y="16">TECE</text>
+    </g>
+    <rect class="panel" rx="13" x="14" y="82" width="262" height="195"/>
+    <rect class="panel" rx="13" x="326" y="82" width="599" height="195"/>
+    <rect class="panel" rx="13" x="997" y="82" width="269" height="195"/>
+
+    <text class="head mid" x="145" y="133">Input &amp; embedding</text>
+    <use xlink:href="#global-environment" transform="translate(144 197) scale(.44)"/>
+    <text class="small mid" x="145" y="267">Elements, positions (+ spins)</text>
+    <use xlink:href="#flow" transform="translate(283 199)"/>
+
+    <text class="section mid" x="625" y="113">Repeated equivariant layers</text>
+    <g id="layer-operations" class="mid">
+      <defs>
+        <g id="layer-site-i"><use class="coral" xlink:href="#atom" transform="scale(13.5)"/><text y="5.5" font-style="italic" font-size="19">i</text></g>
+        <g id="layer-site-j"><use class="peach" xlink:href="#atom" transform="scale(10.5)"/><text y="4" font-style="italic" font-size="15">j</text></g>
+        <g id="layer-site-k"><use class="gold" xlink:href="#atom" transform="scale(10.5)"/><text y="5" font-style="italic" font-size="15">k</text></g>
+        <g id="layer-site-l"><use class="sage" xlink:href="#atom" transform="scale(10.5)"/><text y="5" font-style="italic" font-size="15">l</text></g>
+        <g id="layer-neighborhood">
+          <use xlink:href="#layer-site-j" x="-47" y="-19"/><use xlink:href="#layer-site-k" x="34" y="-28"/>
+          <use xlink:href="#layer-site-l" x="32" y="30"/><use xlink:href="#layer-site-i"/>
+        </g>
+      </defs>
+      <g id="layer-interaction" transform="translate(419 0)">
+        <title>Interaction: sum incoming messages from neighbors at atom i</title>
+        <text font-weight="bold" font-size="19" y="146">Interaction</text>
+        <g transform="translate(0 191)">
+          <g class="arrow-end" fill="none" stroke="#000000" stroke-width="2.2">
+            <path d="M-37.3,-15.1 -16,-6.5"/><path d="M26,-21.4 13,-10.7"/><path d="M24.3,22.8 12.5,11.7"/>
+          </g>
+          <use xlink:href="#layer-neighborhood"/>
+        </g>
+        <text font-size="17" y="251">Sum messages<tspan x="0" dy="18">from neighbors of <tspan font-style="italic">i</tspan></tspan></text>
+      </g>
+      <path d="M502,191 H518 M510,183 V199" class="ink-arrow"/>
+      <g id="layer-edge-expansion" transform="translate(596 0)">
+        <title>Edge cluster expansion: neighbors k and l contribute to the midpoint of edge ij</title>
+        <text font-weight="bold" font-size="19" y="146">Edge cluster expansion</text>
+        <g transform="translate(0 191)">
+          <path d="M-44,5 -26,-28 43,-5Z" fill="#ffe4ca"/>
+          <path d="M-44,5 43,-5 25,30Z" fill="#e1eade"/>
+          <path d="M-44,5 43,-5" fill="none" stroke="#000000" stroke-width="5"/>
+          <g id="edge-midpoint-arrows" class="arrow-end" fill="none" stroke="#000000" stroke-width="2">
+            <path d="M-26,-28 -3.56,-3.36"/><path d="M25,30 2.56,3.6"/>
+          </g>
+          <path id="edge-midpoint" transform="translate(-.5 0)" d="M0,-3.8 3.8,0 0,3.8 -3.8,0Z" fill="white" stroke="#000000" stroke-width="1.4"/>
+          <use xlink:href="#layer-site-k" x="-26" y="-28"/><use xlink:href="#layer-site-l" x="25" y="30"/>
+          <use xlink:href="#layer-site-j" x="-44" y="5"/><use xlink:href="#layer-site-i" x="43" y="-5"/>
+        </g>
+        <text font-size="17" y="251">Higher-order correlations<tspan x="0" dy="18">around edge <tspan font-style="italic">ij</tspan></tspan></text>
+      </g>
+      <use xlink:href="#flow" transform="translate(685 191)"/>
+      <g id="layer-atomic-expansion" transform="translate(810 0)">
+        <title>Atomic cluster expansion: couple multiple edges at the same atom i</title>
+        <text font-weight="bold" font-size="19" y="146">Atomic cluster expansion</text>
+        <g transform="translate(0 191)">
+          <path d="M0,0 -32.5,-13.1 A35,35 0 0 1 27,-22.2Z" fill="#ffedab"/>
+          <path d="M0,0 25.5,-21 A33,33 0 0 1 24.1,22.6Z" fill="#dae7df"/>
+          <path d="M-26,-10.5 A28,28 0 0 1 21.6,-17.8 M18.5,-15.2 A24,24 0 0 1 17.5,16.4" fill="none" stroke="#000000" stroke-width="1.4"/>
+          <path d="M-47,-19 0,0 34,-28 M0,0 32,30" fill="none" stroke="#000000" stroke-width="2.8"/>
+          <use xlink:href="#layer-neighborhood"/>
+        </g>
+        <text font-size="17" y="251">Higher-order correlations<tspan x="0" dy="18">around atom <tspan font-style="italic">i</tspan></tspan></text>
+      </g>
+    </g>
+    <use xlink:href="#flow" transform="translate(943 199)"/>
+    <g id="readout" aria-label="Examples of physical outputs">
+      <text class="head mid" x="1132" y="117">Readout</text>
+      <g transform="translate(1022 0)">
+        <use class="coral" xlink:href="#tile" y="145"/><use class="teal" xlink:href="#tile" y="180"/>
+        <use class="gold" xlink:href="#tile" y="215"/><use class="sage" xlink:href="#tile" y="250"/>
+        <g class="mid" font-size="22" font-style="italic">
+          <text y="152">E</text><text y="187">F</text><text y="221">σ</text><text y="257">H</text>
+        </g>
+        <g font-size="17">
+          <text x="21" y="151">Energy</text><text x="21" y="186">Forces</text>
+          <text x="21" y="221">Stress</text><text x="21" y="256">Hessian</text>
+        </g>
+      </g>
+      <g transform="translate(1124 0)">
+        <use class="teal" xlink:href="#tile" y="145"/><use class="blue" xlink:href="#tile" y="180"/>
+        <use class="gold" xlink:href="#tile" y="215"/><use class="peach" xlink:href="#tile" y="250"/>
+        <g class="mid" font-size="22" font-style="italic">
+          <text y="152">B</text><text y="185">p</text>
+          <text y="221">α</text><text y="255">q</text>
+        </g>
+        <g font-size="17">
+          <text x="21" y="151">Magnetic forces</text><text x="21" y="186">Dipole moment</text>
+          <text x="21" y="221">Polarizability</text><text x="21" y="256">Charges</text>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <g id="representations">
+    <rect class="panel" rx="13" x="14" y="297" width="1252" height="558"/>
+    <g class="head mid">
+      <text x="485" y="337">Spherical tensors</text>
+      <text x="1044" y="337">Irreducible Cartesian tensors</text>
+    </g>
+    <g id="frames">
+      <text class="mid" x="95" y="380" font-size="23" font-weight="700">Global frame</text>
+      <g id="global-frame" transform="translate(93 479)" aria-label="Global axes at the midpoint of the tilted edge ij">
+        <use xlink:href="#global-environment" transform="scale(.57)"/>
+        <use xlink:href="#frame-xz-axes"/><path class="axis arrow-end" d="M0,0 V-47"/>
+        <use xlink:href="#frame-origin"/>
+        <g class="axis-label"><text x="46" y="-3">x</text><text x="-11" y="-49">y</text><text x="-31" y="28">z</text></g>
+      </g>
+      <path class="route arrow-end" d="M71,578 V615"/>
+      <text x="83" y="601" font-size="17">Align edge</text>
+      <text class="mid" x="95" y="648" font-size="23" font-weight="700">Local frame</text>
+      <g id="local-frame" transform="translate(98 724)" aria-label="Local axes at the same midpoint; positive y prime points from i toward j">
+        <use xlink:href="#local-environment" transform="scale(.57)"/>
+        <use xlink:href="#frame-xz-axes"/>
+        <path class="axis" d="M0,0 V-13"/><path class="axis arrow-end" d="M0,-42 V-57"/>
+        <use xlink:href="#frame-origin"/>
+        <g class="axis-label"><text x="48" y="4">x′</text><text x="13" y="-55">y′</text><text x="-31" y="27">z′</text></g>
+      </g>
+      <text class="math mid" x="99" y="815">n = e<tspan dy="4" font-size="15">y′</tspan></text>
+    </g>
+    <g id="spherical-o3" aria-label="Spherical O(3) irreps">
+      <text class="space mid" x="485" y="379">O(3)</text>
+      <text class="small mid" x="314" y="413"><tspan font-weight="bold">Natural</tspan><tspan dx="8" font-style="italic">p = (−1)<tspan dy="-6" font-size="13">ℓ</tspan></tspan></text>
+      <text class="small mid" x="651" y="413"><tspan font-weight="bold">Unnatural</tspan><tspan dx="8" font-style="italic">p = −(−1)<tspan dy="-6" font-size="13">ℓ</tspan></tspan></text>
+      <g transform="translate(-30 0)">
+        <g id="natural-o3-l0" class="coral" aria-label="Degree 0, even spatial parity">
+          <text class="small" text-anchor="end" x="216" y="450">0e</text>
+          <use xlink:href="#zero" x="347" y="444"/>
+        </g>
+        <g id="natural-o3-l1" class="teal" aria-label="Degree 1, odd spatial parity">
+          <text class="small" text-anchor="end" x="216" y="486">1o</text>
+          <use xlink:href="#zero" x="310" y="480"/><use xlink:href="#p1" x="352" y="480"/><use xlink:href="#n1" x="384" y="480"/>
+        </g>
+        <g id="natural-o3-l2" class="gold" aria-label="Degree 2, even spatial parity">
+          <text class="small" text-anchor="end" x="216" y="522">2e</text>
+          <use xlink:href="#zero" x="273" y="516"/><use xlink:href="#p1" x="315" y="516"/><use xlink:href="#n1" x="347" y="516"/><use xlink:href="#p2" x="389" y="516"/><use xlink:href="#n2" x="421" y="516"/>
+        </g>
+        <g id="natural-o3-l3" class="sage" aria-label="Degree 3, odd spatial parity">
+          <text class="small" text-anchor="end" x="216" y="558">3o</text>
+          <use xlink:href="#zero" x="236" y="552"/><use xlink:href="#p1" x="278" y="552"/><use xlink:href="#n1" x="310" y="552"/><use xlink:href="#p2" x="352" y="552"/><use xlink:href="#n2" x="384" y="552"/><use xlink:href="#p3" x="426" y="552"/><use xlink:href="#n3" x="458" y="552"/>
+        </g>
+      </g>
+      <g transform="translate(28 0)">
+        <g id="unnatural-o3-l0" class="blue" aria-label="Degree 0, odd spatial parity">
+          <text class="small" text-anchor="end" x="495" y="450">0o</text>
+          <use xlink:href="#zero" x="626" y="444"/>
+        </g>
+        <g id="unnatural-o3-l1" class="peach" aria-label="Degree 1, even spatial parity">
+          <text class="small" text-anchor="end" x="495" y="486">1e</text>
+          <use xlink:href="#zero" x="589" y="480"/><use xlink:href="#p1" x="631" y="480"/><use xlink:href="#n1" x="663" y="480"/>
+        </g>
+        <g id="unnatural-o3-l2" class="sage" aria-label="Degree 2, odd spatial parity">
+          <text class="small" text-anchor="end" x="495" y="522">2o</text>
+          <use xlink:href="#zero" x="552" y="516"/><use xlink:href="#p1" x="594" y="516"/><use xlink:href="#n1" x="626" y="516"/><use xlink:href="#p2" x="668" y="516"/><use xlink:href="#n2" x="700" y="516"/>
+        </g>
+        <g id="unnatural-o3-l3" class="coral" aria-label="Degree 3, even spatial parity">
+          <text class="small" text-anchor="end" x="495" y="558">3e</text>
+          <use xlink:href="#zero" x="515" y="552"/><use xlink:href="#p1" x="557" y="552"/><use xlink:href="#n1" x="589" y="552"/><use xlink:href="#p2" x="631" y="552"/><use xlink:href="#n2" x="663" y="552"/><use xlink:href="#p3" x="705" y="552"/><use xlink:href="#n3" x="737" y="552"/>
+        </g>
+      </g>
+    </g>
+    <g id="spherical-restriction" aria-label="Degree-three restriction: straight wires for natural parity, crossed pairs for unnatural parity">
+      <g id="natural-wiring" transform="translate(206 570)">
+        <use xlink:href="#wire-down" x="0" y="0"/><use xlink:href="#wire-down" x="42" y="0"/><use xlink:href="#wire-down" x="74" y="0"/><use xlink:href="#wire-down" x="116" y="0"/><use xlink:href="#wire-down" x="148" y="0"/><use xlink:href="#wire-down" x="190" y="0"/><use xlink:href="#wire-down" x="222" y="0"/>
+      </g>
+      <g id="unnatural-wiring" transform="translate(543 570)">
+        <use xlink:href="#wire-down" x="0" y="0"/><use xlink:href="#wire-swap" x="42" y="0"/><use xlink:href="#wire-swap" x="116" y="0"/><use xlink:href="#wire-swap" x="190" y="0"/>
+      </g>
+    </g>
+    <g id="spherical-o2" aria-label="Spherical O(2) irreps">
+      <text class="space mid" x="485" y="649">O(2)</text>
+      <g transform="translate(-30 0)">
+        <g id="natural-o2-m0" aria-label="natural parity, scalar 0e">
+          <rect class="frame" rx="6" x="218" y="640" width="36" height="164"/>
+          <g data-degree="3" class="sage"><use xlink:href="#local-zero" x="236" y="660"/></g>
+          <g data-degree="2" class="gold"><use xlink:href="#local-zero" x="236" y="694"/></g>
+          <g data-degree="1" class="teal"><use xlink:href="#local-zero" x="236" y="728"/></g>
+          <g data-degree="0" class="coral"><use xlink:href="#local-zero" x="236" y="762"/></g>
+          <text class="mid" font-size="17" x="236" y="796">0e</text>
+        </g>
+        <g id="natural-o2-m1" aria-label="natural parity, order 1">
+          <rect class="frame" rx="6" x="260" y="640" width="68" height="130"/>
+          <g data-degree="3" class="sage"><use xlink:href="#local-p1" x="278" y="660"/><use xlink:href="#local-n1" x="310" y="660"/></g>
+          <g data-degree="2" class="gold"><use xlink:href="#local-p1" x="278" y="694"/><use xlink:href="#local-n1" x="310" y="694"/></g>
+          <g data-degree="1" class="teal"><use xlink:href="#local-p1" x="278" y="728"/><use xlink:href="#local-n1" x="310" y="728"/></g>
+          <text class="mid" font-size="17" x="294" y="762">1m</text>
+        </g>
+        <g id="natural-o2-m2" aria-label="natural parity, order 2">
+          <rect class="frame" rx="6" x="334" y="640" width="68" height="96"/>
+          <g data-degree="3" class="sage"><use xlink:href="#local-p2" x="352" y="660"/><use xlink:href="#local-n2" x="384" y="660"/></g>
+          <g data-degree="2" class="gold"><use xlink:href="#local-p2" x="352" y="694"/><use xlink:href="#local-n2" x="384" y="694"/></g>
+          <text class="mid" font-size="17" x="368" y="728">2m</text>
+        </g>
+        <g id="natural-o2-m3" aria-label="natural parity, order 3">
+          <rect class="frame" rx="6" x="408" y="640" width="68" height="62"/>
+          <g data-degree="3" class="sage"><use xlink:href="#local-p3" x="426" y="660"/><use xlink:href="#local-n3" x="458" y="660"/></g>
+          <text class="mid" font-size="17" x="442" y="694">3m</text>
+        </g>
+      </g>
+      <g transform="translate(28 0)">
+        <g id="unnatural-o2-m0" aria-label="unnatural parity, scalar 0o">
+          <rect class="frame" rx="6" x="497" y="640" width="36" height="164"/>
+          <g data-degree="3" class="coral"><use xlink:href="#local-zero" x="515" y="660"/></g>
+          <g data-degree="2" class="sage"><use xlink:href="#local-zero" x="515" y="694"/></g>
+          <g data-degree="1" class="peach"><use xlink:href="#local-zero" x="515" y="728"/></g>
+          <g data-degree="0" class="blue"><use xlink:href="#local-zero" x="515" y="762"/></g>
+          <text class="mid" font-size="17" x="515" y="796">0o</text>
+        </g>
+        <g id="unnatural-o2-m1" aria-label="unnatural parity, order 1">
+          <rect class="frame" rx="6" x="539" y="640" width="68" height="130"/>
+          <g data-degree="3" class="coral"><use xlink:href="#local-negated-n1" x="557" y="660"/><use xlink:href="#local-p1" x="589" y="660"/></g>
+          <g data-degree="2" class="sage"><use xlink:href="#local-negated-n1" x="557" y="694"/><use xlink:href="#local-p1" x="589" y="694"/></g>
+          <g data-degree="1" class="peach"><use xlink:href="#local-negated-n1" x="557" y="728"/><use xlink:href="#local-p1" x="589" y="728"/></g>
+          <text class="mid" font-size="17" x="573" y="762">1m</text>
+        </g>
+        <g id="unnatural-o2-m2" aria-label="unnatural parity, order 2">
+          <rect class="frame" rx="6" x="613" y="640" width="68" height="96"/>
+          <g data-degree="3" class="coral"><use xlink:href="#local-negated-n2" x="631" y="660"/><use xlink:href="#local-p2" x="663" y="660"/></g>
+          <g data-degree="2" class="sage"><use xlink:href="#local-negated-n2" x="631" y="694"/><use xlink:href="#local-p2" x="663" y="694"/></g>
+          <text class="mid" font-size="17" x="647" y="728">2m</text>
+        </g>
+        <g id="unnatural-o2-m3" aria-label="unnatural parity, order 3">
+          <rect class="frame" rx="6" x="687" y="640" width="68" height="62"/>
+          <g data-degree="3" class="coral"><use xlink:href="#local-negated-n3" x="705" y="660"/><use xlink:href="#local-p3" x="737" y="660"/></g>
+          <text class="mid" font-size="17" x="721" y="694">3m</text>
+        </g>
+      </g>
+      <text class="small mid" x="315" y="795"><tspan font-style="italic">m &gt; 0:</tspan> identity</text>
+      <text class="small" x="591" y="795" font-style="italic">m &gt; 0: J =</text>
+      <g transform="translate(696 786) scale(.85)">
+        <path class="bracket" d="M1,-19 H-3 V20 H1 M42,-19 H46 V20 H42"/>
+        <g class="mid" font-size="18"><text x="9" y="-3">0</text><text x="32" y="-3">−1</text><text x="9" y="15">1</text><text x="32" y="15">0</text></g>
+      </g>
+    </g>
+    <g id="basis-changes" class="mid">
+      <use xlink:href="#change" x="790" y="478"/>
+      <text x="790" y="505" font-size="17">Basis<tspan x="790" dy="18">change</tspan></text>
+      <use xlink:href="#change" x="790" y="727"/>
+      <text x="790" y="754" font-size="17">Basis<tspan x="790" dy="18">change</tspan></text>
+    </g>
+    <g id="cartesian-o3">
+      <text class="space mid" x="1044" y="379">CO(3)</text>
+      <use class="peach" xlink:href="#voxel" x="831" y="463"/><use class="sage" xlink:href="#vector3" x="892" y="463"/>
+      <use class="blue" xlink:href="#traceless-matrix3" x="1005" y="435"/><use class="coral" xlink:href="#tensor3" x="1128" y="441"/>
+      <g class="small mid" font-style="italic"><text x="850" y="548">ℓ = 0</text><text x="939" y="548">ℓ = 1</text><text x="1052" y="548">ℓ = 2</text><text x="1185" y="548">ℓ = 3</text></g>
+    </g>
+    <g id="cartesian-restriction">
+      <path class="route arrow-end" d="M1044,559 V616"/>
+      <text x="1061" y="582" class="small">Rotate + project</text>
+      <text x="1061" y="606" class="small" font-style="italic">m = 0, …, ℓ</text>
+    </g>
+    <g id="cartesian-o2">
+      <text class="space mid" x="1044" y="649">CO(2)</text>
+      <use class="peach" xlink:href="#voxel" x="831" y="712"/><use class="sage" xlink:href="#vector2" x="906" y="712"/>
+      <use class="blue" xlink:href="#traceless-matrix2" x="1019" y="695"/><use class="coral" xlink:href="#tensor2" x="1147" y="700"/>
+      <g class="small mid" font-style="italic"><text x="850" y="784">m = 0</text><text x="939" y="784">m = 1</text><text x="1052" y="784">m = 2</text><text x="1185" y="784">m = 3</text></g>
+    </g>
+    <text class="mid" font-size="18" x="485" y="836">Arrows show ℓ = 3. Lower degrees follow the same rule.</text>
+  </g>
+
+  <g id="time-reversal" transform="translate(0 13)">
+    <rect class="panel" rx="13" x="14" y="856" width="1252" height="83"/>
+    <text class="head" x="39" y="885">Time reversal</text>
+    <g font-size="17">
+      <text x="40" y="907">O(3) × ℤ₂</text><text x="138" y="907">CO(3) × ℤ₂</text>
+      <text x="40" y="928">O(2) × ℤ₂</text><text x="138" y="928">CO(2) × ℤ₂</text>
+    </g>
+    <g transform="translate(255 897.5)" color="#4355a3" aria-label="Time reversal keeps position r unchanged and reverses the magnetic moment from μ to −μ">
+      <g id="time-reversal-spin">
+        <path d="M0,0 V-34 m-6,9 6,-9 6,9" fill="none" stroke="currentColor" stroke-width="3.4"/>
+        <use class="peach" xlink:href="#atom" transform="scale(10)"/>
+      </g>
+      <path d="M20,0 H88" fill="none" stroke="#000000" stroke-width="3"/>
+      <path d="M91,0 80,-5.5 V5.5Z" fill="#000000"/>
+      <use xlink:href="#time-reversal-spin" transform="translate(112 0) rotate(180)"/>
+      <g font-style="italic" font-size="21">
+        <text class="mid" x="-13" y="22">r</text><text class="mid" x="99" y="22">r</text>
+        <text x="12" y="-18">μ</text><text x="124" y="27">−μ</text>
+      </g>
+    </g>
+    <text class="body" x="428" y="904">Positions: <tspan font-style="italic">r → r</tspan></text>
+    <text class="body" x="637" y="904">Spins: <tspan font-style="italic">μ → −μ</tspan></text>
+    <text class="body" x="846" y="904">Time parity: <tspan font-style="italic">t</tspan> = +1 (even) or −1 (odd)</text>
+  </g>
+</svg>

@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Spherical Clebsch–Gordan convolution tests."""

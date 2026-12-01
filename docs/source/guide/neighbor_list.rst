@@ -55,12 +55,7 @@ graph cache. Each GPU call searches a packed batch of structures.
      graph_batch_size: 256
      graph_workers: 0
 
-Apply these overrides to your training configuration, then launch on eight
-visible GPUs:
-
-.. code-block:: bash
-
-   CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 tace-train -cn tace.yaml
+Apply these overrides and run ``tace-train -cn tace.yaml``.
 
 - ``graph_device: null`` uses all visible GPUs, or CPU if none are available.
   Use ``all`` to require GPUs, ``cuda:0`` for one GPU,
@@ -71,10 +66,6 @@ visible GPUs:
   Each selected GPU process reads structures and writes its own graph shards.
 - Later training runs reuse completed graphs without repeating neighbor search.
   To rebuild with a different backend, use a fresh ``shard_dirs`` directory.
-
-Reference throughput for this batched path is approximately **100 million
-structures in 4 hours on one node with 8 GPUs**. Actual time depends on
-GPU hardware, atoms per structure, cutoff, and source/storage throughput.
 
 ``memory`` constructs graphs once in RAM. ``on_the_fly`` rebuilds
 neighbors for each requested batch and supports one graph device per process;
@@ -105,7 +96,7 @@ Each interface selects neighbors through its own entry point:
    * - OpenMM via ASE
      - ``neighborlist_backend`` on the ASE calculator
      - :doc:`openmm`
-   * - LAMMPS / USPEX via LAMMPS
+   * - LAMMPS
      - LAMMPS neighbor settings
      - :doc:`lammps`
    * - NValCHEMI

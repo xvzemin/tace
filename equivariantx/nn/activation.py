@@ -24,7 +24,7 @@ class PolynomialActivation(torch.nn.Module):
         Defaults to three. Inputs are not clipped to this interval.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
     dtype : torch.dtype, optional
         Coefficient dtype. Defaults to the default floating-point dtype.
     device : torch.device or str, optional

@@ -40,10 +40,9 @@ class MessageTranspose:
                 groups.append((ir, []))
             groups[-1][1].append(mul)
         instructions = linear.linear.instructions
-        if (
-            raw_irreps.simplify() != linear.irreps_in
-            or sorted(p.i_in for p in instructions) != list(range(len(groups)))
-        ):
+        if raw_irreps.simplify() != linear.irreps_in or sorted(
+            p.i_in for p in instructions
+        ) != list(range(len(groups))):
             raise ValueError("OAM-L needs one linear-down path per merged input.")
         inputs, outputs = linear.irreps_in.slices(), linear.irreps_out.slices()
         offset = 0
@@ -60,15 +59,24 @@ class MessageTranspose:
                 weight = linear.weight[offset : offset + u * v].view(u, v)
             offset += u * v
             self.blocks.append(
-                (inputs[a], outputs[b], ir.dim, v, len(widths), channels,
-                 (weight.detach().T * path.path_weight).contiguous())
+                (
+                    inputs[a],
+                    outputs[b],
+                    ir.dim,
+                    v,
+                    len(widths),
+                    channels,
+                    (weight.detach().T * path.path_weight).contiguous(),
+                )
             )
 
     def __call__(self, gradient):
         n = len(gradient)
         out = gradient.new_empty(n, self.width)
         for dst, src, dim, v, paths, channels, weight in self.blocks:
-            grad = gradient[:, src].reshape(n, v, dim).transpose(1, 2).reshape(n * dim, v)
+            grad = (
+                gradient[:, src].reshape(n, v, dim).transpose(1, 2).reshape(n * dim, v)
+            )
             block = (grad @ weight).view(n, dim, paths, channels).transpose(1, 2)
             out[:, dst].view(n, paths, dim, channels).copy_(block)
         return out

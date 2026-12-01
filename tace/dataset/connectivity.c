@@ -1,3 +1,8 @@
+////////////////////////////////////////////////////////////////////////////////
+// Authors: Zemin Xu
+// License: MIT, see LICENSE.md
+////////////////////////////////////////////////////////////////////////////////
+
 /* Optional CPU certificate for connected, three-dimensionally winding graphs.
  * Negative results are inconclusive: Python applies the full physical tests.
  * Buffers may be unaligned views into a typed-array record. */

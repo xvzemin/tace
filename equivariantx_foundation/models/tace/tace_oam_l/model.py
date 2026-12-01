@@ -186,7 +186,26 @@ class _OAMLRepresentation(NodeRepresentation):
             total = None
             conv = inter.rejector
             inputs = conv.reshape_in(x)
-            if not self.training and self.memory_mode == "recompute" and radial.is_cuda:
+            if hasattr(inter, "conv_weights"):
+                from ..foundation import tabulated_radial_heads
+                from .convolution import bias_convolution
+
+                hidden, density = tabulated_radial_heads(
+                    inter, update, radial, graph.edge_length, source_types, target_types
+                )
+                message = bias_convolution(
+                    conv.eqx_tp,
+                    inputs,
+                    attrs,
+                    hidden,
+                    params.projection,
+                    params.projection_bias,
+                    index,
+                    local_types.shape[0],
+                )
+            elif (
+                not self.training and self.memory_mode == "recompute" and radial.is_cuda
+            ):
                 from .recompute import streamed_heads
 
                 weights, projection, network, total = streamed_heads(
@@ -226,7 +245,9 @@ class _OAMLRepresentation(NodeRepresentation):
                 weights, projection, density = affine_heads(
                     params, radial, source_types, target_types
                 )
-            if self.training or not self.fused_projection:
+            if not hasattr(inter, "conv_weights") and (
+                self.training or not self.fused_projection
+            ):
                 message = conv.eqx_tp(
                     inputs,
                     attrs,

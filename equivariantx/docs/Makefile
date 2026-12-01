@@ -1,3 +1,4 @@
+# Build the EquivariantX API documentation.
 SPHINXOPTS    ?=
 SPHINXBUILD   ?= sphinx-build
 SOURCEDIR     = source

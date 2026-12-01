@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Graph construction, cache storage and restart behavior."""
 
 import json
@@ -1378,7 +1383,10 @@ def test_topology_filters_are_independent_and_periodic(tmp_path, storage):
             {"drop_disconnected": False, "max_translation_forces_rmse": None},
             [0, 1, 2, 4, 7, 9, 10],
         ),
-        ({"drop_disconnected": False, "max_rotation_forces_rmse": None}, [0, 2, 7, 8, 9]),
+        (
+            {"drop_disconnected": False, "max_rotation_forces_rmse": None},
+            [0, 2, 7, 8, 9],
+        ),
     ):
         selected = filter_graphs(
             view,

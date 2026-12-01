@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Wigner rotation kernels and their compiled derivatives."""
 
 import os
 import subprocess

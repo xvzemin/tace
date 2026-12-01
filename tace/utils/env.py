@@ -169,7 +169,7 @@ def eqx_backend(kernel: str) -> str:
 
 
 def select_acceleration(*backends: str, kernel: Optional[str] = None) -> Optional[str]:
-    """Select an enabled, supported backend in EQX, Luna, OEQ, CUEQ order."""
+    """Select an enabled backend in EQX, LunaEquivariance, OEQ, CUEQ order."""
     return next(
         (
             name

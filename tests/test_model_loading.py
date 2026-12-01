@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Model loading, precision conversion, and element and representation transfer."""
 
 import sys
@@ -405,6 +410,97 @@ def save_checkpoint(model, path):
         },
         path,
     )
+
+
+@pytest.mark.parametrize("method", ["spline", "sample"])
+def test_frozen_conv_weights_roundtrip(precision_model, tmp_path, method):
+    from tace.models.conv_weights import prepare_conv_weights
+
+    model = precision_model
+    data = model_batch(model)
+    reference = model(dict(data))
+    prepare_conv_weights(model, method)
+    predicted = model(dict(data))
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(predicted[key], reference[key], atol=5e-5, rtol=3e-4)
+    filename = tmp_path / "frozen.pt"
+    export_tace(model, str(filename))
+    restored = load_tace(filename, device=next(model.parameters()).device)
+    for key, value in restored(dict(data)).items():
+        if key in ("energy", "forces", "stress"):
+            torch.testing.assert_close(value, predicted[key])
+    with pytest.raises(ValueError, match="original"):
+        load_tace(filename, conv_weights=method)
+    with pytest.raises(RuntimeError, match="inference"):
+        restored.train()(dict(data))
+
+
+def test_conv_weights_yaml(tmp_path):
+    from tace.models.conv_weights import conv_weights_options
+
+    examples = Path(__file__).resolve().parents[1] / "example" / "eval"
+    for method in ("spline", "sample"):
+        settings = conv_weights_options(examples / f"conv_weights_{method}.yaml")
+        validation = settings.pop("validate", None)
+        assert settings == conv_weights_options(method)
+        if validation:
+            assert validation["structures"].is_file()
+    path = tmp_path / "radial.yaml"
+    path.write_text(
+        "type: sample\nvalidate: {structures: val.xyz, force_mae: 0.0001}\n"
+    )
+    options = conv_weights_options(path)
+    assert options["num_channels"] == 7
+    assert options["validate"]["structures"] == tmp_path / "val.xyz"
+    for invalid in (
+        {"type": "spline", "num_channels": 2},
+        {"type": "sample", "segments_per_angstrom": 0},
+        {"type": "sample", "validate": {"structures": "val.xyz"}},
+    ):
+        with pytest.raises(ValueError):
+            conv_weights_options(invalid)
+
+
+def test_conv_weights_validation_rejects_export(tmp_path, double_precision):
+    from ase.io import write
+
+    from tace.models.conv_weights import prepare_conv_weights
+
+    torch.manual_seed(42)
+    model = make_model()
+    atoms = Atoms(
+        "HCO",
+        positions=[[0.1, 0, 0], [1.24, 0.31, 0], [0.24, 1.37, -0.1]],
+        cell=[9] * 3,
+        pbc=True,
+    )
+    path = tmp_path / "validation.xyz"
+    write(path, atoms, format="extxyz")
+    with pytest.raises(ValueError, match="validation failed"):
+        prepare_conv_weights(
+            model,
+            {
+                "type": "spline",
+                "segments_per_angstrom": 0.125,
+                "validate": {"structures": path, "force_max": 0.0},
+            },
+        )
+    assert not any(hasattr(m, "conv_weights") for m in model.modules())
+
+
+def test_conv_weights_degree_radial(double_precision):
+    from tace.models.conv_weights import prepare_conv_weights
+
+    torch.manual_seed(51)
+    model = make_model(
+        edge_embedding="element2",
+        radial={"radial_basis": "jn", "num_radial_basis": [3, 2]},
+    )
+    native = evaluate(model)
+    prepare_conv_weights(model, "sample")
+    result = evaluate(model)
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(result[key], native[key], atol=5e-5, rtol=3e-4)
 
 
 def test_foundation_replay_loader_capacity():
@@ -1500,6 +1596,16 @@ def test_scale_shift_additivity(caplog, all_atoms):
     torch.testing.assert_close(
         separate, together if all_atoms is True else torch.zeros_like(energy)
     )
+    # A periodic image edge keeps a one-atom graph out of the exception.
+    with_image = layer(
+        energy[:1],
+        node_type[:1],
+        torch.tensor([0, 1], device=device),
+        torch.zeros((2, 1), dtype=torch.long, device=device),
+        node_type[:1],
+        fidelity[:1],
+    )
+    torch.testing.assert_close(with_image, together[:1])
     messages = [
         record.message
         for record in caplog.records
@@ -2269,7 +2375,13 @@ def test_export_elements_cli(tmp_path, monkeypatch, double_precision, capsys):
     from tace.scripts.export_elements import main
 
     path, output = tmp_path / "original.pt", tmp_path / "selected.pt"
-    export_tace(make_model(), str(path))
+    monkeypatch.setitem(
+        DEFAULT_MODEL_CONFIG["layer_norm"], "final_norm_type", "merge_rms_norm"
+    )
+    model = make_model()
+    norm = model.readout_fn.representation.final_norm
+    norm.block_weights = tuple(0.5 * w for w in norm.default_block_weights)
+    export_tace(model, str(path))
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -2285,7 +2397,12 @@ def test_export_elements_cli(tmp_path, monkeypatch, double_precision, capsys):
         ],
     )
     main()
-    assert load_tace(output, device="cpu").get_atomic_numbers() == [1, 8, 14]
+    restored = load_tace(output, device="cpu")
+    assert restored.get_atomic_numbers() == [1, 8, 14]
+    assert (
+        restored.readout_fn.representation.final_norm.block_weights
+        == norm.block_weights
+    )
     assert "New elements initialized (training required): Si" in capsys.readouterr().out
     original = output.read_bytes()
     with pytest.raises(SystemExit, match="2"):

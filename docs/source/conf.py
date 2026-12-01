@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 import sys
 from pathlib import Path
 
@@ -18,17 +23,9 @@ extensions = [
     "sphinx.ext.intersphinx",
     "sphinx.ext.viewcode",
     "sphinx_copybutton",
+    "sphinx_design",
     "sphinx.ext.autosummary",
-    "myst_parser",
 ]
-
-myst_enable_extensions = [
-    "html_admonition",
-    "dollarmath",
-    "amsmath",
-]
-
-myst_heading_anchors = 3
 
 autodoc_member_order = "bysource"
 autodoc_typehints = "none"
@@ -45,11 +42,6 @@ napoleon_type_aliases = {
 }
 autodoc_mock_imports = ["torch_sim"]
 autosummary_generate = True
-source_suffix = {
-    ".rst": "restructuredtext",
-    ".md": "markdown",
-}
-templates_path = ["_templates"]
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "torch": ("https://docs.pytorch.org/docs/stable/", None),
@@ -58,12 +50,9 @@ intersphinx_mapping = {
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 html_theme = "pydata_sphinx_theme"
 html_theme_options = {
-    # "logo": {
-    #     "text": "TACE",
-    # },
+    "logo": {"text": "TACE / TECE"},
     "navbar_start": ["navbar-logo"],
     "navbar_center": ["navbar-nav"],
-    # "navbar_end": ["search-field.html", "theme-switcher"],
     "navbar_end": ["theme-switcher"],
     "icon_links": [
         {
@@ -73,13 +62,23 @@ html_theme_options = {
         },
     ],
     "show_nav_level": 1,
+    "header_links_before_dropdown": 6,
     "footer_start": [],
     "footer_end": [],
 }
 html_show_sourcelink = False
 html_static_path = ["_static"]
-# html_logo = "_static/logo.png"
-html_favicon = "_static/favicon.svg"
+html_logo = "../../figures/logo.svg"
+html_favicon = html_logo
+
+
+def setup(app):
+    def add_explorer(app, pagename, templatename, context, doctree):
+        if pagename == "start/data":
+            app.add_js_file("structures.js", defer="defer")
+
+    app.connect("html-page-context", add_explorer)
+
 
 rst_prolog = """
 .. |eqx-frames| image:: /../../equivariantx/docs/source/_static/frames.svg

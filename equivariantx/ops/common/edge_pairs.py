@@ -80,7 +80,23 @@ def project_rows(radial, projection, network, bias, backend, mode, rows):
 
 
 class EdgePairs(NamedTuple):
-    """Representative edge indices and the pair index of each directed edge."""
+    """Map undirected pair rows to the directed edges of a graph.
+
+    Parameters
+    ----------
+    representatives : torch.Tensor
+        One directed edge index per pair, shape ``(pairs,)``, dtype int64.
+    inverse : torch.Tensor
+        Pair row for each directed edge, shape ``(edges,)``, dtype int64.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx.utils import undirected_edge_pairs
+    >>> pairs = undirected_edge_pairs(torch.tensor([[0, 1], [1, 0]]))
+    >>> pairs.expand(torch.tensor([4.0])).tolist()
+    [4.0, 4.0]
+    """
 
     representatives: torch.Tensor
     inverse: torch.Tensor
@@ -113,6 +129,8 @@ def undirected_edge_pairs(edge_index, edge_shifts=None, *, num_nodes=None):
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.utils import undirected_edge_pairs
     >>> index = torch.tensor([[1, 0, 2], [0, 1, 0]])
     >>> pairs = undirected_edge_pairs(index, num_nodes=3)
     >>> pairs.representatives.tolist(), pairs.inverse.tolist()

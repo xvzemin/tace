@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Model outputs and foundation checkpoints through ASE, TorchSim and LAMMPS.
 
 Set TACE_TEST_MODEL_DIR to a directory containing the three .pt checkpoints.

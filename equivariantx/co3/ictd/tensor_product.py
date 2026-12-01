@@ -68,6 +68,7 @@ class TensorProduct(TensorProductBase):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co3
     >>> tp = co3.TensorProduct(
     ...     "2x1o", "2x1o", "2x2e", [(0, 0, 0, "uuu", True)]

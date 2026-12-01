@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Wigner-6j recoupling tests."""

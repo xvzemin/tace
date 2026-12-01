@@ -1,7 +1,9 @@
 ################################################################################
 # Authors: Ilyes Batatia
-# Symmetric contraction algorithm presented in the MACE paper
+# License: MIT, see LICENSE.md
 ################################################################################
+
+# Symmetric contraction algorithm presented in the MACE paper
 
 import math
 from typing import Union
@@ -34,7 +36,7 @@ from .paths import SymmetricProductPaths
 
 
 class Convolution(torch.nn.Module):
-    """Channel-mixing local convolution with rotary attention and optional ECE.
+    """Local SO(2) convolution with radial rotary attention and optional ECE.
 
     Parameters
     ----------
@@ -57,12 +59,16 @@ class Convolution(torch.nn.Module):
     use_bias : bool
         Add biases to invariant scalar outputs of the local linear maps.
 
-    Notes
-    -----
-    Linear maps, gating, radial multiplication and edge products use native
-    ``equivariantx.o2`` operators. Checkpoint loading packs the earlier order-wise
-    matrices into their native weight layout. Rotary phases preserve the
-    original SO(2) model; this is not an O(3)-equivariant replacement for RRA.
+    Examples
+    --------
+    >>> import torch
+    >>> from tace.models.spherical.tece_oam_rra import Convolution
+    >>> identity = torch.nn.Identity
+    >>> layer = Convolution(1, 1, 4, 2, 4, 3, False, False,
+    ...                     identity(), identity(), identity(), identity())
+    >>> q = torch.ones(2, 4, 4)
+    >>> layer.rotary_score(q, q, torch.ones(2, 3)).shape
+    torch.Size([2, 2])
     """
 
     use_radial_rotary_attention = True
@@ -431,7 +437,24 @@ class Convolution(torch.nn.Module):
         )
 
     def rotary_score(self, query, key, radial_basis, fused=False):
-        batch, heads, channels = (
+        """Return scaled query–key scores with a radial phase and additive bias.
+
+        Parameters
+        ----------
+        query, key : torch.Tensor
+            Local features of shape ``(edges, components, channels)``, ordered
+            by increasing absolute order, then real and imaginary components.
+        radial_basis : torch.Tensor
+            Radial features of shape ``(edges, num_radial_basis)``.
+        fused : bool, optional
+            Use the fused rotary product.
+
+        Returns
+        -------
+        torch.Tensor
+            Logits before softmax, of shape ``(edges, num_head)``.
+        """
+        num_edges, heads, channels = (
             query.shape[0],
             self.num_head,
             self.num_channel_per_head,
@@ -452,25 +475,27 @@ class Convolution(torch.nn.Module):
                 heads,
             )
         else:
-            n = self.lmax + 1
+            num_degrees = self.lmax + 1
             score = (
-                query[:, :n].reshape(batch, n, heads, channels)
-                * key[:, :n].reshape(batch, n, heads, channels)
+                query[:, :num_degrees].reshape(num_edges, num_degrees, heads, channels)
+                * key[:, :num_degrees].reshape(num_edges, num_degrees, heads, channels)
             ).sum((1, 3))
-            offset = n
+            offset = num_degrees
             for m in range(1, self.mmax + 1):
-                n = self.lmax + 1 - m
-                q = query[:, offset : offset + 2 * n].reshape(
-                    batch, 2, n, heads, channels
+                num_degrees = self.lmax + 1 - m
+                query_m = query[:, offset : offset + 2 * num_degrees].reshape(
+                    num_edges, 2, num_degrees, heads, channels
                 )
-                k = key[:, offset : offset + 2 * n].reshape(
-                    batch, 2, n, heads, channels
+                key_m = key[:, offset : offset + 2 * num_degrees].reshape(
+                    num_edges, 2, num_degrees, heads, channels
                 )
                 angle = (m * radial_phase)[:, None, :, None]
-                real = angle.cos() * k[:, 0] - angle.sin() * k[:, 1]
-                imag = angle.sin() * k[:, 0] + angle.cos() * k[:, 1]
-                score = score + (q[:, 0] * real + q[:, 1] * imag).sum((1, 3))
-                offset += 2 * n
+                real = angle.cos() * key_m[:, 0] - angle.sin() * key_m[:, 1]
+                imag = angle.sin() * key_m[:, 0] + angle.cos() * key_m[:, 1]
+                score = score + (query_m[:, 0] * real + query_m[:, 1] * imag).sum(
+                    (1, 3)
+                )
+                offset += 2 * num_degrees
         temperature = (
             self.temperature_min
             + (self.temperature_max - self.temperature_min)
@@ -705,7 +730,7 @@ class UvSO2Interaction(O3CgtpInteraction):
         return o3.Irreps([(self.num_channel, ir) for _, ir in self.irreps_out])
 
     def _convolution_radial(self, edge_features):
-        radial, layers = convolution_radial(self.edge_info, edge_features)
+        radial, layers = convolution_radial(self.conv_network, edge_features)
         hidden = layers[:-1] if len(layers) > 1 or isinstance(radial, tuple) else None
         return radial, layers[-1], hidden
 
@@ -769,7 +794,7 @@ class UvSO2Interaction(O3CgtpInteraction):
             )
         return self.rejector(
             node_feats,
-            self.edge_info(edge_feats),
+            self.conv_network(edge_feats),
             edge_index,
             edge_cutoff,
             edge_wigner,

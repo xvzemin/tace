@@ -55,7 +55,7 @@ class IctdUuuFullyConnectedSymmetricContraction(UuuFullyConnectedSymmetricContra
         outputs are supported without changing the coefficient weights.
     backend : {None, "cuda", "torch"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU inputs use PyTorch.
+        CPU inputs use PyTorch.
 
     Notes
     -----

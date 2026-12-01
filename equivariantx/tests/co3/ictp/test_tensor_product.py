@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test ICTP angular paths and tensor products."""
 
 import pytest
 import torch

@@ -191,6 +191,7 @@ PARAMETER_RULES = {
     e3nnLinear: linear_parameter_roles,
     e3nnElementLinear: linear_parameter_roles,
     e3nnMoEElementLinear: linear_parameter_roles,
+    "equivariantx_foundation.models.tace.tace_oam_xl_v2.model.LinearMap": linear_parameter_roles,
     "e3nn.nn._fc._Layer": {"weight": "matrix"},
     "e3nn.o3._linear.Linear": {"weight": "packed", "bias": "adam"},
     "e3nn.o3._tensor_product._tensor_product.TensorProduct": {"weight": "packed"},

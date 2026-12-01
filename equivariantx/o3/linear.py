@@ -14,13 +14,14 @@ class ElementLinear(ElementLinearBase):
         are not copied; weights are supplied to :meth:`forward`.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use PyTorch.
+        CPU tensors use PyTorch.
     element_mode : {"single", "pair"}, optional
         Independent weights for each element, or each ordered element pair.
         Defaults to ``"single"``.
 
     Examples
     --------
+    >>> from equivariantx.o3 import ElementLinear
     >>> import torch
     >>> from e3nn import o3
     >>> linear = o3.Linear("2x0e + 2x1o", "3x0e + 2x1o")
@@ -47,7 +48,7 @@ class MoEElementLinear(ElementLinear):
         Number of experts. Each irrep stores ``(experts, channels, angular)``.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use PyTorch.
+        CPU tensors use PyTorch.
     element_mode : {"single", "pair"}, optional
         Single or two-endpoint element dependence. Defaults to ``"single"``.
 

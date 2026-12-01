@@ -26,8 +26,8 @@ from ..linear import (
     e3nnLinear,
     e3nnMoEElementLinear,
 )
-from ..spherical.basis_change import _SymmetricRankTwoBasisChange
-from ..spherical.edge_inter import _RowwisePairProduct
+from ..spherical.basis_change import SymmetricRankTwoBasisChange
+from ..spherical.edge_inter import RowwisePairProduct
 from ..spherical.fused import (
     O3TensorProductConv,
     UuO2TensorProductConv,
@@ -288,7 +288,7 @@ def cartesian_modules(module):
             setattr(module, f"_{side}_slices", list(irreps.slices()))
         module._output_dims = [ir.dim for _, ir in module.irreps_out]
         return module
-    if isinstance(module, _SymmetricRankTwoBasisChange):
+    if isinstance(module, SymmetricRankTwoBasisChange):
         return RankTwoReadout()
     if isinstance(module, EquivariantLayerNorm):
         module.set_storage(co3.Irreps(module.irreps))
@@ -321,7 +321,7 @@ def cartesian_modules(module):
         conv.eqx_tp.radial_mode = module.eqx_tp.radial_mode
         return conv
     if isinstance(module, (UuuTensorProduct, UvuTensorProduct)):
-        if isinstance(module, _RowwisePairProduct):
+        if isinstance(module, RowwisePairProduct):
             # Its CUDA program and permutation indices describe spherical
             # storage (2l+1), not the Cartesian tensors (3**l) below.
             module._cg_load_hook.remove()

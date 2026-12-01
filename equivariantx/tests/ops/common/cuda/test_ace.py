@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test CUDA contraction schedules for interleaved output channels."""
 
 import pytest
 import torch

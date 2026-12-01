@@ -32,7 +32,6 @@ def alignment_quaternion(
         Normalization regularization.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution provider.
 
     Returns
     -------
@@ -56,7 +55,6 @@ def rotation_matrix_to_y_axis(
         Normalization regularization.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution provider.
 
     Returns
     -------
@@ -65,6 +63,7 @@ def rotation_matrix_to_y_axis(
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> vector = torch.tensor([1.0, 2.0, 3.0])
     >>> rotation = o2.rotation_matrix_to_y_axis(vector)
@@ -87,12 +86,19 @@ def rotation_matrix_to_x_axis(
         Normalization regularization.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution provider.
 
     Returns
     -------
     torch.Tensor
         Rotation matrices with shape ``(..., 3, 3)``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx import o2
+    >>> v = torch.tensor([1.0, 2.0, 3.0])
+    >>> torch.testing.assert_close(o2.rotation_matrix_to_x_axis(v) @ v,
+    ...                            v.norm() * v.new_tensor([1., 0., 0.]), atol=1e-6, rtol=1e-6)
     """
     backend = resolve_backend(backend, vector.device)
     return execute(vector, 0, eps, False, backend)
@@ -111,12 +117,19 @@ def rotation_matrix_to_z_axis(
         Normalization regularization.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution provider.
 
     Returns
     -------
     torch.Tensor
         Rotation matrices with shape ``(..., 3, 3)``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx import o2
+    >>> v = torch.tensor([1.0, 2.0, 3.0])
+    >>> torch.testing.assert_close(o2.rotation_matrix_to_z_axis(v) @ v,
+    ...                            v.norm() * v.new_tensor([0., 0., 1.]), atol=1e-6, rtol=1e-6)
     """
     backend = resolve_backend(backend, vector.device)
     return execute(vector, 2, eps, False, backend)

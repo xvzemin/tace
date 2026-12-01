@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test transverse O(2) frames and their polynomial evaluation."""
 
 import pytest
 import torch

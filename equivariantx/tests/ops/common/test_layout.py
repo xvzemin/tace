@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test layout transforms, indexed gathers and reductions."""
 
 import subprocess
 import sys

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test frame transforms for Cartesian O(2) features."""
 
 import pytest
 import torch

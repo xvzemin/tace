@@ -1,9 +1,7 @@
-BaTiO3.xyz, from https://github.com/mir-group/allegro-pol
+# Example data
 
-TS2-AA-on-phase-O5.vasp, A transition state
+For dataset sources, download commands, destinations and matching training configurations, see [Data: what does TACE learn?](../../docs/source/start/data.rst). Run the selected download script before training; the BaTiO₃ example is already included.
 
-toluene from https://github.com/openmm/openmm-ml/tree/main/test/data
-
-3BPA from https://doi.org/10.1021/acs.jctc.1c00647.s002
-
-HORM from https://www.kaggle.com/datasets/yunhonghan/hessian-dataset-for-optimizing-reactive-mliphorm
+- [BaTiO3.xyz](BaTiO3.xyz): periodic structures from [Allegro-pol](https://github.com/mir-group/allegro-pol).
+- [TS2-AA-on-phase-O5.vasp](TS2-AA-on-phase-O5.vasp): example transition-state geometry.
+- [Toluene](toluene/): example files from [OpenMM-ML](https://github.com/openmm/openmm-ml/tree/main/test/data).

@@ -34,7 +34,7 @@ def transform_tensor(tensor, matrix, rank, *, backend=None):
         Non-negative Cartesian rank.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
     """
     backend = resolve_backend(backend, tensor.device)
     validate_precision((tensor, matrix))
@@ -62,7 +62,7 @@ class LocalFrame(torch.nn.Module):
         three-dimensional transverse projection. Defaults to "direct".
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. CPU tensors use Torch.
+        CPU tensors use Torch.
 
     Notes
     -----
@@ -77,6 +77,7 @@ class LocalFrame(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2, co3
     >>> frame = co2.LocalFrame("2x1o + 2x2e")
     >>> x = co3.Irreps("2x1o + 2x2e").randn(4, -1)

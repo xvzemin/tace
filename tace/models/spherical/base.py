@@ -3,7 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-
 import abc
 from typing import Union
 
@@ -435,7 +434,9 @@ class Product(torch.nn.Module):
                                 target_irreps=self.path_irreps,
                             )
                             * self.num_hidden_channel
-                        ).sort().irreps.simplify()
+                        )
+                        .sort()
+                        .irreps.simplify()
                     )
             else:
                 self.irreps_tp_out_list.append(
@@ -459,20 +460,24 @@ class Product(torch.nn.Module):
             )
         else:
             self.irreps_coefs_out = (
-                to_possible_tp_irreps(
-                    self.irreps_in,
-                    self.irreps_in,
-                    parity,
-                    Lmax,
-                    target_irreps=self.path_irreps,
+                (
+                    to_possible_tp_irreps(
+                        self.irreps_in,
+                        self.irreps_in,
+                        parity,
+                        Lmax,
+                        target_irreps=self.path_irreps,
+                    )
+                    * self.num_hidden_channel
                 )
-                * self.num_hidden_channel
-            ).sort().irreps.simplify()
+                .sort()
+                .irreps.simplify()
+            )
 
         if self.last_layer:
             self.irreps_coefs_out = (
-                self.target_irreps * self.num_hidden_channel
-            ).sort().irreps.simplify()
+                (self.target_irreps * self.num_hidden_channel).sort().irreps.simplify()
+            )
         else:
             self.irreps_coefs_out = self.irreps_coefs_out
 

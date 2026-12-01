@@ -37,7 +37,7 @@ class Linear(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. Native kernels fuse shared channel maps; CPU
+        Native kernels fuse shared channel maps; CPU
         and general broadcasted parameters use Torch.
 
     Examples
@@ -211,6 +211,7 @@ class ElementLinear(ElementLinearBase):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2
     >>> linear = co2.Linear("2x0e + 2x2m", "3x0e + 1x2m")
     >>> layer = co2.ElementLinear(linear)
@@ -243,7 +244,7 @@ class UuLinear(torch.nn.Module):
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
-        Execution backend. Native kernels accept shared or per-node weights.
+        Native kernels accept shared or per-node weights.
         CPU tensors and general broadcasts use Torch.
 
     Examples

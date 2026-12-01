@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Smoke-test the installed TACE wheel outside the source tree."""
 
 import os

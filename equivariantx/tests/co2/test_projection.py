@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test transverse projection and planar trace removal."""
 
 import pytest
 import torch

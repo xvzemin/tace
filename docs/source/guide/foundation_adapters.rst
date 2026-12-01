@@ -243,8 +243,9 @@ communication hooks and ``SimpleDDPStrategy`` are not supported for this replay 
 For the 3BPA ``o3.yaml`` recipe (5 Å cutoff, batch size five), the 500
 structures in ``train_300K.xyz`` each have 27 atoms and at most 514 directed
 edges. Use ``replay_bucket: [135, 2570, 5]`` to cover any five structures.
-By default, ``tace-fast-train`` lets Foundation select the operators for its
-training plan. Ordinary ``tace-train`` uses the generic EQX backend.
+``tace-fast-train`` enables compilation, matrix weights and EQX before
+constructing the model, then selects a compatible Foundation training plan.
+Ordinary ``tace-train`` honors the environment switches.
 
 To keep synchronized parameter gradients in DDP's communication buffers, set
 ``trainer.strategy`` to a ``lightning.pytorch.strategies.DDPStrategy`` with
@@ -303,6 +304,16 @@ direct-Hessian MSEs, and the HIP recipe's ``mae_energy``, ``mae_forces`` and
 complete structure. Ranks without a Hessian label supply shape-correct blocks
 and zero label weights; their energy and force terms still contribute.
 Huber is not supported.
+
+Model-specific implementation examples
+--------------------------------------
+
+For plan selection and deployment targets, see the
+`EquivariantX Foundation repository directory <https://github.com/xvzemin/tace/tree/main/equivariantx_foundation>`__.
+The `TACE training helpers <https://github.com/xvzemin/tace/blob/main/equivariantx_foundation/models/tace/training.py>`__
+include ``MultiBucketEFSTrainingStep`` for shape-bucketed E/F/S steps.
+The ordinary training command and user-facing controls are documented in
+:doc:`acceleration`.
 
 API
 ---

@@ -1,4 +1,7 @@
-"""Tensor products, recoupling, and ACE contractions."""
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
 import itertools
 from copy import deepcopy
@@ -604,10 +607,11 @@ def product_irreps(irreps_in1, irreps_in2, lmax):
         ("0e+1o+1e", 3, 3),
     ],
 )
-def test_zero_paths_match_symmetrized_cg(irreps, correlation, lmax):
+@pytest.mark.parametrize("use_reduced_path", [False, True])
+def test_zero_paths_match_symmetrized_cg(irreps, correlation, lmax, use_reduced_path):
     """Compare against dense CG maps symmetrized over every original input."""
     base = o3.Irreps(irreps)
-    symmetric_paths = SymmetricProductPaths(base)
+    symmetric_paths = SymmetricProductPaths(base, use_reduced_path=use_reduced_path)
     irreps_in = base
     selectors = [
         torch.eye(base.dim, dtype=torch.float64)[:, sl] for sl in base.slices()
@@ -622,6 +626,7 @@ def test_zero_paths_match_symmetrized_cg(irreps, correlation, lmax):
         )
         permutations = list(itertools.permutations(range(nu)))
         expected, nonzero = [], []
+        bases = {}
         for i, j, k, mode, trainable in instructions:
             cg = o3.wigner_3j(
                 irreps_in[i].ir.l,
@@ -636,6 +641,13 @@ def test_zero_paths_match_symmetrized_cg(irreps, correlation, lmax):
                 permutations
             )
             if value.abs().max() > 1e-12:
+                if use_reduced_path:
+                    rows = bases.setdefault(irreps_out[k].ir, [])
+                    matrix = torch.stack([*rows, value.flatten()])
+                    rank = torch.linalg.matrix_rank(matrix, atol=1e-12, rtol=1e-10)
+                    if rank == len(rows):
+                        continue
+                    rows.append(value.flatten())
                 expected.append((i, j, len(nonzero), mode, trainable))
                 nonzero.append(value)
         actual, irreps_in = symmetric_paths.filter(instructions, irreps_out, base)
@@ -643,8 +655,10 @@ def test_zero_paths_match_symmetrized_cg(irreps, correlation, lmax):
         coefficients = nonzero
 
         if irreps == "1o" and nu == 3:
-            # These two vector paths are proportional, not zero: keep both.
-            assert sum(ir.l == 1 for _, ir in irreps_in) == 2
+            # The two vector paths are proportional but not zero.
+            assert sum(ir.l == 1 for _, ir in irreps_in) == (
+                1 if use_reduced_path else 2
+            )
             assert {ir.l for _, ir in irreps_in} == {1, 3}
         if irreps == "2e" and nu == 3:
             # Odd angular degree is not in general forbidden at odd correlation.
@@ -652,11 +666,14 @@ def test_zero_paths_match_symmetrized_cg(irreps, correlation, lmax):
 
 
 @pytest.mark.parametrize("use_eqx", [False, True])
-def test_filtered_products_preserve_values_and_derivatives(monkeypatch, use_eqx):
+@pytest.mark.parametrize("use_reduced_path", [False, True])
+def test_filtered_products_preserve_values_and_derivatives(
+    monkeypatch, use_eqx, use_reduced_path
+):
     monkeypatch.setenv("TACE_USE_EQX", str(int(use_eqx)))
     torch.manual_seed(0)
     base = o3.Irreps("2x0e+2x1o+2x1o")
-    symmetric_paths = SymmetricProductPaths(base)
+    symmetric_paths = SymmetricProductPaths(base, use_reduced_path=use_reduced_path)
     irreps_in = base
     features = torch.randn(4, base.dim, dtype=torch.float64, requires_grad=True)
     reference = features.detach().clone().requires_grad_()
@@ -784,8 +801,11 @@ def test_nonlinear_product_without_eqx(monkeypatch):
     assert not any(hasattr(module, name) for name in names)
 
 
-@pytest.mark.parametrize("product", ["nl_cgtp", "tace"])
-def test_native_full_model_trains_on_cpu(tmp_path, monkeypatch, product):
+@pytest.mark.parametrize("product", ["cgtp", "nl_cgtp", "tace"])
+@pytest.mark.parametrize("use_reduced_path", [False, True])
+def test_native_full_model_trains_on_cpu(
+    tmp_path, monkeypatch, product, use_reduced_path
+):
     """A native model prepared for CUDA retains its CPU training path."""
     from ase import Atoms
     from torch_geometric.data import Batch
@@ -801,11 +821,21 @@ def test_native_full_model_trains_on_cpu(tmp_path, monkeypatch, product):
         num_layers=2, num_channel=2, Lmax=1, lmax=1, mmax=1, cutoff=3.0, parity=False
     )
     cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=1, edge_ace_hidden=2)
-    cfg["product_basis"].update(type=product, correlation=2)
+    cfg["product_basis"].update(
+        type=product,
+        correlation=3 if use_reduced_path else 2,
+        use_reduced_path=use_reduced_path,
+    )
     cfg["scale_shift"]["enable"] = False
     stats = [dict(atomic_numbers=[1], atomic_energy={1: 0.0}, avg_num_neighbors=2.0)]
     host = create_model(cfg, stats, ["energy", "forces"], [])
-    assert any(hasattr(p, "eqx_metadata") for p in host.modules())
+    assert any(
+        hasattr(p, "eqx_metadata") or hasattr(p, "eqx_ace") for p in host.modules()
+    )
+    assert all(
+        p.use_reduced_path == use_reduced_path
+        for p in host.readout_fn.representation.products
+    )
     assert host.readout_fn.representation.interactions[-1].use_eqx
     assert not any(
         type(p).__module__.startswith("equivariantx_foundation") for p in host.modules()
@@ -2094,3 +2124,65 @@ def test_bilinear_product_integration(monkeypatch, matrix, experts, shared, agno
         if a is not None:
             torch.testing.assert_close(a, b, atol=1e-8, rtol=1e-8)
     assert model.state_dict().keys() == reference.state_dict().keys()
+
+
+@pytest.mark.parametrize("correlation", [2, 3, 4])
+@pytest.mark.parametrize("kind", ["cgtp", "nl_cgtp"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_independent_product_paths(monkeypatch, correlation, kind, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    kwargs = dict(
+        layer=0,
+        num_layers=2,
+        num_elements=2,
+        Lmax=2,
+        lmax=2,
+        num_channel=2,
+        num_expert=None,
+        num_channel_per_expert=None,
+        target_irreps=o3.Irreps("0e+1o+2e"),
+        irreps_in=o3.Irreps("2x0e+2x1o+2x2e"),
+        correlation=[correlation] * 2,
+        l1l2=None,
+        agnostic=True,
+        parity=False,
+    )
+    monkeypatch.setenv("TACE_USE_EQX", "0")
+    full = PRODUCT[kind](**kwargs)
+    reference = PRODUCT[kind](**kwargs, use_reduced_path=True).to(device)
+    selected = [tp.instructions for tp in reference.aces]
+    assert sum(p.numel() for p in reference.parameters()) < sum(
+        p.numel() for p in full.parameters()
+    )
+    cgtp = CgtpACE(**kwargs, use_reduced_path=True)
+    assert selected == [tp.instructions for tp in cgtp.aces]
+    with pytest.raises(ValueError, match="cannot be combined"):
+        PRODUCT[kind](**kwargs, use_reduced_path=True, instructions=())
+    monkeypatch.setenv("TACE_USE_EQX", "1")
+    module = PRODUCT[kind](**kwargs, use_reduced_path=True).to(device)
+    module.load_state_dict(reference.state_dict(), strict=True)
+    assert selected == [tp.instructions for tp in module.aces]
+    x = (0.2 * torch.randn(3, reference.irreps_in.dim, device=device)).requires_grad_()
+    types = torch.tensor([0, 1, 0], device=device)
+    batch = torch.zeros_like(types)
+
+    def derivatives(model):
+        y = model(x, types, None, batch)
+        inputs = (x, *model.parameters())
+        first = torch.autograd.grad(
+            y.square().sum(), inputs, create_graph=True, allow_unused=True
+        )
+        second = torch.autograd.grad(first[0].square().sum(), inputs, allow_unused=True)
+        return y, first, second
+
+    expected = derivatives(reference)
+    actual = derivatives(module)
+    torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-8)
+    rotation = -o3.rand_matrix()
+    transformed = module(
+        x @ module.irreps_in.D_from_matrix(rotation).to(x).T, types, None, batch
+    )
+    torch.testing.assert_close(
+        transformed, actual[0] @ module.irreps_out.D_from_matrix(rotation).to(x).T
+    )

@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test quaternion rotation coefficients."""
 
 import torch
 from e3nn import o3

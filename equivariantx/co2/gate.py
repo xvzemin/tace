@@ -69,6 +69,7 @@ class Gate(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2
     >>> gate = co2.Gate("2x0e", [torch.tanh], "3x0e", [torch.sigmoid], "3x2m")
     >>> x = co2.Irreps(gate.irreps_in).randn(5, -1)

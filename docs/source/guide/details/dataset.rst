@@ -55,10 +55,6 @@ Graph storage
 * ``lmdb``: construct uncompressed graph shards on disk.
 * ``on_the_fly``: construct neighbors for each requested batch.
 
-Both disk modes automatically read compressed and uncompressed shards, including
-mixed caches. The mode controls new writes; it does not convert existing shards.
-Compression preserves all values and has no separate configuration switch.
-
 .. code-block:: yaml
 
    dataset:
@@ -83,14 +79,19 @@ Positions, cells, floating labels and weights are stored in float64. Atomic
 numbers, edge indices, periodic image indices and fidelity indices are integers.
 The model constructs element features from atomic numbers.
 
-Shards are stored directly in ``shard_dirs``:
+.. dropdown:: Example graph cache layout
 
-.. code-block:: text
+   .. code-block:: text
 
-   graphCache/
-     train_shard<unique-id>_000000.lmdb/
-     train_shard<another-id>_000000.lmdb/
-     valid_shard<unique-id>_000000.lmdb/
+      graphCache/
+        train_shard<unique-id>_000000.lmdb/
+        train_shard<another-id>_000000.lmdb/
+        valid_shard<unique-id>_000000.lmdb/
+
+.. note::
+
+   Both disk modes read compressed and uncompressed shards. Changing the
+   mode affects new writes only; it does not convert an existing cache.
 
 Completed caches load before source files are opened. Sources may therefore be
 moved after graph construction. Saved splits and fidelity assignments are reused;
@@ -102,7 +103,7 @@ fields must match, and fidelity indices must have the same meaning. Adding or
 removing shards invalidates statistics; changing only their location or codec does
 not. Unused labels are omitted during decoding.
 
-Training reads batches directly from LMDB without rebuilding neighbors.
+Training reads batches directly from LMDB. See :ref:`where to place the graph cache <training-graph-cache>`.
 ``cache_size`` sets decoded samples retained per worker; zero disables this cache
 while retaining the operating-system page cache.
 

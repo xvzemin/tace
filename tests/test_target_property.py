@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Data handling, equivariance and training for target properties."""
 
 from copy import deepcopy
@@ -1092,13 +1097,13 @@ def test_direct_hessian_attenuation(device):
 
 def test_hip_pair_live_cg(device, monkeypatch):
     """The fixed-CG program cannot stand in for a live e3nn tensor operand."""
-    from tace.models.spherical.edge_inter import _RowwisePairProduct
+    from tace.models.spherical.edge_inter import RowwisePairProduct
     from tace.models.spherical.paths import generate_paths
 
     monkeypatch.setenv("TACE_USE_OEQ", "0")
     x_ir, y_ir = o3.Irreps("2x1o"), o3.Irreps("1x2e")
     paths, out = generate_paths(o3.Irreps("1o"), x_ir, y_ir)
-    pair = _RowwisePairProduct(x_ir, y_ir, out, paths, shared_weights=False).to(device)
+    pair = RowwisePairProduct(x_ir, y_ir, out, paths, shared_weights=False).to(device)
     original = deepcopy(pair.state_dict())
     name, cg = next((n, b) for n, b in pair.named_buffers() if "_w3j_" in n)
     torch.manual_seed(92)

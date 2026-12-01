@@ -121,6 +121,7 @@ class TensorProduct(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import co2
     >>> tp = co2.TensorProduct(
     ...     "2x1m", "2x1m", "2x2m", [(0, 0, 0, "uuu", True)]

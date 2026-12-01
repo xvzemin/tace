@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Shared symmetry checks and joint training fixtures for O(2) tests."""
 
 import torch
 

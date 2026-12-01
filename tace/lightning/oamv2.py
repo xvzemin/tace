@@ -22,7 +22,6 @@ from equivariantx_foundation.models.tace.tace_oam_xl_v2.training import (
     GradientWorkspace,
 )
 from tace.lightning.lit_model import LightningWrapperModel
-from tace.utils.env import memory_first
 
 
 class OAMLightningModule(LightningWrapperModel):
@@ -92,38 +91,10 @@ class OAMLightningModule(LightningWrapperModel):
             )
         require_tensors((*self.model.parameters(), *self.model.buffers()))
         original = self.model
-        from equivariantx_foundation.models.tace.tace_oam_xl_v2.radial_jet import (
-            supports_degree_jets,
-        )
-
-        stream = (
-            memory_first()
-            and original.readout_fn.representation.radial_basis.widths is not None
-        )
         from equivariantx_foundation import optimize
 
         self.model = optimize(
-            original,
-            family="tace",
-            task="joint_training",
-            backend="cuda",
-            fuse_products=False,
-            radial_mode="stream" if stream else "materialize",
-            angular_mode="cg",
-            product_layout="ir_mul",
-            linear_mode="torch",
-            edge_mode="original" if stream else "scheduled",
-            gradient_schedule="fused",
-            product_mode="packed",
-            compose_products=True,
-            affine_radial=True,
-            padded_batches=True,
-            radial_jets=(
-                not stream
-                and set(self.loss_fn.loss_property)
-                <= {"energy", "forces", "stress", "virials"}
-                and supports_degree_jets(original.readout_fn.representation)
-            ),
+            original, family="tace", task="joint_training", backend="cuda"
         )
         object.__setattr__(self, "canonical_model", original)
         self.training_loss = padded_force_loss(copy.deepcopy(self.loss_fn))

@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Gradient synchronization for models with coordinate derivatives."""
-
 import os
 from contextlib import contextmanager
 

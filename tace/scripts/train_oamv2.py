@@ -3,18 +3,19 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Train TACE-OAM-XL-v2 on all visible CUDA devices."""
-
 import os
 import pickle
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from .train_fast import FIXED_ENVIRONMENT
+
 EXECUTION = {
     "EQX_XL_CG_REGISTER_LIMIT": "255",
     "EQX_XL_CG_ROW_SIZE": "16",
     "EQX_XL_COTANGENT_RESIDENT": "1",
+    "EQX_XL_COMPRESSED_RADIAL": "1",
     "EQX_XL_EDGE_ANGULAR_BLOCK": "1",
     "EQX_XL_LAUNCH_CONTRACT": "1",
     "EQX_XL_LAYOUT_ADJOINTS": "1",
@@ -38,7 +39,7 @@ EXECUTION = {
     "EQX_XL_SOURCE_VJP_REGISTER_LIMIT": "192",
     "EQX_XL_STREAM_ANGULAR_OUTPUTS": "auto",
     "OMP_NUM_THREADS": "4",
-    "PYTORCH_CUDA_ALLOC_CONF": "roundup_power2_divisions:2",
+    "PYTORCH_CUDA_ALLOC_CONF": "roundup_power2_divisions:8",
     "TACE_USE_COMPILE": "1",
     "TACE_USE_CUE": "0",
     "TACE_USE_DENS": "0",
@@ -53,16 +54,19 @@ EXECUTION = {
 
 
 def matches_config(cfg):
-    """Match joint E/F/S execution requirements independently of model size."""
+    """Match the current reduced OAM-v2 model and joint E/F/S training recipe."""
     model = cfg.get("model", {}).get("config", {})
-    if (
-        model.get("_target_") != "tace.models.SphericalTACE"
-        or cfg.get("finetune_from_model")
+    if model.get("_target_") != "tace.models.SphericalTACE" or cfg.get(
+        "finetune_from_model"
     ):
         return False
 
-    inter = model.get("atomic_basis", {})
-    prod = model.get("product_basis", {})
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import (
+        architecture_mismatches,
+    )
+
+    if architecture_mismatches(model):
+        return False
     trainer = cfg.get("trainer", {})
     strategy = trainer.get("strategy")
     loss = cfg.get("loss", {})
@@ -70,16 +74,6 @@ def matches_config(cfg):
     if not (
         model.get("wrapper", {}).get("_target_", "tace.models.TensorModel")
         == "tace.models.TensorModel"
-        and inter.get("type") == "cgtp"
-        and inter.get("scatter_norm") == "cutoff"
-        and prod.get("type") == "nl_cgtp"
-        and prod.get("correlation") == 2
-        and model.get("resnet", {}).get("linear_type") == "identity"
-        and model.get("mlp_type") == "mlp_v2"
-        and model.get("node_embedding", {}).get("type", "linear") == "linear"
-        and model.get("edge_update", {}).get("type", "identity") == "identity"
-        and model.get("edge_embedding", {}).get("type") == "element"
-        and model.get("radial_basis", {}).get("radial_basis") in ("j0", "jn")
         and not model.get("dropout", {}).get("stochastic_depth")
         and not model.get("long_range", {}).get("les", {}).get("enable")
         and not any(
@@ -111,6 +105,8 @@ def matches_config(cfg):
             return False
     configured = misc.get("env") or {}
     for name, expected in EXECUTION.items():
+        if name in FIXED_ENVIRONMENT:
+            continue
         if name in configured and str(configured[name]) != expected:
             return False
         if (
@@ -225,6 +221,7 @@ def configure_environment(*, preserve_existing=False):
     else:
         os.environ.update(EXECUTION)
         os.environ.pop("PYTORCH_ALLOC_CONF", None)
+    os.environ.update(FIXED_ENVIRONMENT)
     os.environ.setdefault("TACE_MEMORY_FIRST", "0")
     os.environ["PATH"] = (
         str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
@@ -237,6 +234,9 @@ def launch(cfg):
     import torch
     from omegaconf import open_dict
 
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import (
+        architecture_mismatches,
+    )
     from equivariantx_foundation.models.tace.tace_oam_xl_v2.precision import (
         validate_environment,
     )
@@ -244,6 +244,9 @@ def launch(cfg):
     from tace.scripts.train import train_from_config
     from tace.utils.precision import resolve_precision
 
+    errors = architecture_mismatches(cfg.model.config)
+    if errors:
+        raise ValueError("Unsupported OAM-v2 architecture: " + ", ".join(errors))
     if cfg.trainer.get("accumulate_grad_batches", 1) != 1:
         raise ValueError("Captured training requires accumulate_grad_batches=1")
     strategy = cfg.trainer.get("strategy")

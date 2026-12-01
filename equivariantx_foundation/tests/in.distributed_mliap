@@ -1,3 +1,4 @@
+# Test distributed ML-IAP forces on a displaced periodic iron cell.
 units metal
 atom_style atomic
 boundary p p p

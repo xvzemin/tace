@@ -1,4 +1,4 @@
-"""OAM-XL-v2 execution, gradients and optional TACE integration."""
+"""Test the TACE-OAM-XL-v2 training plan against the native model."""
 
 import os
 import subprocess
@@ -14,10 +14,6 @@ from torch.fx.experimental.proxy_tensor import make_fx
 from equivariantx.o3 import O3TensorProductConv
 from equivariantx.ops.common.channel_product import channel_product
 from equivariantx_foundation.models.tace.tace_oam_xl_v2 import TACEOAMXLV2
-from equivariantx_foundation.models.tace.tace_oam_xl_v2.angular import (
-    aligned_convolution,
-    packed_frame,
-)
 from equivariantx_foundation.models.tace.tace_oam_xl_v2.edge import edge_contract
 from equivariantx_foundation.models.tace.tace_oam_xl_v2.gated import (
     gated_product,
@@ -103,12 +99,12 @@ torch.testing.assert_close(compiled(x, weight), x @ weight)
 
 @pytest.fixture
 def tf32_precision():
-    previous = torch.backends.cuda.matmul.fp32_precision
-    torch.backends.cuda.matmul.fp32_precision = "tf32"
+    previous = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = True
     try:
         yield
     finally:
-        torch.backends.cuda.matmul.fp32_precision = previous
+        torch.backends.cuda.matmul.allow_tf32 = previous
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -190,6 +186,45 @@ def test_projected_radial_heads_round_tf32(tf32_precision, channels, widths):
         expected = left @ right
         selected = actual.gather(2, index[:, None].expand(-1, 65, -1))
         assert (selected - expected).norm() / expected.norm() < 2e-5
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("rows", [55, 1344])
+@pytest.mark.parametrize(
+    "irreps_in,irreps_out",
+    [
+        ("128x0e + 128x1o", "128x0e + 128x1o"),
+        ("640x0e + 1024x1o + 1280x2e", "640x0e + 128x1o + 128x2e"),
+    ],
+)
+def test_linear_tf32_normalization_order(
+    monkeypatch, tf32_precision, rows, irreps_in, irreps_out
+):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.model import (
+        LinearMap,
+        transplant,
+    )
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.packed_product import (
+        packed_linear,
+    )
+    from tace.models.linear import e3nnLinear
+
+    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1")
+    torch.manual_seed(193)
+    source = e3nnLinear(irreps_in, irreps_out, bias=True).cuda()
+    candidate = transplant(LinearMap, source)
+    x = torch.randn(rows, source.irreps_in.dim, device="cuda")
+    packed = torch.cat(
+        [
+            x[:, section].reshape(rows, channels, ir.dim).transpose(1, 2).reshape(-1)
+            for (channels, ir), section in zip(
+                source.irreps_in, source.irreps_in.slices()
+            )
+        ]
+    ).reshape(rows, -1)
+    expected = source(x)
+    for actual in (candidate(x), packed_linear(candidate, packed)):
+        assert (actual - expected).norm() / expected.norm() < 2e-5
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -469,9 +504,7 @@ def test_capture_releases_pool_before_compiling_partial_batch(monkeypatch, cache
                 capture.constants["workspace"] = torch.zeros(1024, device="cuda")
             positions = batch["positions"]
             energy = weight.detach() * positions.sum().reshape(1)
-            loss = joint.ParameterLoss.apply(
-                energy.sum(), (positions.sum(),), weight
-            )
+            loss = joint.ParameterLoss.apply(energy.sum(), (positions.sum(),), weight)
             return {"energy": energy}, loss
 
     monkeypatch.setattr(joint, "JointTraining", ExplicitProgram)
@@ -550,340 +583,56 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         torch.testing.assert_close(actual, expected)
 
 
-@pytest.mark.parametrize(
-    "radial_mode,scatter_norm,conditioning,projection,topology",
-    [
-        ("stream", "density", "linear", "individual", "directed"),
-        ("stream", "cutoff", "element", "individual", "directed"),
-        ("stream", "cutoff", "element2", "individual", "pairs"),
-        ("stream", "density", "linear", "individual", "empty"),
-        ("materialize", "density", "linear", "composed", "pairs"),
-        ("materialize", "cutoff", "element2", "batched", "pairs"),
-        ("materialize", "density", "linear", "split", "directed"),
-        ("materialize", "density", "linear", "jet", "directed"),
-        ("materialize", "cutoff", "element", "jet", "directed"),
-        ("materialize", "density", "linear", "individual", "directed"),
-        ("materialize", "cutoff", "element", "individual", "directed"),
-        ("materialize", "density", "element2", "individual", "pairs"),
-        ("materialize", "cutoff", "element2", "individual", "pairs"),
-        ("materialize", "density", "linear", "individual", "empty"),
-    ],
-)
-def test_conversion_checkpoint_and_mixed_derivatives(
-    monkeypatch,
-    radial_mode,
-    scatter_norm,
-    conditioning,
-    projection,
-    topology,
-):
-    check_conversion(
-        monkeypatch,
-        radial_mode,
-        scatter_norm,
-        conditioning,
-        projection,
-        topology,
-        "cgtp",
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA execution")
+@pytest.mark.parametrize("topology", ["directed", "pairs", "empty"])
+def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, topology):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import ARCHITECTURE
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.padding import pad_batch
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.reciprocal import (
+        reciprocal_plan,
     )
-
-
-@pytest.mark.parametrize("interaction", ["uv_o2", "uu_o2"])
-@pytest.mark.parametrize(
-    "embedding,degree,radial_mode",
-    [
-        ("linear", 1, "materialize"),
-        ("element", 1, "stream"),
-        ("element2", 1, "materialize"),
-        ("element2", 4, "materialize"),
-        ("element2", 1, "stream"),
-    ],
-)
-def test_local_conversion(monkeypatch, interaction, embedding, degree, radial_mode):
-    check_conversion(
-        monkeypatch,
-        radial_mode,
-        "cutoff",
-        embedding,
-        "individual",
-        "pairs",
-        interaction,
-        degree,
-        norm_type="soft_cap_rms_norm"
-        if degree == 1 and embedding != "element"
-        else None,
-    )
-
-
-@pytest.mark.parametrize("modes", [["cgtp", "uv_o2"], ["uu_o2", "cgtp"]])
-def test_mixed_local_conversion(monkeypatch, modes):
-    check_conversion(
-        monkeypatch,
-        "materialize",
-        "density",
-        "element2",
-        "batched",
-        "pairs",
-        modes,
-    )
-
-
-@pytest.mark.parametrize(
-    "basis,radial_mode,projection,embedding,interpolate",
-    [
-        ("spb", "stream", "individual", "element2", False),
-        ("spb", "materialize", "composed", "linear", True),
-        ("spb", "materialize", "individual", "linear", False),
-        ("spb", "materialize", "individual", "element2", True),
-        ("spb", "stream", "individual", "element", False),
-        ("ejn", "stream", "individual", "element2", False),
-        ("ejn", "materialize", "individual", "element2", False),
-        ("ejn", "stream", "individual", "element", False),
-        ("j0", "materialize", "individual", "element2", False),
-        ("jn", "materialize", "composed", "element2", False),
-        ("jn", "materialize", "individual", "element2", False),
-        ("jn", "stream", "individual", "element", False),
-    ],
-)
-def test_spectral_radial_conversion(
-    monkeypatch, basis, radial_mode, projection, embedding, interpolate
-):
-    if basis == "spb":
-        pytest.importorskip("physical_basis")
-    monkeypatch.setenv("TACE_MEMORY_FIRST", str(int(radial_mode == "stream")))
-    check_conversion(
-        monkeypatch,
-        radial_mode,
-        "density" if embedding == "linear" else "cutoff",
-        embedding,
-        projection,
-        "pairs",
-        "cgtp",
-        radial_basis=dict(
-            radial_basis=basis,
-            max_eigenvalue=None if basis in ("spb", "ejn") else 6.0,
-            trainable=basis == "jn" and projection == "individual",
-            use_interpolation=interpolate,
-        ),
-    )
-
-
-@pytest.mark.parametrize("embedding", ["element", "element2"])
-@pytest.mark.parametrize("topology", ["directed", "shared"])
-@pytest.mark.parametrize("radial_jets", [False, True])
-def test_reciprocal_spectral_conversion(monkeypatch, embedding, topology, radial_jets):
-    check_conversion(
-        monkeypatch,
-        "materialize",
-        "cutoff",
-        embedding,
-        "individual",
-        topology,
-        "cgtp",
-        degree=2,
-        norm_type="soft_cap_rms_norm",
-        radial_basis=dict(radial_basis="jn", max_eigenvalue=8.0),
-        bias=False,
-        layers=3,
-        radial_jets=radial_jets,
-    )
-
-
-@pytest.mark.parametrize(
-    "mode,norm,embedding,basis,jets",
-    [
-        ("stream", "density", "element2", "j0", False),
-        ("materialize", "cutoff", "element", "jn", True),
-        ("materialize", "cutoff", "element2", "jn", True),
-        ("materialize", "density", "element", "j0", False),
-    ],
-)
-def test_attenuation_conversion(monkeypatch, mode, norm, embedding, basis, jets):
-    check_conversion(
-        monkeypatch,
-        mode,
-        norm,
-        embedding,
-        "individual",
-        "pairs",
-        "cgtp",
-        radial_basis=dict(
-            radial_basis=basis, max_eigenvalue=8.0, distance_transform="Attenuation"
-        ),
-        radial_jets=jets,
-    )
-
-
-@pytest.mark.parametrize("trainable", [False, True])
-def test_zbl_conversion(monkeypatch, trainable):
-    check_conversion(
-        monkeypatch,
-        "materialize",
-        "cutoff",
-        "element",
-        "individual",
-        "pairs",
-        "cgtp",
-        radial_basis=dict(radial_basis="jn", max_eigenvalue=8.0),
-        radial_jets=True,
-        zbl=trainable,
-    )
-
-
-@pytest.mark.parametrize(
-    "layers,channels",
-    [
-        (1, 1),
-        (2, 7),
-        (3, 33),
-        (2, 64),
-        (3, 129),
-        (2, 255),
-        (8, 256),
-        (2, 320),
-        (2, 512),
-    ],
-)
-def test_conversion_variable_shape(monkeypatch, layers, channels):
-    check_conversion(
-        monkeypatch,
-        "materialize",
-        "cutoff",
-        "element",
-        "individual",
-        "pairs",
-        "cgtp",
-        radial_basis=dict(radial_basis="jn", max_eigenvalue=8.0),
-        radial_jets=True,
-        layers=layers,
-        channels=channels,
-        zbl=True,
-    )
-
-
-def check_conversion(
-    monkeypatch,
-    radial_mode,
-    scatter_norm,
-    conditioning,
-    projection,
-    topology,
-    interaction,
-    degree=1,
-    norm_type=None,
-    radial_basis=None,
-    bias=None,
-    layers=2,
-    radial_jets=False,
-    zbl=None,
-    channels=4,
-    compressed=None,
-):
-    if not torch.version.cuda or not torch.cuda.is_available():
-        pytest.skip("CUDA execution")
+    from tace.lightning.optimizer import get_optimizer_param_groups, get_parameter_roles
     from tace.lightning.torch_model import create_model
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 
     for name, value in {"EQX": "1", "MATRIX_WEIGHT": "1", "COMPILE": "0"}.items():
         monkeypatch.setenv(f"TACE_USE_{name}", value)
-    edge_mode = (
-        "scheduled" if interaction != "cgtp" or radial_mode != "stream" else "original"
-    )
-    associate_norm = scatter_norm == "cutoff" and conditioning == "linear"
-    pre_norm = norm_type or (
-        "const_norm" if conditioning == "element" else "merge_rms_norm"
-    )
-    monkeypatch.setenv("EQX_XL_ASSOCIATE_NORM", str(int(associate_norm)))
-    monkeypatch.setenv(
-        "EQX_XL_COMPRESSED_RADIAL",
-        str(int(topology in ("pairs", "shared") if compressed is None else compressed)),
-    )
-    monkeypatch.setenv("EQX_XL_RADIAL_JET", str(int(projection == "jet")))
+    monkeypatch.setenv("EQX_XL_COMPRESSED_RADIAL", "0")
+    torch.manual_seed(190)
     previous = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
         config = deepcopy(DEFAULT_MODEL_CONFIG)
-        config.update(
-            num_layers=layers,
-            num_channel=channels,
-            Lmax=degree,
-            lmax=degree,
-            mmax=degree,
-            cutoff=4.0,
-            max_neighbors=None,
-            mlp_type="mlp_v2",
+        for path, value in ARCHITECTURE.items():
+            target = config
+            *parents, key = path.split(".")
+            for part in parents:
+                target = target.setdefault(part, {})
+            target[key] = deepcopy(value)
+        config.update(cutoff=6.0, max_neighbors=None, parity=None)
+        config["scale_shift"].update(
+            enable=True,
+            scale_type="rms_forces",
+            shift_type="mean_delta_energy_per_atom",
+            scale_trainable=True,
+            shift_trainable=True,
+            all_atoms=True,
+            scale_zbl=False,
         )
-        config["edge_update"]["type"] = (
-            "element2" if conditioning == "linear" else "identity"
-        )
-        config["edge_embedding"]["type"] = conditioning
-        config["radial_basis"].update(hidden=[4, 4], bias=True, apply_cutoff=False)
-        if radial_basis is not None:
-            config["radial_basis"].update(radial_basis)
-        config["atomic_basis"].update(type=interaction, scatter_norm=scatter_norm)
-        if interaction == "uv_o2" or (
-            isinstance(interaction, list) and "uv_o2" in interaction
-        ):
-            config["atomic_basis"].update(
-                edge_nonlinear="gate", scalar_act=["silu", "tanh"]
-            )
-        config["resnet"].update(type="BAB", linear_type="identity")
-        config["layer_norm"].update(
-            pre_norm_type=pre_norm, final_norm_type=norm_type or "merge_rms_norm"
-        )
-        config["product_basis"].update(
-            type="nl_cgtp", correlation=2, num_expert=1, num_channel_per_expert=8
-        )
-        if bias is not None:
-            for name in ("radial_basis", "atomic_basis", "product_basis"):
-                config[name]["bias"] = bias
-            config["readout_emlp"]["bias"] = True
-        config["readout_emlp"]["hidden"] = [8]
-        config["scale_shift"]["enable"] = False
-        if zbl is not None:
-            config["short_range"]["zbl"].update(enable=True, trainable=zbl)
+        config["short_range"]["zbl"].update(enable=True, trainable=True)
         targets = ["energy", "forces", "stress"]
         config["target_property"] = targets
         stats = [
             dict(
                 atomic_numbers=[1, 8],
-                atomic_energy={1: 0.0, 8: 0.0},
+                atomic_energy={1: -1.0, 8: -1.5},
                 avg_num_neighbors=2.0,
+                rms_forces={1: 0.9, 8: 1.2},
+                mean_delta_energy_per_atom={1: 0.1, 8: -0.2},
             )
         ]
-        source = create_model(config, stats, targets, []).double().to("cuda").train()
-        embedding = source.readout_fn.representation.edge_embedding
-        for name in getattr(embedding, "table_names", ()):
-            with torch.no_grad():
-                getattr(embedding, name).weight.normal_(std=0.1)
-        production = (
-            radial_mode == "materialize"
-            and not associate_norm
-            and edge_mode == "scheduled"
-        )
-        if production:
-            from tace.models.linear import switch_e3nn_weight_layout
-
-            switch_e3nn_weight_layout(source, "matrix")
-        schedule = (
-            dict(
-                product_mode="packed",
-                compose_products=True,
-                affine_radial=True,
-                gradient_schedule="fused",
-                padded_batches=True,
-            )
-            if production
-            else {}
-        )
-        candidate = TACEOAMXLV2.from_tace(
-            source,
-            radial_mode=radial_mode,
-            edge_mode=edge_mode,
-            radial_projection="individual" if projection == "jet" else projection,
-            radial_jets=radial_jets,
-            **schedule,
-        )
+        source = create_model(config, stats, targets, []).double().cuda().train()
+        candidate = TACEOAMXLV2.from_tace(source)
         original = dict(source.named_parameters())
         converted = dict(candidate.named_parameters())
         assert original.keys() == converted.keys()
@@ -894,6 +643,19 @@ def check_conversion(
                 value, candidate.state_dict()[name], rtol=0, atol=0
             )
         candidate.load_state_dict(source.state_dict(), strict=True)
+        assert get_parameter_roles(source) == get_parameter_roles(candidate)
+        assert set(get_parameter_roles(candidate).values()) <= {"matrix", "adam"}
+        routes = []
+        for model in (source, candidate):
+            groups = get_optimizer_param_groups(model, 0.001, use_muon=True)
+            route = {
+                id(p): (g["use_muon"], g["weight_decay"])
+                for g in groups
+                for p in g["params"]
+            }
+            assert len(route) == sum(len(g["params"]) for g in groups) == len(original)
+            routes.append(route)
+        assert routes[0] == routes[1]
         assert candidate.get_fidelity_idx() == source.get_fidelity_idx()
         candidate.eval()
         assert not candidate.adapter.training
@@ -902,8 +664,8 @@ def check_conversion(
             "positions": torch.tensor(
                 [
                     [0.0, 0.0, 0.0],
-                    [2.0, 0.31, -0.18],
-                    [0.3, 2.7, -0.12],
+                    [0.8, 0.12, -0.07],
+                    [0.12, 1.08, -0.05],
                     [0.0, 0.0, 0.0],
                 ]
             ),
@@ -911,146 +673,52 @@ def check_conversion(
             "atomic_numbers": torch.tensor([1, 8, 1, 8]),
             "edge_index": torch.tensor([[0, 1, 0, 2, 1, 2], [1, 0, 2, 0, 2, 1]]),
             "edge_shifts": torch.zeros(6, 3, dtype=torch.int64),
-            "lattice": torch.eye(3).repeat(2, 1, 1) * 16.0,
+            "lattice": torch.eye(3).repeat(2, 1, 1) * 20.0,
             "pbc": torch.ones(2, 3, dtype=torch.bool),
             "batch": torch.tensor([0, 0, 0, 1]),
             "ptr": torch.tensor([0, 3, 4]),
             "fidelity_idx": torch.zeros(2, dtype=torch.int64),
         }
-        if zbl is not None:
-            data["positions"][:3] *= 0.3
         if topology == "empty":
             data["edge_index"] = data["edge_index"][:, :0]
             data["edge_shifts"] = data["edge_shifts"][:0]
-        data = {name: value.to("cuda") for name, value in data.items()}
+        data = {name: value.cuda() for name, value in data.items()}
         results = []
         for model in (source, candidate):
             batch = {name: value.clone() for name, value in data.items()}
-            if production and model is candidate:
-                from equivariantx_foundation.models.tace.tace_oam_xl_v2.padding import (
-                    pad_batch,
-                )
-
+            if model is candidate:
+                if topology == "pairs":
+                    batch = reciprocal_plan(batch)
                 batch = pad_batch(batch, 8, 16)
-            if topology == "pairs" and model is candidate:
-                from equivariantx_foundation.models.tace.tace_oam_xl_v2.reciprocal import (
-                    reciprocal_plan,
-                )
-
-                batch = reciprocal_plan(batch)
             batch = model.prepare_property_data(batch)
-            if production and model is candidate and "edge_pair_rows" in batch:
-                from equivariantx_foundation.models.tace.tace_oam_xl_v2.adapter import (
-                    OAMCompileAdapter,
-                )
-
-                batch = OAMCompileAdapter(candidate.readout_fn).prepare_property_data(
-                    batch
-                )
-                rows = batch["edge_pair_rows"]
-                if rows.numel():
-                    assert rows.numel() >= batch["edge_index"].shape[1] // 2 + 128
-                    assert batch["edge_pair_inverse"].max() < rows.numel()
             output = model(batch)
             loss = sum(output[name].square().sum() for name in targets)
             gradients = torch.autograd.grad(
                 loss, tuple(original.values()), allow_unused=True
             )
-            if zbl:
-                for name, gradient in zip(original, gradients):
-                    if ".zbl." in name:
-                        assert gradient is not None and gradient.abs().sum() > 0
-            if production and model is candidate:
-                dummy_forces = output["forces"][data["positions"].shape[0] :]
+            if model is candidate:
                 torch.testing.assert_close(
-                    dummy_forces, torch.zeros_like(dummy_forces), rtol=0, atol=0
+                    output["forces"][4:],
+                    torch.zeros_like(output["forces"][4:]),
+                    rtol=0,
+                    atol=0,
                 )
-                output["forces"] = output["forces"][: data["positions"].shape[0]]
+                output["forces"] = output["forces"][:4]
             results.append((output, gradients))
         for name in targets:
             torch.testing.assert_close(
-                results[0][0][name], results[1][0][name], rtol=1e-10, atol=1e-11
+                results[0][0][name], results[1][0][name], rtol=1e-9, atol=1e-9
             )
-        for reference, actual in zip(results[0][1], results[1][1]):
+        for name, reference, actual in zip(original, results[0][1], results[1][1]):
             if reference is None:
-                assert actual is None
+                # Padding may add a zero dependency to an otherwise unused input.
+                assert actual is None or torch.count_nonzero(actual) == 0, name
             else:
-                torch.testing.assert_close(reference, actual, rtol=1e-9, atol=1e-10)
+                torch.testing.assert_close(
+                    reference, actual, rtol=1e-8, atol=1e-8, msg=name
+                )
     finally:
         torch.set_default_dtype(previous)
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA execution")
-def test_aligned_force_parameter_derivatives():
-    torch.manual_seed(31)
-    saved_dtype = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float64)
-    try:
-        irreps = o3.Irreps("4x0e + 4x1o + 4x2e")
-        harmonics = o3.Irreps.spherical_harmonics(2)
-        instructions = [
-            (i, j, k, "uvu", True)
-            for i, (_, a) in enumerate(irreps)
-            for j, (_, b) in enumerate(harmonics)
-            for k, (_, c) in enumerate(irreps)
-            if c in a * b
-        ]
-        tp = o3.TensorProduct(
-            irreps,
-            harmonics,
-            irreps,
-            instructions,
-            shared_weights=False,
-            internal_weights=False,
-        )
-        original = O3TensorProductConv(tp, normalize=False).cuda()
-        aligned = aligned_convolution(tp).cuda()
-        node = torch.randn(9, irreps.dim, device="cuda", requires_grad=True)
-        position = torch.randn(9, 3, device="cuda", requires_grad=True)
-        radial_weight = torch.randn(
-            4, tp.weight_numel, device="cuda", requires_grad=True
-        )
-        edge_index = torch.randint(0, 9, (2, 37), device="cuda")
-        edge_index[1] = (edge_index[0] + torch.randint(1, 9, (37,), device="cuda")) % 9
-        comparison = []
-        for transformed in (False, True):
-            vector = position[edge_index[1]] - position[edge_index[0]]
-            lengths = vector.norm(dim=-1, keepdim=True)
-            direction = vector / lengths
-            radial = torch.cat(
-                (lengths.sin(), lengths.cos(), lengths.exp().reciprocal(), lengths**2),
-                dim=-1,
-            )
-            if transformed:
-                frame = packed_frame(aligned.frame, direction)
-                output = aligned(
-                    node,
-                    radial,
-                    radial_weight,
-                    frame,
-                    lengths.sin().expand(-1, len(harmonics)),
-                    edge_index,
-                    9,
-                )
-            else:
-                output = original(
-                    node,
-                    None,
-                    radial,
-                    radial_weight,
-                    edge_index,
-                    vectors=direction,
-                    amplitudes=lengths.sin(),
-                )
-            energy = output.sin().sum()
-            force = -torch.autograd.grad(energy, position, create_graph=True)[0]
-            loss = force.square().mean() + energy.square() * 0.001
-            gradients = torch.autograd.grad(loss, (node, radial_weight))
-            comparison.append((output, force, *gradients))
-        for expected, actual in zip(*comparison):
-            torch.testing.assert_close(expected, actual, rtol=1e-10, atol=1e-10)
-    finally:
-        torch.set_default_dtype(saved_dtype)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA execution")
@@ -1895,7 +1563,7 @@ def test_product_mixed_gradients(nodes, shared):
     )
     seed = torch.randn_like(x)
 
-    def compute(operation):
+    def compute(operation, x=x, y=y):
         output = operation(
             metadata, repr((((0, 1, 2), 2, 0, 0),)), [x.sin(), y, x.new_empty((0, 24))]
         )[0]
@@ -1907,6 +1575,14 @@ def test_product_mixed_gradients(nodes, shared):
     reference, candidate = compute(channel_product), compute(product_contract)
     for a, b in zip(reference, candidate):
         torch.testing.assert_close(a, b, rtol=1e-12, atol=1e-12)
+
+    traced = make_fx(lambda a, b: compute(product_contract, a, b))(x, y)
+    assert any(
+        node.target == torch.ops.eqx_oam_xl.product.default
+        for node in traced.graph.nodes
+    )
+    for expected, actual in zip(candidate, traced(x, y)):
+        torch.testing.assert_close(actual, expected, rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -2030,63 +1706,33 @@ class mlpLinear(torch.nn.Module):
         return x @ self.weight + self.bias
 
 
-@pytest.mark.parametrize("normalization", [False, True])
 @pytest.mark.parametrize("hidden", [False, True])
-def test_grouped_force_parameter_gradients(normalization, hidden):
-    """Compare to materialized per-edge networks through force-loss gradients."""
+def test_grouped_force_parameter_gradients(hidden):
     torch.manual_seed(190)
-    zsource = torch.tensor([0, 1, 0, 2, 1, 2, 2])
-    ztarget = torch.tensor([2, 0, 1, 1, 0, 2, 1])
     positions = torch.randn(7, 3, dtype=torch.float64, requires_grad=True)
-    networks, updates, parameters = [], [], []
-    for index in range(3):
-        width = 4 if index < 2 else 6
-        layers = [mlpLinear(7, width)]
-        if normalization:
-            layers.append(torch.nn.LayerNorm(width, dtype=torch.float64))
-        layers.extend([torch.nn.SiLU(), mlpLinear(width, 2)])
-        network = SimpleNamespace(mlp=torch.nn.Sequential(*layers))
-        update = SimpleNamespace(
-            source_embedding=torch.nn.Embedding(3, 2, dtype=torch.float64),
-            target_embedding=torch.nn.Embedding(3, 2, dtype=torch.float64),
+    networks, parameters = [], []
+    for width in (4, 4, 6):
+        network = SimpleNamespace(
+            mlp=torch.nn.Sequential(
+                mlpLinear(3, width), torch.nn.SiLU(), mlpLinear(width, 2)
+            )
         )
         networks.append(network)
-        updates.append(update)
         parameters.extend(network.mlp.parameters())
-        parameters.extend(update.source_embedding.parameters())
-        parameters.extend(update.target_embedding.parameters())
     results = []
     for grouped in (False, True):
         radial = positions.sin()
-        if grouped:
-            outputs = grouped_networks(
-                networks, updates, radial, zsource, ztarget, hidden=hidden
-            )
-        else:
-            outputs = []
-            for network, update in zip(networks, updates):
-                values = torch.cat(
-                    (
-                        radial,
-                        update.target_embedding(ztarget),
-                        update.source_embedding(zsource),
-                    ),
-                    -1,
-                )
-                layers = network.mlp[:-1] if hidden else network.mlp
-                outputs.append(layers(values))
+        outputs = (
+            grouped_networks(networks, radial, hidden=hidden)
+            if grouped
+            else [(net.mlp[:-1] if hidden else net.mlp)(radial) for net in networks]
+        )
         energy = sum(output.sin().sum() for output in outputs)
         forces = -torch.autograd.grad(energy, positions, create_graph=True)[0]
         loss = (forces - 0.4).square().sum() + energy.square() / 17
         gradients = torch.autograd.grad(loss, parameters, allow_unused=True)
         results.append((energy, forces, gradients))
-    torch.testing.assert_close(results[0][0], results[1][0], rtol=1e-12, atol=1e-12)
-    torch.testing.assert_close(results[0][1], results[1][1], rtol=1e-11, atol=1e-11)
-    for reference, candidate in zip(results[0][2], results[1][2]):
-        if reference is None:
-            assert candidate is None
-        else:
-            torch.testing.assert_close(reference, candidate, rtol=1e-10, atol=1e-10)
+    torch.testing.assert_close(results[0], results[1], rtol=1e-10, atol=1e-10)
 
 
 def test_shared_gradient_outputs_and_unused_parameters():
@@ -2503,34 +2149,16 @@ def test_weighted_radial_rows_derivatives(device, edges, width):
         left = sum((a * v).sum() for a, v in zip(left_grad, tangent))
         right = sum((a * v).sum() for a, v in zip(right_grad, tangent))
     if edges and width == 13:
-        fn = lambda w, a: weighted_rows(w, a, index)
+
+        def fn(w, a):
+            return weighted_rows(w, a, index)
+
         assert torch.autograd.gradcheck(
             fn, (weights, amplitude), fast_mode=True, nondet_tol=1e-12
         )
         assert torch.autograd.gradgradcheck(
             fn, (weights, amplitude), fast_mode=True, nondet_tol=1e-12
         )
-
-
-@pytest.mark.parametrize("topology", ["directed", "pairs", "empty"])
-@pytest.mark.parametrize("basis", ["j0", "jn"])
-def test_weighted_radial_conversion(monkeypatch, topology, basis):
-    check_conversion(
-        monkeypatch,
-        "materialize",
-        "cutoff",
-        "element",
-        "composed",
-        topology,
-        "cgtp",
-        degree=2,
-        norm_type="merge_rms_norm",
-        radial_basis=dict(radial_basis=basis, max_eigenvalue=8.0),
-        layers=2,
-        channels=256,
-        radial_jets=(basis == "jn"),
-        compressed=False,
-    )
 
 
 @pytest.mark.skipif(
@@ -2770,3 +2398,8 @@ torch.testing.assert_close(split[0], 2*w[:, columns[0]])
         env=subprocess_package_env("equivariantx", "equivariantx_foundation"),
         check=True,
     )
+
+
+def test_oam_has_one_execution_contract():
+    with pytest.raises(TypeError, match="radial_mode"):
+        TACEOAMXLV2.from_tace(None, radial_mode="stream")

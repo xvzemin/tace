@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 import os
 import subprocess
 import sys
@@ -1843,3 +1848,68 @@ def test_lightning_gradient_clipping_public_contract():
         p.grad.fill_(value)
         assert clip_gradient_norm(iter([p]), 2.0, return_norm=False) is None
         torch.testing.assert_close(p.grad, clipped)
+
+
+@pytest.mark.parametrize("elements,experts", [(None, None), (3, None), (3, 2)])
+def test_muon_linear_matrices_are_independent(elements, experts):
+    from tace.lightning.optimizer import get_optimizer_param_groups
+    from tace.models.linear import e3nnElementLinear, e3nnLinear, e3nnMoEElementLinear
+
+    kwargs = {"use_matrix_weight": "1"}
+    kind = e3nnLinear
+    if elements is not None:
+        kwargs["num_elements"] = elements
+        kind = e3nnElementLinear
+    if experts is not None:
+        kwargs["num_experts"] = experts
+        kind = e3nnMoEElementLinear
+    model = kind("4x0e+4x1o", "8x0e+8x1o", **kwargs).float()
+    groups = get_optimizer_param_groups(model, 0.001, use_muon=True)
+    selected = [p for g in groups if g["use_muon"] for p in g["params"]]
+    assert {id(p) for p in selected} == {id(p) for p in model.weight}
+    assert all(g["muon_mode"] == "slice" for g in groups if g["use_muon"])
+    separate = [
+        torch.nn.Parameter(row.detach().clone())
+        for p in selected
+        for row in p.reshape(-1, *p.shape[-2:])
+    ]
+    grouped = HybridMuonOptimizer(groups, lr=0.003)
+    reference = HybridMuonOptimizer(
+        [{"params": separate, "use_muon": True, "weight_decay": 0.001}], lr=0.003
+    )
+    torch.manual_seed(190)
+    for step in range(2):
+        offset = 0
+        for p in selected:
+            p.grad = torch.randn_like(p)
+            for gradient in p.grad.reshape(-1, *p.shape[-2:]):
+                separate[offset].grad = gradient.clone()
+                offset += 1
+        grouped.step()
+        reference.step()
+        offset = 0
+        for p in selected:
+            assert "momentum_buffer" in grouped.state[p]
+            for value in p.reshape(-1, *p.shape[-2:]):
+                torch.testing.assert_close(
+                    value, separate[offset], rtol=1e-6, atol=1e-6
+                )
+                offset += 1
+
+
+def test_oam_linear_keeps_optimizer_role():
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.model import (
+        LinearMap,
+        transplant,
+    )
+    from tace.lightning.optimizer import get_optimizer_param_groups, get_parameter_roles
+    from tace.models.linear import e3nnLinear
+
+    source = e3nnLinear("4x0e+4x1o", "8x0e+6x1o", use_matrix_weight="1")
+    candidate = transplant(LinearMap, source)
+    assert get_parameter_roles(source) == get_parameter_roles(candidate)
+    for model in (source, candidate):
+        groups = get_optimizer_param_groups(model, 0.001, use_muon=True)
+        routes = {id(p): g["use_muon"] for g in groups for p in g["params"]}
+        assert all(routes[id(p)] for p in model.weight)
+        assert not routes[id(model.bias)]

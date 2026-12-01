@@ -83,6 +83,8 @@ def uniform_cubic_spline(x, coefficients, step, *, backend=None):
 
     Examples
     --------
+    >>> import torch
+    >>> from equivariantx.nn import uniform_cubic_spline
     >>> uniform_cubic_spline(torch.zeros(3), torch.ones(2, 4, 5), 0.5).shape
     torch.Size([3, 5])
     """

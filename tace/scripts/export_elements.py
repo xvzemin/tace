@@ -10,6 +10,7 @@ from pathlib import Path
 
 import torch
 
+from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
 from tace.dataset.element import atomic_numbers, chemical_symbols
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.adapter import TensorModel
@@ -124,6 +125,8 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
     modules = dict(model.named_modules())
     for name, module in selected.named_modules():
         original = modules[name]
+        if isinstance(module, (MergeLayerNorm, MergeRmsNorm)):
+            module.block_weights = original.block_weights
         if isinstance(module, (e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear)):
             switch_e3nn_weight_layout(
                 module, "matrix" if original.use_matrix_weight else "flat"

@@ -774,13 +774,13 @@ def test_hip_pair_table_free_joint_keeps_rowwise(monkeypatch):
     from e3nn import o3
     from torch.fx.experimental.proxy_tensor import make_fx
 
-    from tace.models.spherical.edge_inter import _RowwisePairProduct
+    from tace.models.spherical.edge_inter import RowwisePairProduct
     from tace.models.spherical.paths import generate_paths
 
     monkeypatch.setenv("TACE_USE_OEQ", "0")
     x_ir, y_ir = o3.Irreps("4x1o"), o3.Irreps("1x0e")
     paths, out = generate_paths(o3.Irreps("1o"), x_ir, y_ir)
-    pair = _RowwisePairProduct(x_ir, y_ir, out, paths, shared_weights=False).cuda()
+    pair = RowwisePairProduct(x_ir, y_ir, out, paths, shared_weights=False).cuda()
     names, buffers = zip(*pair.named_buffers(), strict=True)
     assert not any("_w3j_" in name for name in names)
     args = tuple(

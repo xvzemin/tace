@@ -1,16 +1,11 @@
 optimizer
 =========
 
-Any optimizer supported by PyTorch or third party can be used.
-
-.. note::
-
-   The safest choice is to use Adam or AdamW. Although newer optimizers such as
-   Muon and SOAP may improve convergence speed and in-domain accuracy, they can
-   potentially reduce the model's extrapolation ability.
-
-Example
--------
+Set ``optimizer._target_`` to the optimizer class and supply its arguments,
+such as ``lr`` and ``weight_decay``. The base configuration uses
+`AdamW <https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html>`__.
+For the hybrid Muon configuration, see the
+`3BPA example <https://github.com/xvzemin/tace/blob/main/example/train/benchmark/3BPA/o3_muon.yaml>`__.
 
 .. yaml-config:: ../../../../example/train/TACE/tace.yaml
    :path: optimizer

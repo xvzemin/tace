@@ -167,6 +167,7 @@ class GeneralizedContraction(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx.o3 import GeneralizedContraction
     >>> op = GeneralizedContraction("2x1o", [[(0, 0, "1e")]], backend="torch")
     >>> op(torch.randn(4, 6), torch.randn(4, 6))[-1].shape

@@ -453,6 +453,8 @@ def test_real_two_rank_owner_energy_and_ghost_forces(tmp_path, monkeypatch, basi
 
     for name in ("TACE_USE_EQX", "TACE_USE_OEQ", "TACE_USE_CUE", "TACE_USE_LUNA"):
         monkeypatch.setenv(name, "0")
+    if basis in ("mixed_o2", "rotary"):
+        monkeypatch.setenv("TACE_MEMORY_FIRST", "1")
     torch.set_default_dtype(torch.float32)
     model = potential(basis)
     export_distributed(model, tmp_path / "regional.pt")

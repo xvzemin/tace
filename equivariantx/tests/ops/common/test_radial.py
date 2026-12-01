@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test radial convolution weights, interpolation and derivatives."""
 
 import pytest
 import torch
@@ -15,6 +15,67 @@ from equivariantx.ops.common.radial import (
     radial_parts,
     radial_reference,
 )
+
+
+@pytest.mark.parametrize("method", ["spline", "sample"])
+@pytest.mark.parametrize(("cutoff", "intervals"), [(1.0, 8), (0.72, 7)])
+def test_frozen_conv_weights(method, cutoff, intervals, device, double_precision):
+    from equivariantx.nn import SampleConvWeights, SplineConvWeights
+    from equivariantx.nn.conv_weights import fit_conv_weights
+
+    def curve(r):
+        return torch.stack((r.sin(), r.cos(), (3 * r).sin(), r * r, (2 * r).exp()), -1)
+
+    is_sample = method == "sample"
+    buffers = fit_conv_weights(
+        curve,
+        cutoff,
+        intervals,
+        device=device,
+        dtype=torch.float64,
+        num_channels=2 if is_sample else None,
+    )
+    cls = SampleConvWeights if is_sample else SplineConvWeights
+    module = cls(buffers[0], cutoff, *buffers[1:])
+
+    def evaluate(r):
+        pair = torch.zeros_like(r, dtype=torch.long)
+        return module(r, pair, curve(r)) if is_sample else module(r, pair)
+
+    # Check both sides of every join, including the right endpoint.
+    knots = torch.linspace(
+        0.0, cutoff, intervals + 1, device=device, dtype=torch.float64
+    )
+    r = torch.cat((knots, knots[1:-1] - 1e-10, knots[1:-1] + 1e-10))
+    for a, b in zip(
+        torch.autograd.functional.jvp(evaluate, r, torch.ones_like(r)),
+        torch.autograd.functional.jvp(curve, r, torch.ones_like(r)),
+    ):
+        torch.testing.assert_close(a, b, atol=1e-10, rtol=1e-10)
+    assert evaluate(r[:0]).shape == (0, 5)
+    probe = torch.tensor(
+        [0.19, 0.66], device=device, dtype=torch.float64, requires_grad=True
+    )
+    assert torch.autograd.gradgradcheck(evaluate, probe)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_spline_conv_weights_endpoint_forces(dtype, device):
+    from equivariantx.nn import SplineConvWeights
+
+    cutoff, intervals = 0.72, 7
+    coefficients = torch.zeros(1, intervals, 4, 1, dtype=dtype, device=device)
+    coefficients[0, :, 0, 0] = torch.arange(intervals, device=device)
+    coefficients[0, :, 1, 0] = 1
+    table = SplineConvWeights(coefficients, cutoff)
+    ends = coefficients.new_tensor([0.0, cutoff])
+    outside = torch.nextafter(ends, ends.new_tensor([-torch.inf, torch.inf]))
+    r = torch.cat((outside[:1], ends, outside[1:])).requires_grad_()
+    value = table(r, torch.zeros_like(r, dtype=torch.long)).flatten()
+    force = -torch.autograd.grad(value.sum(), r)[0]
+    torch.testing.assert_close(value, r.new_tensor([0, 0, intervals, intervals]))
+    slope = intervals / cutoff
+    torch.testing.assert_close(force, r.new_tensor([0, -slope, -slope, 0]))
 
 
 @pytest.mark.parametrize("backend", ["torch", "cuda"])

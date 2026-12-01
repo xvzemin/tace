@@ -20,6 +20,7 @@ def test_row_expressions(backend, shape, device):
     metadata = repr((tuple(graph.nodes), ((output, 0, "edge"),)))
     value = torch.randn(shape, dtype=torch.float64, device=device, requires_grad=True)
     native = evaluate if backend == "cuda" else torch_evaluate
+
     def run(x):
         return native(x, metadata, 3)
 

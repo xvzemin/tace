@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
 """Download and split the FeAl collinear magnetic dataset."""
 
 import urllib.request

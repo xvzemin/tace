@@ -94,6 +94,7 @@ DEFAULT_MODEL_CONFIG = {
         "bias": True,
         "l1l2": None,
         "correlation": 2,
+        "use_reduced_path": False,
         "return_components": None,
         "num_expert": None,
         "num_channel_per_expert": None,
@@ -206,7 +207,9 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         radial["num_radial_basis"], radial["max_eigenvalue"]
     )
     if "jn_max_eigenvalue" in radial:
-        raise ValueError("Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue.")
+        raise ValueError(
+            "Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue."
+        )
     if radial["radial_basis"] != "spb" and radial["use_interpolation"]:
         raise ValueError("use_interpolation requires radial_basis='spb'.")
     atomic_basis = cfg["atomic_basis"]

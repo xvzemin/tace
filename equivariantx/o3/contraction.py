@@ -28,6 +28,7 @@ class AsymmetricContraction(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o3
     >>> op = o3.AsymmetricContraction("2x1o", "2x1e", 2)
     >>> x, y = torch.randn(3, 6), torch.randn(3, 6)
@@ -169,10 +170,23 @@ class AsymmetricContraction(torch.nn.Module):
 
 
 class SymmetricContraction(AsymmetricContraction):
-    """Contract powers of one spherical feature. Parameters match AsymmetricContraction.
+    """Contract powers of one spherical feature.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : Irreps or str
+        Spherical input and requested output blocks in flat ``mul_ir`` layout.
+        All blocks must have the same multiplicity.
+    correlation : int
+        Highest product order, including order one.
+    path_mode : {"sum", "expand"}, optional
+        Sum paths of each output type or keep them as separate features.
+    backend : {None, "torch", "cuda"}, optional
+        Execution backend.
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o3
     >>> op = o3.SymmetricContraction("2x1o", "2x0e", 2)
     >>> op(torch.randn(3, 6), torch.ones(op.weight_numel)).shape

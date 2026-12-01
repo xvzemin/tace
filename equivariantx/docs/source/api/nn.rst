@@ -35,6 +35,12 @@ Neural network modules
 
 .. autofunction:: equivariantx.nn.uniform_cubic_spline
 
+.. autoclass:: equivariantx.nn.SplineConvWeights
+   :members: forward
+
+.. autoclass:: equivariantx.nn.SampleConvWeights
+   :members: forward
+
 Graph attention
 ---------------
 

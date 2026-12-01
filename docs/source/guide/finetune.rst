@@ -1,161 +1,63 @@
-Finetune Tutorial
+Fine-tune a model
 =================
 
-This section introduces how to finetune **TACE** models.
+Fine-tuning starts a new training run from the weights of :doc:`a released
+model <foundation>` or a local eager model. To continue the same optimization
+run, use :doc:`resume_from_model <details/resume>` with a full checkpoint instead.
 
-We provide a variety of pretrained TACE foundation models. You can finetune these
-foundation models directly, or finetune your own models.
+Full fine-tuning
+----------------
 
-Currently, TACE supports three major finetuning strategies:
-
-1. Full parameters 
-2. Freeze parameters
-3. Low-Rank Adaptation (LoRA)
-
-
-Motivation for Finetuning
--------------------------
-
-The main goal of finetuning is to **preserve as much knowledge as possible from the
-foundation model**, while achieving high accuracy on your target task.
-
-Therefore,  when finetuning dataset is relatively small, full-parameter finetuning is discouraged. 
-Full parameters finetuning may lead to:
-
-- Overfitting due to limited training data
-- Catastrophic forgetting of knowledge learned during pretraining
-
-To mitigate these issues, parameter-efficient finetuning methods such as LoRA and
-freezing pretrained parameters are generally preferred.
-
-Finetuning Strategies
----------------------
-
-Below we describe the supported finetuning strategies and how to use them in practice.
-
-Freezing Pretrained Parameters
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Freezing pretrained parameters is not discussed in detail here. In the finetuning
-configuration files that we automatically generate, **all pretrained parameters are
-frozen by default**.
-
-This design choice helps preserve the knowledge learned during pretraining and avoids
-overfitting when the finetuning dataset is limited.
-
-Low-Rank Adaptation (LoRA)
-^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-In short, LoRA introduces additional trainable parameters on top of an existing model,
-according to user-specified configurations. These trainable parameters follow the same
-structural pattern as the original model layers.
-
-After training, the LoRA weights are **merged into the base model weights**, so the final
-exported model does **not introduce any additional parameters** compared to the original
-model.
-
-LoRA is mainly controlled by two key hyperparameters:
-
-- ``rank`` (int): determines the number of additional trainable parameters introduced
-  during LoRA finetuning.
-- ``alpha`` (float): controls the strength of the LoRA update.
-
-The ``rank`` parameter is typically in the range of **4 to 32**. A larger
-rank increases the number of trainable LoRA parameters.
-
-The ``alpha`` parameter is commonly set within the range of **r to 2r**, where ``r`` denotes the
-LoRA rank.
-
-Replay Data
-^^^^^^^^^^^
-
-During finetuning, it is possible to mix in a portion of the training data used for
-the foundation model in order to mitigate catastrophic forgetting.
-
-However, in our current version, we do not include replay data such as
-multi-fidelity or multi-head training data during finetuning by default.
-
-
-Selecting Elements
-------------------
-
-``tace-export-elements`` exports a model for a selected set of elements. Supply
-chemical symbols or atomic numbers. The list replaces the original vocabulary
-and may contain fewer or more elements:
+In a fresh directory, prepare your training YAML for :doc:`the new dataset
+<data>`. Make sure its elements and labels are supported by the starting
+model. With no ``finetune`` mapping or ``finetune_config.yaml``, run:
 
 .. code-block:: bash
 
-   tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt
+   tace-train -cn tace.yaml finetune_from_model=TACE-OAM-7M
 
-Parameters for retained elements and shared layers are preserved, including
-the normalization of element embeddings. New element weights
-use the original layer initialization; their atomic energies and shifts default
-to zero and scales to one. 
+This uses the starting model's architecture and statistics. The new run
+writes its own ``checkpoints_epoch/last.ckpt``.
 
-Updating Atomic Energies
-------------------------
+Freeze parameters or train low-rank adapters
+--------------------------------------------
 
-When the finetuning dataset uses a different reference-energy convention from
-the pretrained model, update the per-element atomic energies before starting
-finetuning. The model uses these values as the composition-dependent energy
-baseline, while the learned model predicts the remaining energy contribution.
-
-``tace-update`` reads ``statistics_<fidelity_idx>.yaml`` files from the current
-directory. For example, for a single-fidelity model containing H, C, N, and O,
-prepare ``statistics_0.yaml`` with the new atomic energies:
-
-.. code-block:: yaml
-
-   atomic_energy:
-     1: -13.587222780835477
-     6: -1029.4889999855063
-     7: -1484.9814568572233
-     8: -2041.9816003861047
-
-The keys may be atomic numbers, as above, or chemical symbols. The dictionary
-may update all or a subset of the pretrained model's elements. Unspecified
-elements are unchanged. For a multi-fidelity
-model, ``statistics_0.yaml``, ``statistics_1.yaml``, and so on update the
-corresponding fidelity. A missing file or a file without an
-``atomic_energy`` entry leaves that fidelity unchanged.
-
-Run the update from the directory containing the statistics files:
+From the same run directory, generate a template for the **same starting
+model**:
 
 .. code-block:: bash
 
-   tace-update -m TACE-OAM-7M.pt -u atomic_energy
+   tace-finetune -m TACE-OAM-7M
 
-Example
--------
+Edit ``finetune_config.yaml`` before launching training. It contains two
+independent sections:
 
-Choose a registered model name from the :doc:`foundation model guide <foundation>`
-or a local model file. Registered names are downloaded and cached automatically.
-Set ``finetune_from_model: TACE-OAM-7M`` in the training configuration to start
-from that model. ``resume_from_model``.
+* ``freeze`` lists parameter names from this model. ``true`` freezes that
+  parameter; set entries to ``false`` for parameters you want to fit. For
+  freeze-only training, remove the ``lora`` mapping and unfreeze at least
+  one parameter.
+* ``lora`` selects layer types for `LoRA <https://arxiv.org/abs/2106.09685>`__.
+  For example, ``torchLinear: {r: 4, alpha: 8}`` requests rank 4 for that
+  type. Remove types you do not want to adapt.
 
-You can then follow the example below, which consists of three main steps:
-
-1. Before training, use ``tace-finetune`` to automatically generate a finetuning
-   configuration file named ``finetune_config.yaml``. You can modify this file
-   to adjust the desired finetuning parameters.
-
-2. After preparing your training config, start the finetuning process using
-   ``tace-train``. TACE will automatically load and apply the settings from
-   ``finetune_config.yaml``.
-
-3. After training is completed, use ``tace-convert-lora`` to convert the generated
-   LoRA checkpoint (``*.ckpt`` file) into a standard model by merging the LoRA
-   weights into the base model. The resulting model can then be deployed for
-   production use.
-
-Example commands are shown below:
+Run the full fine-tuning command above. Check the log for the loaded
+fine-tuning config and, when using LoRA, the number of layers with adapters.
+To merge the trained adapters for inference:
 
 .. code-block:: bash
 
-   tace-finetune -m TACE-OMat24-7M
-
-   # Start finetuning (configuration file specified as needed)
-   tace-train -cn tace
-
-   # Merge LoRA weights into the base model
    tace-convert-lora -m checkpoints_epoch/last.ckpt --type merge_lora
+
+This writes ``checkpoints_epoch/last.ckpt-merged_lora.pt``. Keep the
+unmerged checkpoint to continue training.
+
+Different elements or reference energies
+----------------------------------------
+
+To keep only H, C and O, use
+``tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt``. To change
+elemental reference energies, set ``atomic_energy`` in
+``statistics_0.yaml`` (or the corresponding fidelity file) and run
+``tace-update -m HCO.pt -u atomic_energy`` from that directory. Use the
+resulting ``new_statistics.pt`` as your ``finetune_from_model``. See
+:doc:`scripts` for the other update options.

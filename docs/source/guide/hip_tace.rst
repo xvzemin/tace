@@ -1,42 +1,40 @@
-HIP-TACE
-========
+HIP-TACE: train direct Hessians
+===============================
 
-HIP-TACE predicts ``direct_hessian`` without differentiating energy or forces.
-
-Training Example
-----------------
-
-With TACE installed, run from the repository root:
+HIP-TACE predicts ``direct_hessian`` directly, without differentiating
+energy or forces. First :doc:`download HORM </start/data>`. Then run from
+the repository root:
 
 .. code-block:: bash
 
-   pip install 'kagglehub>=1.0.2'
-   python example/data/download_HORM.py
    cd example/train/HIP-TACE
    tace-train -cn hip-tace.yaml
 
-The example trains energy, forces and direct Hessians. Adjust the dataset paths
-and keep the ``TACE`` and ``HIP-TACE`` subdirectories together; see
-:doc:`details/defaults`.
-
-.. literalinclude:: ../../../example/train/HIP-TACE/hip-tace.yaml
-   :language: yaml
-
-
-Data and output
----------------
-
-Provide Hessian labels under ``atoms.info["direct_hessian"]``
-or the ASE database's ``data["direct_hessian"]``. Supported label shapes are
-``(3N, 3N)``, its row-major flattened form, ``(N, N, 3, 3)`` and ``(N², 3, 3)``.
-Shapes are detected automatically; four-index labels use ``(i, j, a, b)`` order.
-Predictions always use ``(N², 3, 3)`` blocks, ordered by ``i * N + j``.
-
-To recover one structure's full matrix:
+The `training YAML <https://github.com/xvzemin/tace/blob/main/example/train/HIP-TACE/hip-tace.yaml>`__
+fits energy, forces and direct Hessians. Keep its sibling ``TACE`` directory
+when copying the example. The output contains one ``(3, 3)`` block for every
+ordered atom pair. See :doc:`/reference/properties` for accepted label
+formats. To recover the matrix for one structure:
 
 .. code-block:: python
 
    matrix = blocks.reshape(N, N, 3, 3).permute(0, 2, 1, 3).reshape(3 * N, 3 * N)
+
+.. figure:: /figures/horm_hessian.png
+   :alt: HORM reference Hessian with the off-diagonal block for atoms zero and one enlarged.
+   :width: 85%
+
+   Reference Hessian (eV/Å²) of C₆H₈O, structure 0 in the
+   `authors' HORM sample <https://github.com/deepprinciple/HORM/blob/3b8e148e9273f579b7fc7d4fe3703b5fd3dadd8e/data/sample_100.lmdb>`__.
+   The outlined block couples atoms 0 and 1. This is a label, not a HIP-TACE prediction.
+
+To inspect the first structure in your downloaded HORM training set, run
+the :download:`plotting script <../../../example/train/HIP-TACE/plot_hessian.py>`
+from the same example directory:
+
+.. code-block:: bash
+
+   python plot_hessian.py ~/dataset/HORM/train.db
 
 Citing
 ------

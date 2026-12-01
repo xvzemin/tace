@@ -1,1 +1,1 @@
-"""EQX numerical tests."""
+"""Aligned tensor-product convolution tests."""

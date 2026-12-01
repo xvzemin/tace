@@ -137,6 +137,8 @@ class SevenReceiverTiles(AffineOAMReceiver):
             or any(p.requires_grad for p in self.rep.parameters())
         ):
             return
+        if hasattr(self.rep.interactions[0], "conv_weights"):
+            return
         self.distance_weight = tangent_embedding(self.rep)
         if self.distance_weight is None:
             return
@@ -196,9 +198,21 @@ class SevenReceiverTiles(AffineOAMReceiver):
         inter = self.rep.interactions[i]
         length = torch.linalg.vector_norm(vec, dim=-1, keepdim=True)
         feat, attrs, cutoff = geometry(self.rep, vec, length, types, index)
-        h, d = radial_heads(
-            inter, self.radial[i].heads, feat, types[index[0]], types[index[1]]
-        )
+        if hasattr(inter, "conv_weights"):
+            from ..foundation import tabulated_radial_heads
+
+            h, d = tabulated_radial_heads(
+                inter,
+                self.rep.edge_updates[i],
+                feat,
+                length,
+                types[index[0]],
+                types[index[1]],
+            )
+        else:
+            h, d = radial_heads(
+                inter, self.radial[i].heads, feat, types[index[0]], types[index[1]]
+            )
         x = inter.linear_up(inter.norm1(xs)) if i else self.first[types[len(batch) :]]
         return inter.rejector.reshape_in(x), attrs, h, d * cutoff
 

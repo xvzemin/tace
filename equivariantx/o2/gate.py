@@ -1,3 +1,5 @@
+"""Scalar activations and gates for O(2) features."""
+
 from typing import Callable, NamedTuple, Optional, Sequence
 
 import torch
@@ -171,6 +173,7 @@ class Gate(torch.nn.Module):
 
     Examples
     --------
+    >>> import torch
     >>> from equivariantx import o2
     >>> gate = o2.Gate("2x0e", [torch.tanh], "3x0e", [torch.sigmoid], "3x1m")
     >>> x = gate.irreps_in.randn(5, -1)

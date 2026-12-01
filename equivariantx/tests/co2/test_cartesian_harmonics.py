@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian harmonics on the plane."""
 
 import math
 
@@ -47,6 +47,7 @@ def test_exact_sparse_harmonics(monkeypatch, backend, normalize, normalization):
     x = (
         torch.randn(3, 2, device=DEVICE, dtype=torch.float64) * 0.1 + 0.5
     ).requires_grad_()
+
     def ordinary(x):
         return reference(layer, x)
 

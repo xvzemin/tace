@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Configuration conversion, output and Hydra resolvers."""
-
 import math
 from functools import cache
 from pathlib import Path

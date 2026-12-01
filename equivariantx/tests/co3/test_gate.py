@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test Cartesian O(3) gates and elementwise products."""
 
 import pytest
 import torch

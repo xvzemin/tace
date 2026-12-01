@@ -1,4 +1,4 @@
-"""Tests for the corresponding EQX source module."""
+"""Test channel mixing in Cartesian convolution layouts."""
 
 import os
 import pickle
