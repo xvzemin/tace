@@ -291,6 +291,18 @@ Latent Ewald Summation (LES)
    pip install git+https://github.com/ChengUCB/les.git@v0.2.0
    python -c "from les import Les"
 
+HyFF
+^^^^
+
+Install the official HyFF V1.5 package only for models with
+:ref:`HyFF long-range energy <hyff-long-range>`. Use Linux and Python 3.11 or newer
+with a compatible PyTorch and Triton installation. Model weights are not required.
+
+.. code-block:: console
+
+   pip install "git+https://github.com/Tencent-Hunyuan/Hyra-results.git@0290b818c775c0aea3048edcc4dce1867561cc1d#subdirectory=AI4Science/hyff"
+   python -c "from hyff.models.hyff_next import ConservativeLongRange"
+
 Time-reversal e3nn (T-e3nn)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

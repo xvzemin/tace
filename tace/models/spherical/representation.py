@@ -80,6 +80,7 @@ class NodeRepresentation(torch.nn.Module):
         path_irreps: o3.Irreps | None = None,
         mlp_type: str = "mlp_v1",
         two_body_energy: bool = False,
+        return_chemical_table: bool = False,
     ):
         super().__init__()
         self.model_dtype = torch.get_default_dtype()
@@ -118,10 +119,7 @@ class NodeRepresentation(torch.nn.Module):
         # === module classes ===
         node_embedding_cls = NODE_EMBEDDING[node_embedding["type"]]
         node_update_cls = NODE_UPDATE[node_update["type"]]
-        self.return_chemical_table = (
-            two_body_energy
-            and node_embedding_cls is LinearPeriodicTableChargeSpinNodeEmbedding
-        )
+        self.return_chemical_table = two_body_energy or return_chemical_table
         interaction_classes = [
             INTERACTION[interaction] for interaction in atomic_basis["type"]
         ]
@@ -423,14 +421,13 @@ class NodeRepresentation(torch.nn.Module):
                     irreps_in=irreps_in,
                 )
             )
-            inter_irreps_out = self.interactions[layer].irreps_out
-            self.node_updates.append(node_update_cls(irreps=inter_irreps_out))
+            node_irreps = self.interactions[layer].irreps_out
 
             # === UEE ===
             if self.uee_embeddings is not None:
                 self.uee_embeddings.append(
                     UniversalEquivariantEmbedding(
-                        irreps_in=inter_irreps_out,
+                        irreps_in=node_irreps,
                         num_channel=num_channel,
                         num_elements=len(atomic_numbers),
                         config={
@@ -442,9 +439,8 @@ class NodeRepresentation(torch.nn.Module):
                         parity=parity,
                     ),
                 )
-                prod_irreps_in = self.uee_embeddings[layer].irreps_out
-            else:
-                prod_irreps_in = inter_irreps_out
+                node_irreps = self.uee_embeddings[layer].irreps_out
+            self.node_updates.append(node_update_cls(irreps=node_irreps))
 
             # === Product ===
             product_cls = PRODUCT[product_basis["type"][layer]]
@@ -480,7 +476,7 @@ class NodeRepresentation(torch.nn.Module):
                     bias=product_basis["bias"],
                     stochastic_depth=dropout["stochastic_depth"],
                     parity=parity,
-                    irreps_in=prod_irreps_in,
+                    irreps_in=self.node_updates[-1].irreps_out,
                     use_shared_expert=product_basis["use_shared_expert"],
                     agnostic=product_basis["agnostic"],
                     use_time_reversal=self.use_time_reversal,
@@ -809,13 +805,13 @@ class NodeRepresentation(torch.nn.Module):
                 message_cutoff=message_cutoff,
                 **interaction_inputs,
             )
-            node_feats = node_update(node_feats, node_context)
             if graph.lmp and idx == 0:
                 local_node_type = node_type_local
             if self.uee_embeddings is not None:
                 node_feats = self.uee_embeddings[idx](node_feats, local_node_type, data)
             if forces_embedding is not None and idx == 0:
                 node_feats = node_feats + forces_embedding
+            node_feats = node_update(node_feats, node_context)
             node_feats = prod(
                 node_feats,
                 local_node_type,
@@ -835,7 +831,11 @@ class NodeRepresentation(torch.nn.Module):
             "magnetic_radial_basis": magnetic_radial_basis,
         }
         if self.return_chemical_table:
-            result["chemical_table"] = chemical_table
+            result["chemical_table"] = (
+                self.node_embedding.embedding.weight
+                if chemical_table is None
+                else chemical_table
+            )
         if self.share_pair_basis:
             if pairs is not None:
                 shared_basis = (

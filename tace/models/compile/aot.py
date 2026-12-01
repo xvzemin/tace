@@ -503,7 +503,7 @@ def as_joint_export_model(model, sample):
 def _periodic_les_graph_model(model, *, joint=False):
     from ..adapter import TensorModel
     from ..cartesian.tace import CartesianTACE
-    from ..spherical.les import is_periodic_charge_only_les
+    from ..spherical.long_range import is_periodic_charge_only_les
     from ..spherical.tace import SphericalTACE
 
     readout = model.readout_fn

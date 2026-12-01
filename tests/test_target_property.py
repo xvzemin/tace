@@ -6,6 +6,7 @@
 """Data handling, equivariance and training for target properties."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -32,7 +33,7 @@ from tace.dataset.read import ASEDatabaseSource, ASEFileSource
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.spherical.basis_change import DirectVirials
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
-from tace.models.spherical.les import TACELES, required_les_irreps
+from tace.models.spherical.long_range import TACELES, TACEHyFF, required_les_irreps
 from tace.models.spherical.readout import DirectHessianReadout, _sparse_symmetric_blocks
 from tace.models.spherical.representation import PairRepresentation
 from tace.models.utils import get_target_irreps, prepare_direct_hessian_inputs
@@ -2088,6 +2089,124 @@ def test_edge_forces_match_position_derivatives(small_system, training, empty_ed
             assert (value is None) == (ref is None)
             if value is not None:
                 torch.testing.assert_close(value, ref, atol=1e-9, rtol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "mode,periodic_batch",
+    [
+        ("periodic_ewald", False),
+        ("periodic_ewald", True),
+        ("spme_qeq_dipole_bj", False),
+    ],
+)
+def test_hyff_long_range_matches_official(
+    mode, periodic_batch, double_precision, device
+):
+    flagship = pytest.importorskip("hyff.models.flagship.model")
+    mol = mode == "spme_qeq_dipole_bj"
+    options = {"long_range_mode": mode}
+    if periodic_batch:
+        options["use_dispersion"] = True
+    head = TACEHyFF(o3.Irreps("4x0e+2x1o"), 3, [1, 8], 6.0, options).to(device)
+    x = torch.randn(5, 10, device=device, requires_grad=True)
+    chem = torch.randn(5, 3, device=device, requires_grad=True)
+    z = torch.tensor([1, 8, 8, 1, 1], device=device)
+    pos = torch.randn(5, 3, device=device, requires_grad=True)
+    cell = torch.tensor(
+        [[6.0, 0.0, 0.0], [0.8, 6.1, 0.0], [0.3, 0.7, 6.4]], device=device
+    )
+    cells = torch.stack((cell * (1.1 if periodic_batch else 0), cell)).requires_grad_()
+    batch = z.new_tensor([0, 0, 1, 1, 1])
+    Q = pos.new_tensor([1.0, -1.0])
+    src, dst = torch.where(
+        (batch[:, None] == batch) & ~torch.eye(5, dtype=torch.bool, device=device)
+    )
+    lengths = (pos[src] - pos[dst]).norm(dim=-1)
+    pbc = torch.tensor([[periodic_batch] * 3, [True] * 3], device=device)
+    graph = SimpleNamespace(
+        lmp=False, lattice=cells, num_graphs=2, edge_length=lengths[:, None]
+    )
+    data = dict(
+        positions=pos,
+        batch=batch,
+        edge_index=torch.stack((src, dst)),
+        pbc=pbc,
+        total_charge=Q,
+    )
+    actual = head(x, chem, z, graph, data)
+    # HyFF stores its three l=1 components in (y, z, x) order.
+    xyz = x[:, 4:].reshape(5, 2, 3).transpose(1, 2)
+    packed = torch.cat((torch.zeros_like(xyz[:, :1]), xyz[:, [1, 2, 0]]), dim=1)
+    shell = flagship.shell_switch("c2" if mol else "c3")(lengths, 6.0, 1.0)
+    term = head.physical_lr
+    reference = flagship.FlagshipPotential.long_range(
+        SimpleNamespace(physical_lr=term, long_range_mode=mode, ewald_k_cut=None),
+        {"positions": pos, "cell": cells, "pbc": pbc},
+        x[:, :4],
+        packed,
+        chem,
+        z,
+        src,
+        dst,
+        lengths,
+        shell,
+        batch,
+        Q,
+        2,
+    )
+    torch.testing.assert_close(actual["hyff_energy"], reference, atol=2e-9, rtol=2e-9)
+    inputs = (pos, cells, x, chem, term.lr_mlp[0].weight)
+    grad = torch.autograd.grad(actual["hyff_energy"].sum(), inputs, create_graph=True)
+    ref_grad = torch.autograd.grad(reference.sum(), inputs, create_graph=True)
+    for got, want in zip(grad, ref_grad):
+        torch.testing.assert_close(got, want, atol=2e-8, rtol=2e-8)
+    second = torch.autograd.grad(grad[0].square().sum(), term.lr_mlp[0].weight)[0]
+    assert second.isfinite().all() and second.abs().max() > 0
+    q, mu = actual["hyff_latent_charges"], actual["hyff_latent_dipoles"]
+    torch.testing.assert_close(Q.new_zeros(2).index_add(0, batch, q), Q)
+    assert (mu is not None) == mol
+    assert (actual["hyff_dispersion_amplitudes"] is not None) == (mol or periodic_batch)
+    with pytest.raises(ValueError, match="fully periodic or fully isolated"):
+        head(
+            x,
+            chem,
+            z,
+            graph,
+            {**data, "pbc": pbc ^ pbc.new_tensor([True, False, False])},
+        )
+
+
+def test_hyff_options_and_optional_import(monkeypatch):
+    import sys
+
+    from tace.models.spherical.default import check_model_config
+
+    assert not DEFAULT_MODEL_CONFIG["long_range"]["hyff"]["enable"]
+    for cfg, message in [
+        ({"les": {"enable": True}, "hyff": {"enable": True}}, "only one"),
+        ({"hyff": {"enable": True, "switch": "c2"}}, "hyff_arguments"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            check_model_config({"long_range": cfg})
+    with pytest.raises(ValueError, match="requires energy"):
+        check_model_config(
+            {
+                "long_range": {"hyff": {"enable": True}},
+                "target_property": ["direct_forces"],
+            }
+        )
+    with pytest.raises(ValueError, match="over local edges"):
+        check_model_config(
+            {
+                "long_range": {"hyff": {"enable": True}},
+                "target_property": ["energy", "atomic_virials"],
+            }
+        )
+    with pytest.raises(ValueError, match="long_range_mode"):
+        TACEHyFF.required_irreps({"long_range_mode": "dipole"})
+    monkeypatch.setitem(sys.modules, "hyff.models.hyff_next", None)
+    with pytest.raises(ImportError, match="official HyFF"):
+        TACEHyFF(o3.Irreps("2x0e"), 2, [1], 6.0, {})
 
 
 def test_required_les_irreps_cover_direct_readouts():

@@ -142,7 +142,7 @@ def _automatic_periodic_grid(model, ewald):
 
 def periodic_les_region(head, *, automatic, cuda_model=None):
     """Select the reciprocal hemisphere (including its masked zero vector)."""
-    from tace.models.spherical.les import is_periodic_charge_only_les
+    from tace.models.spherical.long_range import is_periodic_charge_only_les
 
     if not is_periodic_charge_only_les(head) or custom_forward(head, recursive=True):
         return None
@@ -426,6 +426,7 @@ def _active_slots(host):
     if host.training:
         yield "DeNS noise", "dens_noise_readouts"
     yield "LES", "les"
+    yield "HyFF", "hyff"
 
 
 def property_regions(host):

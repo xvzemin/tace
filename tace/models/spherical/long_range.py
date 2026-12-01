@@ -3,13 +3,52 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
+import math
 import sys
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 import torch
+from e3nn import o3
 
+from ..lammps import Graph
+from ..time_reversal import make_irrep
 from .basis_change import LESLatentAlphas, LESLatentQuads
 from .readout import build_scalar_readout, build_tensor_readout
+
+# === Shared long-range utilities ==============================================
+
+
+def check_long_range(config: dict, target_property: list[str]) -> None:
+    """Validate long-range energy heads against the requested properties.
+
+    Parameters
+    ----------
+    config : dict
+        Merged ``long_range`` configuration.
+    target_property : list of str
+        Model targets.
+
+    Examples
+    --------
+    >>> check_long_range({"les": {"enable": False}, "hyff": {"enable": False}}, [])
+    """
+    hyff = config["hyff"]
+    if not isinstance(hyff, Mapping) or not isinstance(hyff["enable"], bool):
+        raise ValueError("Set long_range.hyff.enable to true or false.")
+    if hyff["enable"] and config["les"]["enable"]:
+        raise ValueError("Enable only one long-range energy: LES or HyFF.")
+    if config["les"]["enable"] and "energy" not in target_property:
+        raise ValueError("LES requires energy in target_property")
+    if hyff["enable"]:
+        if set(hyff) != {"enable", "hyff_arguments"} or not isinstance(
+            hyff["hyff_arguments"], Mapping
+        ):
+            raise ValueError("Set HyFF options under long_range.hyff.hyff_arguments.")
+        TACEHyFF.check_targets(target_property)
+
+
+# === LES ======================================================================
 
 
 def is_periodic_charge_only_les(head: torch.nn.Module) -> bool:
@@ -453,4 +492,330 @@ class TACELES(torch.nn.Module):
             "les_latent_alphas": result["latent_alphas"],
             "les_latent_kappas": latent_kappas,
             "les_born_effective_charges": result["BEC"],
+        }
+
+
+# === HyFF =====================================================================
+
+
+class TACEHyFF(torch.nn.Module):
+    """Evaluate HyFF electrostatics and optional dispersion from final node features.
+
+    Parameters
+    ----------
+    irreps_in : e3nn.o3.Irreps
+        Last-layer node irreps in multiplicity-first layout.
+    chemical_channels : int
+        Width of the main element embedding before its projection.
+    atomic_numbers : list of int
+        Atomic numbers supported by the model.
+    cutoff : float
+        Graph cutoff in angstroms.
+    hyff_arguments : dict
+        HyFF V1.5 long-range mode, switch and solver options.
+
+    Examples
+    --------
+    >>> head = TACEHyFF(o3.Irreps("8x0e"), 8, [1, 8], 6.0, {})  # requires HyFF
+    >>> head.physical_lr.sigma_spme
+    1.6
+    """
+
+    @staticmethod
+    def check_targets(targets: list[str]) -> None:
+        """Validate the targets of a global HyFF energy head.
+
+        Parameters
+        ----------
+        targets : list of str
+            Model targets, including total energy.
+
+        Examples
+        --------
+        >>> TACEHyFF.check_targets(["energy", "forces", "stress"])
+        """
+        if "energy" not in targets:
+            raise ValueError("HyFF requires energy in target_property.")
+        if {"edge_forces", "atomic_virials", "atomic_stresses"}.intersection(targets):
+            raise ValueError(
+                "HyFF does not decompose its global energy over local edges."
+            )
+
+    @staticmethod
+    def required_irreps(options: dict) -> list[str]:
+        """Return the final node irreps for a HyFF head.
+
+        Parameters
+        ----------
+        options : dict
+            Long-range options under ``hyff_arguments``.
+
+        Returns
+        -------
+        list of str
+            Required scalar and optional polar-vector irreps.
+
+        Examples
+        --------
+        >>> TACEHyFF.required_irreps({"long_range_mode": "spme_qeq_dipole_bj"})
+        ['0e', '1o']
+        """
+        mode = options.get("long_range_mode", "periodic_ewald")
+        if mode == "periodic_ewald":
+            return ["0e"]
+        if mode == "spme_qeq_dipole_bj":
+            return ["0e", "1o"]
+        raise ValueError(f"Unknown HyFF long_range_mode: {mode!r}.")
+
+    def __init__(
+        self,
+        irreps_in: o3.Irreps,
+        chemical_channels: int,
+        atomic_numbers: list[int],
+        cutoff: float,
+        hyff_arguments: dict,
+    ) -> None:
+        super().__init__()
+        options = {k: v for k, v in hyff_arguments.items() if v is not None}
+        self.use_dipoles = "1o" in self.required_irreps(options)
+        options.pop("long_range_mode", None)
+        layout = {ir: (mul, s) for (mul, ir), s in zip(irreps_in, irreps_in.slices())}
+        hidden, self.scalar_slice = layout.get(make_irrep(0, 1), (0, None))
+        if hidden < 2:
+            raise ValueError(
+                "The HyFF head requires at least two invariant scalar channels."
+            )
+        vector_channels, self.vector_slice = 0, None
+        if self.use_dipoles:
+            if make_irrep(1, -1) not in layout:
+                raise ValueError("HyFF atomic dipoles require a final 1o node block.")
+            vector_channels, self.vector_slice = layout[make_irrep(1, -1)]
+
+        self.ewald_k_cut = options.pop("ewald_k_cut", None)
+        if self.ewald_k_cut is not None and (
+            self.use_dipoles or not 0 < self.ewald_k_cut < math.inf
+        ):
+            raise ValueError(
+                "A positive finite ewald_k_cut applies only to periodic_ewald."
+            )
+        self.cutoff = options.pop("local_cutoff", cutoff)
+        if not 0 < self.cutoff <= cutoff:
+            raise ValueError(
+                "HyFF local_cutoff must be positive and within the graph cutoff."
+            )
+        switch = options.pop("switch", "c2" if self.use_dipoles else "c3")
+        options.setdefault("switch_width", min(1.0, self.cutoff))
+        options.setdefault("sigma_spme", 1.15 if self.use_dipoles else 1.6)
+        options.setdefault("use_dispersion", self.use_dipoles)
+        if not isinstance(options["use_dispersion"], bool):
+            raise ValueError("HyFF use_dispersion must be true, false or null.")
+        if "use_dipoles" in options:
+            raise ValueError(
+                "Select HyFF atomic dipoles with long_range_mode=spme_qeq_dipole_bj."
+            )
+        options.setdefault("max_z", max(atomic_numbers))
+        if (
+            not isinstance(options["max_z"], int)
+            or not max(atomic_numbers) <= options["max_z"] <= 118
+        ):
+            raise ValueError(
+                "HyFF max_z must cover the model elements and be at most 118."
+            )
+        if not 0 < options["switch_width"] <= self.cutoff:
+            raise ValueError(
+                "HyFF switch_width must be positive and at most local_cutoff."
+            )
+        for name in (
+            "sigma_spme",
+            "spme_spacing",
+            "charge_bound",
+            "dipole_bound",
+            "disp_r0",
+            "periodic_disp_cutoff",
+        ):
+            if name in options and not 0 < options[name] < math.inf:
+                raise ValueError(f"HyFF {name} must be positive and finite.")
+        if "qeq_eta0" in options and not 0 <= options["qeq_eta0"] < math.inf:
+            raise ValueError("HyFF qeq_eta0 must be nonnegative and finite.")
+        for name, minimum in (("dense_chunk_rows", 1), ("dense_chunk_threshold", 0)):
+            if name in options and (
+                type(options[name]) is not int or options[name] < minimum
+            ):
+                raise ValueError(f"HyFF {name} must be an integer >= {minimum}.")
+        try:
+            from hyff.models.hyff_next import ConservativeLongRange
+            from hyff.models.switches import shell_switch
+        except ImportError as error:
+            raise ImportError(
+                "long_range.hyff requires the official HyFF V1.5 package. "
+                "See https://tace.readthedocs.io/en/latest/install/install.html#hyff"
+            ) from error
+        self.switch = shell_switch(switch)
+        self.physical_lr = ConservativeLongRange(
+            hidden,
+            chemical_channels,
+            vector_channels,
+            local_cutoff=self.cutoff,
+            use_dipoles=self.use_dipoles,
+            **options,
+        )
+
+    def _global_energy(self, pos, cell, pbc, batch, q, b6, mu):
+        from hyff.models.periodic_ewald import (
+            batched_periodic_dispersion_energy,
+            batched_periodic_ewald_energy,
+        )
+
+        lr = self.physical_lr
+        n_graphs = len(cell)
+        periodic = pbc.all(-1)
+        if bool((pbc.any(-1) != periodic).any()):
+            raise ValueError(
+                "HyFF requires each graph to be fully periodic or fully isolated."
+            )
+        if not bool(periodic.any()):
+            return lr._isolated_all_pairs(pos, q, b6, mu, batch, n_graphs)
+
+        def ewald(x, cells, charges, dispersion, ids, *, mesh=False):
+            groups = len(cells)
+            if mesh:
+                energy = lr._periodic_single_system(x, cells, charges, None, None)
+            elif groups == 1:
+                from hyff.models.flagship.model import dense_ewald_single
+
+                energy = dense_ewald_single(
+                    x, cells, charges, lr.sigma_spme, self.ewald_k_cut
+                )
+            else:
+                energy = batched_periodic_ewald_energy(
+                    x,
+                    cells,
+                    charges,
+                    ids,
+                    groups,
+                    sigma=lr.sigma_spme,
+                    k_cut=self.ewald_k_cut,
+                )
+            if dispersion is not None:
+                energy = energy + batched_periodic_dispersion_energy(
+                    x,
+                    cells,
+                    dispersion,
+                    ids,
+                    groups,
+                    s6=lr.disp_s6,
+                    r0=lr.disp_r0_pow6 ** (1 / 6),
+                    r_cut=lr.periodic_disp_cutoff,
+                )
+            return energy
+
+        # Direct reciprocal sums switch to the upstream mesh solver for large cells.
+        if not self.use_dipoles:
+            k_cut = self.ewald_k_cut or 6.325 / lr.sigma_spme
+            modes = cell.detach().double().det().abs() * (k_cut**3 / (12 * math.pi**2))
+            if bool(periodic.all()) and float(modes.sum()) <= (
+                200_000 if n_graphs == 1 else 500_000
+            ):
+                return ewald(pos, cell, q, b6, batch)
+        values = []
+        for i in range(n_graphs):
+            mask = batch == i
+            x, charge = pos[mask], q[mask]
+            b = b6[mask] if b6 is not None else None
+            dipole = mu[mask] if mu is not None else None
+            ids = torch.zeros_like(charge, dtype=torch.long)
+            if not bool(periodic[i]):
+                value = lr._isolated_all_pairs(x, charge, b, dipole, ids, 1)
+            elif self.use_dipoles:
+                value = lr._periodic_single_system(
+                    x, cell[i : i + 1], charge, b, dipole
+                )
+            else:
+                value = ewald(
+                    x, cell[i : i + 1], charge, b, ids, mesh=float(modes[i]) > 200_000
+                )
+            values.append(value)
+        return torch.cat(values)
+
+    def forward(
+        self,
+        descriptor: torch.Tensor,
+        chemistry: torch.Tensor,
+        atomic_numbers: torch.Tensor,
+        graph: Graph,
+        data: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor | None]:
+        """Evaluate the long-range energy in eV.
+
+        Parameters
+        ----------
+        descriptor : torch.Tensor
+            Final node features, shape ``(N, irreps_in.dim)``.
+        chemistry : torch.Tensor
+            Initial element features, shape ``(N, chemical_channels)``.
+        atomic_numbers : torch.Tensor
+            Atomic numbers, shape ``(N,)``.
+        graph : Graph
+            TACE graph with edge lengths and cell vectors in angstroms.
+        data : dict
+            Positions, edge indices, atom-to-graph indices and optional PBC and total charge.
+
+        Returns
+        -------
+        dict
+            Graph energies, latent atomic charges and optional Cartesian dipoles and BJ amplitudes.
+        """
+        if graph.lmp:
+            raise ValueError(
+                "HyFF needs complete structures; ML-IAP domain decomposition is not supported."
+            )
+        lr = self.physical_lr
+        # Both the positions and the cell must follow the strain used for stress.
+        pos, cell = data["positions"], graph.lattice
+        batch, n_graphs = data["batch"], graph.num_graphs
+        pbc = data.get("pbc")
+        if pbc is None:
+            pbc = cell.detach().ne(0).any(dim=(-2, -1))[:, None].expand(-1, 3)
+        else:
+            pbc = pbc.reshape(n_graphs, 3).bool()
+        scalar = descriptor[:, self.scalar_slice].to(lr.norm.weight.dtype)
+        vector = (
+            None
+            if self.vector_slice is None
+            else descriptor[:, self.vector_slice]
+            .reshape(len(descriptor), -1, 3)
+            .transpose(1, 2)
+        )
+        total_charge = data.get("total_charge")
+        if total_charge is None:
+            total_charge = pos.new_zeros(n_graphs)
+        src, dst = data["edge_index"]
+        r = graph.edge_length.reshape(-1)
+        with torch.autocast(device_type=pos.device.type, enabled=False):
+            q, charging, b6, mu = lr.predict_atomic_multipoles(
+                scalar,
+                vector,
+                chemistry,
+                scalar.new_zeros((len(scalar), 2)),
+                atomic_numbers,
+                batch,
+                total_charge,
+                n_graphs,
+            )
+            envelope = self.switch(r, self.cutoff, lr.switch_width) * (
+                (src != dst) | (r != 0)
+            )
+            short = lr._short_range_element_coulomb_correction(
+                q, atomic_numbers, src, dst, r, envelope
+            )
+            energy = pos.new_zeros(n_graphs, dtype=torch.float64).index_add(
+                0, batch, charging.double()
+            )
+            energy = energy.index_add(0, batch[dst], short.double())
+            energy = energy + self._global_energy(pos, cell, pbc, batch, q, b6, mu)
+        return {
+            "hyff_energy": energy,
+            "hyff_latent_charges": q,
+            "hyff_latent_dipoles": mu,
+            "hyff_dispersion_amplitudes": b6,
         }

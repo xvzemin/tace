@@ -499,6 +499,27 @@ model:
           N_max: 10
           use_epsilon_r_scaling: false
 
+      hyff:
+        enable: false
+        hyff_arguments:
+          long_range_mode: periodic_ewald # or spme_qeq_dipole_bj
+          local_cutoff: null # angstrom; null uses the graph cutoff
+          switch: null # c3 for periodic_ewald, c2 for spme_qeq_dipole_bj
+          switch_width: 1.0 # angstrom
+          sigma_spme: null # Gaussian width: 1.6 or 1.15 angstrom, respectively
+          spme_spacing: 0.575 # angstrom
+          ewald_k_cut: null # inverse angstrom; null uses 6.325 / sigma_spme
+          charge_bound: 4.5 # bound on the initial atomic charge, in e
+          chi_prior_scale: 0.04 # weight of the elemental electronegativity prior
+          qeq_eta0: 4.0 # charging-energy scale, eV/e^2
+          use_dispersion: null # false for periodic_ewald, true for spme_qeq_dipole_bj
+          disp_r0: 3.8 # BJ damping radius, angstrom
+          periodic_disp_cutoff: 9.5 # angstrom
+          dipole_bound: 1.5 # e angstrom
+          dense_chunk_threshold: 2560 # atoms per isolated batch before chunking
+          dense_chunk_rows: 1024 # rows per all-pairs block
+          max_z: null # null uses the largest model atomic number
+
     universal_embedding:
       electric_field:
         enable: false

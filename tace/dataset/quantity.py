@@ -931,6 +931,11 @@ def get_embedding_property(cfg: Dict) -> List[str]:
         embedding_property.extend(
             k for k in ("total_charge", "total_spin") if k not in embedding_property
         )
+    if (
+        config.get("long_range", {}).get("hyff", {}).get("enable")
+        and "total_charge" not in embedding_property
+    ):
+        embedding_property.append("total_charge")
     atomic_basis_type = config.get("atomic_basis", {}).get("type")
     if isinstance(atomic_basis_type, str):
         atomic_basis_type = [atomic_basis_type]

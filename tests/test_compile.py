@@ -142,7 +142,7 @@ def test_periodic_les_frozen_graph_boundaries(
 
     from tace.models.cartesian.tace import CartesianTACE
     from tace.models.compile import aot
-    from tace.models.spherical.les import is_periodic_charge_only_les
+    from tace.models.spherical.long_range import is_periodic_charge_only_les
     from tace.scripts.export_eval import _build_sample_data
 
     native = periodic_les_model

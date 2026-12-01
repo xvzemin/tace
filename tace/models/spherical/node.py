@@ -10,7 +10,6 @@ from ase.data import covalent_radii
 from e3nn import o3
 
 from ..linear import torchLinear
-from ..time_reversal import invariant_scalar_slice
 from .base import NodeEmbedding, NodeUpdate
 
 
@@ -196,15 +195,18 @@ class IdentityNodeUpdate(NodeUpdate):
 
 
 class CoordinationChargeSpinNodeUpdate(NodeUpdate):
-    """Add coordination, charge and spin to the invariant interaction scalars."""
+    """Concatenate two coordination and four charge/spin scalars to the node features."""
 
     requires_coordination = True
 
     def _setup(self) -> None:
-        self.scalars = invariant_scalar_slice(self.irreps)
-        self.linear = torchLinear(
-            6, self.scalars.stop - self.scalars.start, bias=False, normalize=False
-        )
+        scalar = o3.Irrep("0e")
+        pos = next((i for i, (_, ir) in enumerate(self.irreps, 1) if ir == scalar), 0)
+        prefix = self.irreps[:pos]
+        self.context_offset = prefix.dim
+        self.irreps_out = (
+            prefix + o3.Irreps([(6, scalar)]) + self.irreps[pos:]
+        ).simplify()
 
     @staticmethod
     def context(
@@ -222,12 +224,12 @@ class CoordinationChargeSpinNodeUpdate(NodeUpdate):
         return torch.cat((coord.to(state.dtype), state[batch]), dim=-1)
 
     def forward(self, node_feats: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
-        start, stop = self.scalars.start, self.scalars.stop
+        offset = self.context_offset
         return torch.cat(
             (
-                node_feats[:, :start],
-                node_feats[:, start:stop] + self.linear(context),
-                node_feats[:, stop:],
+                node_feats[:, :offset],
+                context.to(node_feats.dtype),
+                node_feats[:, offset:],
             ),
             dim=-1,
         )

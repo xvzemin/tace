@@ -928,7 +928,7 @@ class BilinearMoEACE(Product):
                     self.irreps_hidden,
                     bias=self.use_bias,
                 )
-                if self.num_channel != self.num_hidden_channel
+                if self.irreps_in != self.irreps_hidden
                 else torch.nn.Identity()
             )
 

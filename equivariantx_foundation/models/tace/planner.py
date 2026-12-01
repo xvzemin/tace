@@ -127,6 +127,8 @@ def release_schedule(model, *, task="inference"):
     rep = getattr(host, "representation", None)
     if not isinstance(rep, torch.nn.Module):
         return None, "Whole-model schedules require a TACE property adapter."
+    if hasattr(host, "hyff"):
+        return None, "HyFF requires the host's global long-range readout."
     if getattr(rep, "_foundation_regional", False):
         return None, "Keep the existing regional execution plan."
     reason = f"No matching whole-model schedule for {task}."

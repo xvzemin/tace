@@ -250,6 +250,10 @@ class CompileTensorModel(GraphTensorModel):
         if hasattr(readout_fn, "les"):
             raise ValueError("TACE_USE_COMPILE does not support LES.")
         long_range = getattr(readout_fn, "model_config", {}).get("long_range", {})
+        if hasattr(readout_fn, "hyff") or long_range.get("hyff", {}).get("enable"):
+            raise ValueError(
+                "HyFF long-range energy requires eager TACE; compile and AOTI are not supported."
+            )
         les_cfg = long_range.get("les", {})
         if les_cfg.get("enable", False):
             raise ValueError("TACE_USE_COMPILE does not support LES.")

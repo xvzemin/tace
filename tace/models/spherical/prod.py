@@ -155,7 +155,7 @@ class CgtpACE(PathProduct):
 
         self.linear_up = (
             e3nnLinear(self.irreps_in, self.irreps_hidden, bias=self.use_bias)
-            if self.num_channel != self.num_hidden_channel
+            if self.irreps_in != self.irreps_hidden
             else torch.nn.Identity()
         )
         self.linear = e3nnLinear(
@@ -283,7 +283,7 @@ class MaceACE(Product):
 
         self.linear_up = (
             e3nnLinear(self.irreps_in, self.irreps_hidden, bias=self.use_bias)
-            if self.num_channel != self.num_hidden_channel
+            if self.irreps_in != self.irreps_hidden
             else torch.nn.Identity()
         )
         self.reshape = TransposeIrrepsLayout(

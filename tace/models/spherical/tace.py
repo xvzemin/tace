@@ -18,8 +18,7 @@ from ..time_reversal import with_natural_parity
 from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_virials
 from .basis_change import DirectPolarizability, DirectVirials
 from .default import check_model_config
-from .les import TACELES, required_les_irreps
-from .node import LinearNodeEmbedding, LinearPeriodicTableChargeSpinNodeEmbedding
+from .long_range import TACELES, TACEHyFF, required_les_irreps
 from .paths import to_possible_tp_irreps
 from .readout import (
     DirectHessianReadout,
@@ -120,10 +119,11 @@ class SphericalTACE(torch.nn.Module):
         target_irreps = get_target_irreps(self.target_property, parity=cfg["parity"])
         les_cfg = cfg["long_range"]["les"]
         if les_cfg["enable"]:
-            if "energy" not in self.target_property:
-                raise ValueError("LES requires energy in target_property")
             les_arguments = les_cfg["les_arguments"] or {}
             target_irreps.extend(required_les_irreps(les_arguments))
+        hyff_cfg = cfg["long_range"]["hyff"]
+        if hyff_cfg["enable"]:
+            target_irreps.extend(TACEHyFF.required_irreps(hyff_cfg["hyff_arguments"]))
         if cfg["product_basis"]["return_components"] is not None:
             target_irreps.extend(cfg["product_basis"]["return_components"])
         target_irreps = {o3.Irrep(ir) for ir in target_irreps}
@@ -155,6 +155,7 @@ class SphericalTACE(torch.nn.Module):
             mlp_type=cfg["mlp_type"],
             node_embedding=cfg["node_embedding"],
             two_body_energy=use_two_body_energy,
+            return_chemical_table=hyff_cfg["enable"],
             edge_embedding=cfg["edge_embedding"],
             edge_update=cfg["edge_update"],
             node_update=cfg["node_update"],
@@ -178,6 +179,8 @@ class SphericalTACE(torch.nn.Module):
                 for p in ("total_charge", "total_spin")
                 if p not in self.embedding_property
             )
+        if hyff_cfg["enable"] and "total_charge" not in self.embedding_property:
+            self.embedding_property.append("total_charge")
         self.use_time_reversal = self.representation.use_time_reversal
         if self.representation.use_magnetic_interaction:
             self.embedding_property.append("initial_noncollinear_magmoms")
@@ -363,14 +366,18 @@ class SphericalTACE(torch.nn.Module):
         #     )
 
         if use_two_body_energy:
-            embedding = self.representation.node_embedding
-            channels = (
-                embedding.CHEMICAL_CHANNELS
-                if isinstance(embedding, LinearPeriodicTableChargeSpinNodeEmbedding)
-                else self.num_channel
-            )
             self.pair_energy = TwoBodyEnergy(
-                channels, cutoff, self.representation.radial_basis.num_basis
+                self.representation.node_embedding.embedding.embedding_dim,
+                cutoff,
+                self.representation.radial_basis.num_basis,
+            )
+        if hyff_cfg["enable"]:
+            self.hyff = TACEHyFF(
+                self.representation.irreps_outs[-1],
+                self.representation.node_embedding.embedding.embedding_dim,
+                cfg["atomic_numbers"],
+                cfg["cutoff"],
+                hyff_cfg["hyff_arguments"],
             )
 
         from tace.utils.precision import configure_model_precision
@@ -449,15 +456,9 @@ class SphericalTACE(torch.nn.Module):
             if hasattr(self, "zbl") and not self.scale_zbl:
                 e_node = e_node + e_zbl_node
             if hasattr(self, "pair_energy"):
-                embedding = self.representation.node_embedding
-                features = (
-                    embedding.embedding.weight
-                    if isinstance(embedding, LinearNodeEmbedding)
-                    else from_representation["chemical_table"]
-                )
                 pair = self.pair_energy(
                     graph.edge_length,
-                    features,
+                    from_representation["chemical_table"],
                     data["edge_index"],
                     graph.node_type,
                     from_representation["pair_radial_basis"],
@@ -690,6 +691,17 @@ class SphericalTACE(torch.nn.Module):
             }
             LES_E = None
 
+        hyff_results = {}
+        if hasattr(self, "hyff"):
+            hyff_results = self.hyff(
+                descriptors[-1],
+                from_representation["chemical_table"][graph.node_type],
+                self.atomic_numbers[graph.node_type],
+                graph,
+                data,
+            )
+            E = E + hyff_results["hyff_energy"]
+
         scalar_descriptor = None
         if "0e" in self.target_irreps:
             scalar_descriptor_list = []
@@ -725,6 +737,7 @@ class SphericalTACE(torch.nn.Module):
             "direct_virials": D_V,
             "direct_stress": D_S,
             "charges": CHARGES,
+            **hyff_results,
             "les_energy": LES_E,
             "les_latent_charges": les_results["les_latent_charges"],
             "les_latent_dipoles": les_results["les_latent_dipoles"],

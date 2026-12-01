@@ -41,7 +41,7 @@ class NodeUpdate(torch.nn.Module, abc.ABC):
     Parameters
     ----------
     irreps : e3nn.o3.Irreps
-        Representation of the input and output node features.
+        Representation of the input node features.
     """
 
     requires_coordination = False
@@ -49,6 +49,7 @@ class NodeUpdate(torch.nn.Module, abc.ABC):
     def __init__(self, irreps: o3.Irreps) -> None:
         super().__init__()
         self.irreps = o3.Irreps(irreps)
+        self.irreps_out = self.irreps
         self._setup()
 
     def _setup(self) -> None:

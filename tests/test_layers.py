@@ -1421,7 +1421,7 @@ def test_universal_embedding_is_filtered_by_default_config():
     assert filtered == DEFAULT_MODEL_CONFIG["universal_embedding"]
 
 
-def test_coordination_charge_spin_updates_only_invariant_scalars():
+def test_coordination_charge_spin_concatenates_invariant_scalars():
     from tace.models.spherical.base import NodeUpdate
     from tace.models.utils import charge_spin_state
 
@@ -1445,15 +1445,16 @@ def test_coordination_charge_spin_updates_only_invariant_scalars():
     cutoff = torch.tensor([0.75, 0.25, 0.5], requires_grad=True)
     context = update.context(cutoff, torch.tensor([0, 0, 2]), state, batch, 2.0)
     assert identity(x) is x and identity(x, context) is x
-    assert not identity.state_dict()
+    assert identity.irreps_out == irreps and not identity.state_dict()
+    assert update.irreps_out == o3.Irreps("2x0o+9x0e+1x1o") and not update.state_dict()
     degree = x.new_tensor([1.0, 0.0, 0.5, 0.0])
     torch.testing.assert_close(context[:, 0], (degree / 2).log1p())
     torch.testing.assert_close(context[:, 1], degree / (degree + 2))
     torch.testing.assert_close(context[:, 2:], state[batch])
     y = update(x, context)
-    torch.testing.assert_close(y[:, 2:5] - x[:, 2:5], update.linear(context))
-    torch.testing.assert_close(y[:, :2], x[:, :2])
-    torch.testing.assert_close(y[:, 5:], x[:, 5:])
+    torch.testing.assert_close(y[:, :5], x[:, :5], rtol=0, atol=0)
+    torch.testing.assert_close(y[:, 5:11], context, rtol=0, atol=0)
+    torch.testing.assert_close(y[:, 11:], x[:, 5:], rtol=0, atol=0)
     assert torch.autograd.grad(y.sum(), cutoff)[0].isfinite().all()
 
 

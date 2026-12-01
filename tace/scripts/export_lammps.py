@@ -108,6 +108,10 @@ def main():
         use_ema=True,
         dtype=args.dtype,
     )
+    if hasattr(getattr(model, "readout_fn", None), "hyff"):
+        raise ValueError(
+            "HyFF requires complete structures and does not support ML-IAP export."
+        )
     model.reset_fidelity_idx(args.fidelity_idx)
     model.eval()
     for param in model.parameters():

@@ -60,6 +60,10 @@ class TensorModel(torch.nn.Module):
         self, data: Dict[str, torch.Tensor]
     ) -> Dict[str, torch.Tensor]:
         """Prepare element indices, FP64 physical inputs, and property-specific data."""
+        if self.lmp and hasattr(self.readout_fn, "hyff"):
+            raise ValueError(
+                "HyFF requires complete structures, not ML-IAP domain decomposition."
+            )
         data = dict(data.items())
         if "node_type" not in data:
             numbers = self.readout_fn.atomic_numbers.to(data["atomic_numbers"].device)
@@ -465,6 +469,8 @@ class TensorModel(torch.nn.Module):
     def _set_target_property(self) -> None:
 
         target_property = self.get_target_property()
+        if hasattr(self.readout_fn, "hyff"):
+            self.readout_fn.hyff.check_targets(target_property)
 
         self.flags = ComputeFlag()
         for k in target_property:

@@ -75,7 +75,7 @@ def matches_config(cfg):
         model.get("wrapper", {}).get("_target_", "tace.models.TensorModel")
         == "tace.models.TensorModel"
         and not model.get("dropout", {}).get("stochastic_depth")
-        and not model.get("long_range", {}).get("les", {}).get("enable")
+        and not any(head.get("enable") for head in model.get("long_range", {}).values())
         and not any(
             v.get("enable") for v in model.get("universal_embedding", {}).values()
         )

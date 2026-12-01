@@ -49,6 +49,68 @@ trainable. Both modes use ``radial_basis.cutoff_fn`` and,
 for polynomial envelopes, ``radial_basis.polynomial_cutoff``, with the sum of
 the two covalent radii as the pair cutoff.
 
+.. _hyff-long-range:
+
+HyFF long-range energy
+----------------------
+
+Install the optional :doc:`HyFF dependency </install/install>` and enable one
+long-range head in the training configuration. For Mat-Pro electrostatics:
+
+.. code-block:: yaml
+
+   model:
+     config:
+       long_range:
+         hyff:
+           enable: true
+           hyff_arguments:
+             long_range_mode: periodic_ewald
+
+For the Mol-Pro charge, atomic dipole and Becke–Johnson dispersion terms, set
+``long_range_mode: spme_qeq_dipole_bj``. Use a model with a final polar-vector
+(``1o``) block for this mode. Both modes use the last invariant node scalars
+and the initial element embedding. Charges sum to the structure's
+``total_charge`` (in elementary charges, neutral when absent).
+The material and molecular defaults are respectively:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Parameter in ``hyff_arguments``
+     - ``periodic_ewald``
+     - ``spme_qeq_dipole_bj``
+   * - ``sigma_spme`` (Å)
+     - 1.6
+     - 1.15
+   * - Short-range ``switch``
+     - ``c3``
+     - ``c2``
+   * - ``use_dispersion``
+     - false
+     - true
+
+Leave these three options at ``null`` to use the defaults for the selected mode. The
+`TACE example <https://github.com/xvzemin/tace/blob/main/example/train/TACE/tace.yaml>`__
+lists all settings. ``local_cutoff`` bounds only the element-width correction;
+it must not exceed the graph cutoff. Include all directed neighbors inside
+this radius. Nonperiodic structures use all pairs.
+Fully periodic structures use the reciprocal sum or the SPME mesh.
+Mixed batches of isolated and three-dimensionally periodic graphs are supported,
+but partial periodicity is not.
+
+The output ``energy`` includes ``hyff_energy`` (eV per graph); forces and
+stress differentiate the total energy. ``node_energy`` excludes long-range
+energy. Inspect ``hyff_latent_charges`` (e), ``hyff_latent_dipoles`` (e Å)
+and ``hyff_dispersion_amplitudes`` (√eV Å³) for the internal quantities.
+Disabled multipoles or dispersion return ``None``. A supervised ``charges``
+target retains its independent TACE readout.
+
+Use the eager training or inference model. Do not combine HyFF with LES,
+ML-IAP domain decomposition, graph AOTI export, or local edge forces and
+atomwise virials/stresses. For the upstream equations see the
+`HyFF technical report <https://github.com/Tencent-Hunyuan/Hyra-results/blob/main/AI4Science/hyff/paper/HyFF_Technical_Report.pdf>`__.
+
 Legacy model building blocks
 ----------------------------
 

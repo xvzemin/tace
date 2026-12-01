@@ -14,6 +14,7 @@ from ...dataset.quantity import PROPERTIES
 from ..mlp import MLP
 from ..radial import RadialBasis, SmoothFloorTransform
 from .edge import EDGE_UPDATE
+from .long_range import check_long_range
 from .node import NODE_EMBEDDING, NODE_UPDATE
 
 # Most defaults are suitable for general use. Some are no longer recommended,
@@ -144,6 +145,28 @@ DEFAULT_MODEL_CONFIG = {
                 "use_epsilon_r_scaling": False,
             },
         },
+        "hyff": {
+            "enable": False,
+            "hyff_arguments": {
+                "long_range_mode": "periodic_ewald",
+                "local_cutoff": None,
+                "switch": None,
+                "switch_width": 1.0,
+                "sigma_spme": None,
+                "spme_spacing": 0.575,
+                "ewald_k_cut": None,
+                "charge_bound": 4.5,
+                "chi_prior_scale": 0.04,
+                "qeq_eta0": 4.0,
+                "use_dispersion": None,
+                "disp_r0": 3.8,
+                "periodic_disp_cutoff": 9.5,
+                "dipole_bound": 1.5,
+                "dense_chunk_threshold": 2560,
+                "dense_chunk_rows": 1024,
+                "max_z": None,
+            },
+        },
     },
     "universal_embedding": {
         "electric_field": {
@@ -205,6 +228,7 @@ def get_equivariant_property(ue: dict) -> list[str]:
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
+    check_long_range(cfg["long_range"], cfg["target_property"])
     node_embedding = cfg["node_embedding"]["type"]
     if node_embedding not in NODE_EMBEDDING:
         raise ValueError(

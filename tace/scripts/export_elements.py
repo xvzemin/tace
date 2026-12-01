@@ -24,6 +24,7 @@ from tace.models.linear import (
 )
 from tace.models.physical_basis import ExpWeightedjnSphericalBesselBasis
 from tace.models.spherical.base import EdgeEmbedding, EdgeUpdate, NodeEmbedding
+from tace.models.spherical.long_range import TACEHyFF
 from tace.models.spherical.mtace import MagneticBasis
 from tace.models.spherical.prod import MaceACE
 from tace.models.spherical.symmetric_contraction import Contraction
@@ -121,6 +122,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
 
     # Identify element axes by the owning layer, not by coincidental tensor sizes.
     element_axes = {}
+    atomic_number_tables = set()
     modules = dict(model.named_modules())
     for name, module in selected.named_modules():
         original = modules[name]
@@ -143,6 +145,8 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
                     element_axes[f"{name}.{key}"] = 1
         elif isinstance(module, MagneticBasis):
             element_axes[f"{name}.magnetic_scale"] = 1
+        elif isinstance(module, TACEHyFF):
+            atomic_number_tables.add(f"{name}.physical_lr.sigma_logit")
         elif isinstance(module, ExpWeightedjnSphericalBesselBasis):
             element_axes[f"{name}.lengthscale"] = 0
         elif isinstance(module, torch.nn.Embedding):
@@ -163,7 +167,9 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
         if name.rsplit(".", 1)[-1] == "atomic_numbers":
             continue
         source = source_state[name]
-        if name in element_axes:
+        if name in atomic_number_tables:
+            target[retained] = source[retained]
+        elif name in element_axes:
             axis = element_axes[name]
             if axis == 0:
                 source = source.reshape(len(old_numbers), -1)

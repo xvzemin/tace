@@ -916,10 +916,7 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     )
     from tace.models.linear import enable_lora, switch_e3nn_weight_layout
     from tace.models.spherical.edge import Element2EdgeUpdate
-    from tace.models.spherical.node import (
-        CoordinationChargeSpinNodeUpdate,
-        LinearPeriodicTableChargeSpinNodeEmbedding,
-    )
+    from tace.models.spherical.node import LinearPeriodicTableChargeSpinNodeEmbedding
     from tace.models.spherical.readout import (
         DirectHessianReadout,
         EdgeReadOut,
@@ -941,7 +938,6 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
         3, 4, atomic_numbers=[1, 6, 8]
     )
     model.endpoints = Element2EdgeUpdate(0, 1, 3, 4, 4, 4, bias=True)
-    model.node_update = CoordinationChargeSpinNodeUpdate(o3.Irreps("4x0e"))
     model.invariant = UniversalInvariantEmbedding(
         4, {"energy": {}, "fidelity_idx": {"num_embeddings": 3}}, bias=True
     )
@@ -1049,10 +1045,7 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         switch_e3nn_weight_layout,
         torchLinear,
     )
-    from tace.models.spherical.node import (
-        CoordinationChargeSpinNodeUpdate,
-        LinearPeriodicTableChargeSpinNodeEmbedding,
-    )
+    from tace.models.spherical.node import LinearPeriodicTableChargeSpinNodeEmbedding
     from tace.models.spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE
     from tace.models.spherical.readout import EdgeReadOut, ScalarReadOut
     from tace.models.spherical.scatter_norm import DensityScatterNorm
@@ -1101,7 +1094,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     model.initial = LinearPeriodicTableChargeSpinNodeEmbedding(
         3, 4, atomic_numbers=[1, 6, 8]
     )
-    model.node_update = CoordinationChargeSpinNodeUpdate(o3.Irreps("6x0e"))
     model.head = ScalarReadOut(
         layer=0,
         num_layers=1,
@@ -1115,12 +1107,7 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     )
     model.edge_head = EdgeReadOut("4x0e", "4x0e", "2x0e")
     # Neutral module names ensure exclusion follows the owning module type.
-    for module in (
-        model.head,
-        model.edge_head,
-        model.initial,
-        model.node_update,
-    ):
+    for module in (model.head, model.edge_head, model.initial):
         switch_e3nn_weight_layout(module, "matrix")
     product_kwargs = dict(
         layer=0,
@@ -1171,7 +1158,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
             model.initial.prior_proj,
             model.initial.linear,
             model.initial.state_proj,
-            model.node_update.linear,
         )
     )
     for module in (

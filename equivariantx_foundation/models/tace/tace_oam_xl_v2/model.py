@@ -405,6 +405,8 @@ def validate(source):
         raise ValueError("External-field embeddings are outside the OAM-v2 contract")
     if config["long_range"]["les"]["enable"]:
         raise ValueError("Long-range LES is outside the OAM-v2 contract")
+    if config["long_range"].get("hyff", {}).get("enable"):
+        raise ValueError("Long-range HyFF is outside the OAM-v2 contract")
     for module in source.modules():
         if (
             getattr(module, "use_lora", False)

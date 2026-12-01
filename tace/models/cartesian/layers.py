@@ -35,7 +35,7 @@ from ..spherical.fused import (
     UvuTensorProduct,
     Wigner6jTensorProductConv,
 )
-from ..spherical.les import TACELES
+from ..spherical.long_range import TACELES
 from ..spherical.mtace import MagneticUvO2TensorProductConv
 from ..spherical.o2 import UvO2TensorProductConv
 from ..spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE

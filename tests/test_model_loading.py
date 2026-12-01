@@ -2282,16 +2282,22 @@ def test_node2_charge_spin_smooth_floor_pipeline(
         for handle in handles:
             handle.remove()
     assert len(updates) == len(inputs) == 2
-    for after_update, before_product in zip(updates, inputs):
+    for update, product, after_update, before_product in zip(
+        rep.node_updates, rep.products, updates, inputs
+    ):
+        assert product.linear_up.irreps_in == update.irreps_out
+        assert product.irreps_in.dim == update.irreps.dim + 6
         torch.testing.assert_close(after_update, before_product)
+        pos = update.context_offset + 2
+        torch.testing.assert_close(
+            before_product[:, pos : pos + 4], state[data["batch"]]
+        )
     assert len(basis_values) == len(pair_inputs) == 1
     torch.testing.assert_close(pair_inputs[0], basis_values[0])
     assert torch.isfinite(result["stress"]).all()
     loss = result["forces"].square().sum() + result["energy"].sum()
     weights = [rep.node_embedding.state_proj.weight]
-    for edge, update, inter in zip(
-        rep.edge_updates, rep.node_updates, rep.interactions
-    ):
+    for edge, inter, product in zip(rep.edge_updates, rep.interactions, rep.products):
         has_norm = any(
             isinstance(m, torch.nn.LayerNorm) for m in inter.edge_info.modules()
         )
@@ -2301,7 +2307,7 @@ def test_node2_charge_spin_smooth_floor_pipeline(
                 edge.norm.weight,
                 edge.source_linear.weight,
                 edge.target_linear.weight,
-                update.linear.weight,
+                *product.linear_up.parameters(),
             )
         )
     for grad in torch.autograd.grad(loss, weights):
@@ -2512,6 +2518,94 @@ def test_two_body_energy_requires_shared_basis(basis, count):
                 "radial_basis": {"radial_basis": basis, "num_radial_basis": count},
             }
         )
+
+
+@pytest.mark.parametrize(
+    "mode,embedding,cartesian",
+    [
+        ("periodic_ewald", "linear", False),
+        ("spme_qeq_dipole_bj", "linear_periodic_table_charge_spin", True),
+    ],
+)
+def test_hyff_energy_readout(mode, embedding, cartesian, tmp_path, double_precision):
+    pytest.importorskip("hyff.models.hyff_next")
+    from tace.models import CartesianTACE
+    from tace.models.compile.wrapper import CompileTensorModel
+
+    config = deepcopy(make_model(node_embedding=embedding).readout_fn.model_config)
+    config["target_property"] = ["energy", "forces", "stress", "charges"]
+    config["long_range"] = {
+        "hyff": {"enable": True, "hyff_arguments": {"long_range_mode": mode}}
+    }
+    cls = CartesianTACE if cartesian else SphericalTACE
+    model = TensorModel(cls(**config)).to(DEVICE)
+    node = model.readout_fn.representation.node_embedding
+    head = model.readout_fn.hyff
+    assert (
+        head.physical_lr.lr_mlp[0].in_features == 4 + node.embedding.embedding_dim + 2
+    )
+    assert "total_charge" in model.get_embedding_property()
+    pos = torch.tensor(
+        [[0.1, 0.0, 0.0], [0.9, 0.2, 0.0], [0.2, 1.1, 0.1]], device=DEVICE
+    )
+    src, dst = torch.where(~torch.eye(3, device=DEVICE, dtype=torch.bool))
+    data = dict(
+        positions=pos,
+        node_type=src.new_tensor([0, 1, 2]),
+        lattice=torch.eye(3, device=DEVICE)[None] * 7,
+        edge_index=torch.stack((src, dst)),
+        edge_shifts=pos.new_zeros(6, 3),
+        batch=src.new_zeros(3),
+        ptr=src.new_tensor([0, 3]),
+        total_charge=pos.new_tensor([1.0]),
+        pbc=src.new_ones(1, 3).bool(),
+    )
+    out = model(data)
+    q, E = out["hyff_latent_charges"], out["hyff_energy"]
+    torch.testing.assert_close(q.sum(), data["total_charge"][0])
+    torch.testing.assert_close(out["charges"].sum(), data["total_charge"][0])
+    assert not torch.allclose(q, out["charges"])
+    torch.testing.assert_close(out["energy"], out["node_energy"].sum() + E)
+    loss = out["forces"].square().sum() + out["stress"].square().sum()
+    grad = torch.autograd.grad(loss, head.physical_lr.lr_mlp[-1].weight)[0]
+    assert grad.isfinite().all() and grad.abs().max() > 0
+    with pytest.raises(ValueError, match="HyFF"):
+        CompileTensorModel(model.readout_fn)
+    # Rotate the cell together with the atoms. Spherical and Cartesian 1o
+    # descriptors both enter the upstream dipole head in physical xyz order.
+    R = o3.rand_matrix().to(pos)
+    rotated = model({**data, "positions": pos @ R, "lattice": data["lattice"] @ R})
+    torch.testing.assert_close(rotated["hyff_energy"], E, atol=2e-8, rtol=2e-8)
+    if cartesian:
+        torch.testing.assert_close(
+            rotated["hyff_latent_dipoles"],
+            out["hyff_latent_dipoles"] @ R,
+            atol=2e-8,
+            rtol=2e-8,
+        )
+    path = tmp_path / "long-range.pt"
+    export_tace(model, str(path))
+    restored = load_tace(path, device=DEVICE, dtype="float64")(data)
+    for key in (
+        "energy",
+        "forces",
+        "stress",
+        "charges",
+        "hyff_energy",
+        "hyff_latent_charges",
+    ):
+        torch.testing.assert_close(restored[key], out[key])
+    if not cartesian:
+        from equivariantx_foundation.models.tace.planner import release_schedule
+
+        assert release_schedule(model)[0] is None
+        with torch.no_grad():
+            head.physical_lr.sigma_logit.copy_(torch.arange(9, device=DEVICE) / 10)
+        selected = select_elements(model, [1, 6])
+        smaller = {**data, "node_type": src.new_tensor([0, 1, 0])}
+        before, after = model(smaller), selected(smaller)
+        torch.testing.assert_close(before["hyff_energy"], after["hyff_energy"])
+        torch.testing.assert_close(before["forces"], after["forces"])
 
 
 def test_new_element_initialization(double_precision):
