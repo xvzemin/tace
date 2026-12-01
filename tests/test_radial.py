@@ -15,14 +15,17 @@ from ase.data import covalent_radii
 
 from equivariantx.nn import SphericalBesselBasis
 from equivariantx.nn.bessel import compute_jn_zeros
+from tace.models.blocks import TwoBodyEnergy
 from tace.models.radial import (
     AgnesiTransform,
     AttenuationTransform,
     C2PolynomialCutoff,
     C3PolynomialCutoff,
     CosineCutoff,
+    GaussianBasis,
     MollifierCutoff,
     RadialBasis,
+    SmoothFloorTransform,
     SoftTransform,
     ZBLBasis,
     j0SphericalBesselBasis,
@@ -347,6 +350,66 @@ def test_polynomial_cutoff_near_boundary(cutoff_cls, order, p):
     assert bool((actual > 0).all())
 
 
+def test_two_body_energy():
+    basis = GaussianBasis(cutoff=6.0, num_basis=7)
+    pair = TwoBodyEnergy(64, 6.0, basis.num_basis)
+    table = torch.randn(2, 64, requires_grad=True)
+    types = torch.tensor([0, 1, 0])
+    edges = torch.tensor([[0, 1], [1, 0]])
+    r = torch.tensor([2.3, 2.3])
+    assert pair.projection.bias is None
+    assert pair.projection.weight.detach().std().item() == pytest.approx(
+        0.05 / math.sqrt(table.shape[1]), rel=0.08
+    )
+    u, v = (table @ pair.projection.weight.T).chunk(2, dim=-1)
+    gaussian = (-0.5 * (r[0] - torch.arange(7)).square()).exp()
+    expected = 0.5 * ((u[0] * v[1] + v[0] * u[1]) * gaussian).sum()
+    radial = basis(r[:, None])
+    atomic = pair(r, table, edges, types, radial)
+    for grad in torch.autograd.grad(atomic.sum(), (table, pair.projection.weight)):
+        assert grad.isfinite().all() and grad.abs().sum() > 0
+    torch.testing.assert_close(atomic[:2], (expected / 2).expand(2))
+    assert atomic[2] == 0
+    torch.testing.assert_close(pair(r, table, edges.flip(0), types, radial), atomic)
+    isolated = pair(r[:0], table, edges[:, :0], types[:1], radial[:0]).sum()
+    assert isolated.item() == 0
+    assert not torch.autograd.grad(isolated, pair.projection.weight)[0].count_nonzero()
+    # A periodic atom with its two opposite images is not an isolated atom.
+    torch.testing.assert_close(
+        pair(r, table, torch.zeros_like(edges), types[:1], radial).sum(),
+        pair(r, table, edges, types[[0, 2]], radial).sum(),
+    )
+    dist = torch.tensor([0.75, 5.75], requires_grad=True)
+
+    def energy(x, s):
+        return pair(x, s, edges, types, basis(x[:, None]))
+
+    assert torch.autograd.gradcheck(energy, (dist, table), fast_mode=True)
+    assert torch.autograd.gradgradcheck(energy, (dist, table), fast_mode=True)
+
+
+@pytest.mark.parametrize("cutoff", [1.0, 6.0])
+def test_two_body_energy_boundaries(cutoff):
+    pair = TwoBodyEnergy(1, cutoff, num_radial_basis=1)
+    with torch.no_grad():
+        pair.projection.weight.fill_(1)
+    width = min(1.0, cutoff / 2)
+    r = torch.tensor(
+        [0.0, 0.55 * width, cutoff - 1e-8 * width, cutoff, cutoff + 0.01],
+        requires_grad=True,
+    )
+    nodes = torch.arange(len(r))
+    edges = torch.stack((nodes, nodes))
+    value = pair(r, r.new_ones(1, 1), edges, torch.zeros_like(nodes), 1 + r[:, None])
+    torch.testing.assert_close(value[:2], (1 + r[:2]) / 2)
+    assert value[2] > 0
+    assert not value[3:].count_nonzero()
+    for _ in range(3):
+        value = torch.autograd.grad(value.sum(), r, create_graph=True)[0]
+        assert not value[3:].count_nonzero()
+        assert value[2].abs() < 1e-3
+
+
 @pytest.mark.parametrize("cutoff_name", ["cosine", "mollifier", "c2poly", "c3poly"])
 @pytest.mark.parametrize("trainable", [False, True])
 def test_zbl_cutoff_boundary(cutoff_name, trainable):
@@ -613,6 +676,65 @@ def test_degree_bessel_counts(counts):
         RadialBasis(radial_basis="jn", lmax=1, num_basis=counts)
 
 
+@pytest.mark.parametrize(
+    "p,lo,hi,coefficients",
+    [
+        (4, 0.55, 0.95, (20, -45, 36, -10)),
+        (5, 0.55, 0.95, (35, -84, 70, -20)),
+        (7, 0.3, 1.2, (84, -216, 189, -56)),
+    ],
+)
+def test_smooth_floor_transform(p, lo, hi, coefficients):
+    transform = SmoothFloorTransform(p, r_min=lo, r_max=hi)
+    r = torch.linspace(lo, hi, 65, dtype=torch.float64, requires_grad=True)
+    t = (r - lo) / (hi - lo)
+    a, b, c, d = coefficients
+    expected = lo + (hi - lo) * t.pow(p) * (a + t * (b + t * (c + t * d)))
+    actual = transform(r)
+    torch.testing.assert_close(actual, expected)
+    for order in range(1, 4):
+        actual = torch.autograd.grad(actual.sum(), r, create_graph=True)[0]
+        expected = torch.autograd.grad(expected.sum(), r, create_graph=True)[0]
+        torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-10)
+        torch.testing.assert_close(actual[[0, -1]], r.new_tensor([0, order == 1]))
+    outside = r.new_tensor([0, lo / 2, hi + 1])
+    torch.testing.assert_close(transform(outside), outside.clamp_min(lo))
+
+
+def test_smooth_floor_shared_power_and_raw_cutoff():
+    r = torch.tensor([0.0, 0.55, 0.75, 0.95, 1.2, 4.0], dtype=torch.float64)
+    ids = torch.zeros(1, dtype=torch.long)
+    edges = ids.expand(2, r.numel())
+    for basis, p, midpoint in (("j0", 4, 0.68125), ("gaussian", 5, 0.65)):
+        module = RadialBasis(
+            4.0,
+            6,
+            radial_basis=basis,
+            distance_transform="SmoothFloor",
+            cutoff_fn="c3poly",
+            polynomial_cutoff=p,
+            apply_cutoff=False,
+        ).double()
+        s = r.new_tensor([0.55, 0.55, midpoint, 0.95, 1.2, 4.0])
+        phi, env = module(r[:, None], ids, edges, ids)
+        torch.testing.assert_close(phi, module.radial_fn(s[:, None], ids, edges))
+        torch.testing.assert_close(env, C3PolynomialCutoff(4.0, p)(r[:, None]))
+        assert env[0] != env[1]
+    for basis, count in (("jn", None), ("spb", None), ("ejn", None), ("j0", [3, 2])):
+        with pytest.raises(ValueError, match="SmoothFloor requires one shared"):
+            RadialBasis(
+                radial_basis=basis, num_basis=count, distance_transform="SmoothFloor"
+            )
+    for invalid in (3, 4.5, True):
+        with pytest.raises(ValueError, match="integer polynomial_cutoff >= 4"):
+            RadialBasis(distance_transform="SmoothFloor", polynomial_cutoff=invalid)
+    for lo, hi in ((0.8, 0.8), (-0.1, 1.0), (0.3, math.inf)):
+        with pytest.raises(ValueError, match="r_min < r_max"):
+            SmoothFloorTransform(r_min=lo, r_max=hi)
+    with pytest.raises(ValueError, match="Unknown distance_transform"):
+        RadialBasis(distance_transform="SmoothFlor")
+
+
 def test_radial_spectral_defaults():
     def basis(name, cutoff, limit=None):
         return RadialBasis(
@@ -634,7 +756,14 @@ def test_radial_spectral_defaults():
         explicit = basis("jn", cutoff, threshold).widths
         assert explicit == widths
         assert basis("j0", cutoff, threshold).num_basis == explicit[0]
-    assert basis("gaussian", 6).num_basis == 8
+    gaussian = basis("gaussian", 6)
+    assert gaussian.num_basis == 8
+    for fn in (GaussianBasis(cutoff=6, num_basis=8), gaussian.radial_fn):
+        assert fn(torch.tensor([[6 / 7]]))[0, 0].item() == pytest.approx(math.exp(-0.5))
+    single = RadialBasis(cutoff=6, radial_basis="gaussian", num_basis=1).radial_fn
+    torch.testing.assert_close(
+        single(torch.tensor([[0.0], [6.0]])), torch.tensor([[1.0], [math.exp(-0.5)]])
+    )
 
     # Include a mode exactly at the threshold, but not below it.
     for name, limit, n in [

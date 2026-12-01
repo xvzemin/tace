@@ -234,25 +234,37 @@ class torchLinear(torch.nn.Module):
         bias: bool = True,
         device=None,
         dtype=None,
+        *,
+        normalize: bool = True,
     ) -> None:
         factory_kwargs = {"device": device, "dtype": dtype}
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.weight = torch.nn.Parameter(
-            torch.randn((out_features, in_features), **factory_kwargs)
+            torch.empty(out_features, in_features, **factory_kwargs)
         )
+        # Unscaled layers store the effective matrix, including in state dictionaries.
+        self.alpha = 1.0 / math.sqrt(in_features) if normalize else 1.0
+        if normalize:
+            torch.nn.init.normal_(self.weight)
+        else:
+            torch.nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
         if bias:
             self.bias = torch.nn.Parameter(torch.zeros(out_features, **factory_kwargs))
+            if not normalize:
+                bound = 1.0 / math.sqrt(in_features) if in_features else 0.0
+                torch.nn.init.uniform_(self.bias, -bound, bound)
         else:
             self.register_parameter("bias", None)
-        self.alpha = 1.0 / math.sqrt(in_features)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         weight = self.weight
         if has_lora(self):
             weight = weight + (self.lora_B @ self.lora_A) * _lora_scaling(self)
-        return F.linear(input, weight * self.alpha, self.bias)
+        if self.alpha != 1.0:
+            weight = weight * self.alpha
+        return F.linear(input, weight, self.bias)
 
     def extra_repr(self) -> str:
         return f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}"
@@ -466,42 +478,6 @@ class e3nnLinear(torch.nn.Module):
 
     def __repr__(self):
         return repr(self.linear) + f"(bias={self.bias is not None})"
-
-
-class ElementEmbedding(e3nnLinear):
-    """Look up scalar features with the normalization of an e3nn Linear.
-
-    Parameters
-    ----------
-    num_elements : int
-        Number of element types.
-    num_channels : int
-        Number of scalar output channels.
-    bias : bool, optional
-        Add a shared scalar bias.
-
-    Examples
-    --------
-    >>> embedding = ElementEmbedding(3, 8)
-    >>> embedding(torch.tensor([0, 2])).shape
-    torch.Size([2, 8])
-    """
-
-    def __init__(self, num_elements: int, num_channels: int, bias: bool = True):
-        super().__init__(f"{num_elements}x0e", f"{num_channels}x0e", bias=bias)
-        self.num_embeddings = num_elements
-        self.num_channels = num_channels
-        self.path_weight = self.linear.instructions[0].path_weight
-
-    def forward(self, node_type: torch.Tensor) -> torch.Tensor:
-        weight = self.weight[0] if self.use_matrix_weight else self.weight
-        weight = weight.reshape(self.num_embeddings, self.num_channels)
-        if has_lora(self):
-            weight = weight + _lora_path_delta(self, 0).reshape_as(weight)
-        output = weight[node_type] * self.path_weight
-        if self.bias is not None:
-            output = output + self.bias
-        return output
 
 
 class e3nnElementLinear(torch.nn.Module):

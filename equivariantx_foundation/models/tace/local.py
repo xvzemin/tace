@@ -529,11 +529,6 @@ def mixed_geometry(rep):
     Admit the whole mixed stack or neither stream, independent of layer order.
     """
     import equivariantx as eqx
-    from tace.models.spherical.node import (
-        Element2SphericalTensorNodeEmbedding,
-        LinearNodeEmbedding,
-        SphericalTensorNodeEmbedding,
-    )
 
     from .interactions import _SPHERICAL_TYPES, _mixed_o3_layer
 
@@ -554,13 +549,6 @@ def mixed_geometry(rep):
         or rep.co3_angular_basis is not None
         or rep._can_skip_wigner
         != (not any(isinstance(m, UvO2Interaction) for m in local))
-        or type(rep.node_embedding)
-        not in (
-            LinearNodeEmbedding,
-            SphericalTensorNodeEmbedding,
-            Element2SphericalTensorNodeEmbedding,
-        )
-        or getattr(rep.node_embedding, "use_wigner", False)
         or custom_forward(rep, recursive=True)
         or any(
             "_conv_weights" in vars(m)

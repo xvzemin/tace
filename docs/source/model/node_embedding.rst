@@ -1,45 +1,19 @@
 Node embedding
 ==============
 
-``model.config.node_embedding.type: linear`` uses a learned element lookup
-table. For geometry-dependent input features, select a tensor variant below.
-
-.. list-table:: Tensor embeddings
-   :header-rows: 1
-
-   * - ``node_embedding.type``
-     - Angular construction
-     - Radial MLP input
-   * - ``spherical_tensor``
-     - Spherical harmonics
-     - Radial basis
-   * - ``spherical_tensor_element2``
-     - Spherical harmonics
-     - Radial basis and both element embeddings
-   * - ``wigner_tensor``
-     - Inverse Wigner rotation of local scalars
-     - Radial basis
-   * - ``wigner_tensor_element2``
-     - Inverse Wigner rotation of local scalars
-     - Radial basis and both element embeddings
-
-Set the radial MLP widths and normalization as in :ref:`radial-mlp`.
+``model.config.node_embedding.type: linear`` (default) uses a learned element
+lookup table. Set ``linear_periodic_table_charge_spin`` for the chemical initialization of
+`HyFF Mat-Pro <https://github.com/Tencent-Hunyuan/Hyra-results/tree/main/AI4Science/hyff>`_:
+sum 64-channel element, period, group and block embeddings with a linear
+projection of four element priors, then project to ``model.config.num_channel``
+scalar channels. At the input to the first interaction only, add a zero-initialized
+linear projection of :math:`(Q/N,2S/N,Q/4,2S/4)`. Graph fields
+``total_charge`` and ``total_spin`` provide :math:`Q` and :math:`2S`
+(spin multiplicity minus one), respectively. Missing fields are zero.
+The element table used for pair energy does not include this graph state.
 
 .. autoclass:: tace.models.spherical.node.LinearNodeEmbedding
    :no-members:
 
-.. autoclass:: tace.models.spherical.node.SphericalTensorNodeEmbedding
+.. autoclass:: tace.models.spherical.node.LinearPeriodicTableChargeSpinNodeEmbedding
    :no-members:
-   :show-inheritance:
-
-.. autoclass:: tace.models.spherical.node.Element2SphericalTensorNodeEmbedding
-   :no-members:
-   :show-inheritance:
-
-.. autoclass:: tace.models.spherical.node.WignerTensorNodeEmbedding
-   :no-members:
-   :show-inheritance:
-
-.. autoclass:: tace.models.spherical.node.Element2WignerTensorNodeEmbedding
-   :no-members:
-   :show-inheritance:

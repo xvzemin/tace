@@ -44,18 +44,24 @@ class GaussianBasis(torch.nn.Module):
         self,
         cutoff: float = 6.0,
         num_basis: int = 64,
-        width: float = 2.0,
+        width: float = 1.0,
     ) -> None:
         super().__init__()
         self.cutoff = cutoff
         self.num_basis = num_basis
         self.width = width
+        if num_basis < 1:
+            raise ValueError("num_basis must be positive.")
         offset = torch.linspace(0.0, cutoff, num_basis, dtype=torch.float64)
-        self.coeff = -0.5 / (width * (offset[1] - offset[0])).item() ** 2
+        spacing = float(cutoff) / max(num_basis - 1, 1)
+        self.coeff = -0.5 / (width * spacing) ** 2
         self.register_buffer("offset", offset, persistent=False)
 
     def forward(
-        self, r: torch.Tensor, node_type: torch.Tensor, edge_index: torch.Tensor
+        self,
+        r: torch.Tensor,
+        node_type: torch.Tensor | None = None,
+        edge_index: torch.Tensor | None = None,
     ) -> torch.Tensor:  # [..., 1]
         r = r - self.offset.view(1, -1)
         return torch.exp(self.coeff * torch.pow(r, 2))
@@ -461,6 +467,40 @@ class SoftTransform(torch.nn.Module):
         return f"{self.__class__.__name__}(a={self.a.item()}, b={self.b.item()})"
 
 
+class SmoothFloorTransform(torch.nn.Module):
+    """
+    See https://github.com/Tencent-Hunyuan/Hyra-results/
+    """
+
+    def __init__(self, p: int = 5, *, r_min: float = 0.55, r_max: float = 0.95) -> None:
+        super().__init__()
+        self.check_power(p)
+        if not (0 <= r_min < r_max and math.isfinite(r_max)):
+            raise ValueError(
+                "SmoothFloor requires finite radii with 0 <= r_min < r_max."
+            )
+        self.p = p
+        self.r_min = float(r_min)
+        self.r_max = float(r_max)
+
+    @staticmethod
+    def check_power(p: int) -> None:
+        if type(p) is not int or p < 4:
+            raise ValueError("SmoothFloor requires an integer polynomial_cutoff >= 4.")
+
+    def forward(self, distance: torch.Tensor) -> torch.Tensor:
+        width = self.r_max - self.r_min
+        t = ((distance - self.r_min) / width).clamp(0, 1)
+        u = 1 - t
+        p = self.p
+        b = p * (p - 1) // 2
+        c = (p + 1) * b // 3
+        bridge = t.pow(p) * (1 + u * (p - 1 + u * (b + u * c)))
+        return torch.where(
+            distance >= self.r_max, distance, self.r_min + width * bridge
+        )
+
+
 class AttenuationTransform(torch.nn.Module):
     """
     See https://arxiv.org/abs/2601.15492
@@ -681,8 +721,13 @@ class RadialBasis(torch.nn.Module):
     radial_basis : str
         Fixed Bessel order, ``jn``, ``spb``, ``ejn``, or ``gaussian``.
     distance_transform : str, optional
-        ``Agnesi`` and ``Soft`` transform the input distance.
+        ``Agnesi``, ``Soft`` and ``SmoothFloor`` transform the basis input only.
         ``Attenuation`` scales the output convolution weights.
+    polynomial_cutoff : int
+        Power of the polynomial cutoff.
+    gaussian_width : float, default 1.0
+        Gaussian standard deviation in units of the spacing between centers.
+        For a single center the spacing is the cutoff.
     num_basis : int or list of int, optional
         Explicit width, or one width per edge harmonic degree for ``jn``
         and the physical bases. Mutually exclusive with ``max_eigenvalue``.
@@ -716,7 +761,7 @@ class RadialBasis(torch.nn.Module):
         trainable: bool = False,
         apply_cutoff: bool = True,
         cutoff_fn: str = "mollifier",  # ['cosine', 'mollifier', 'polynomial']
-        gaussian_width: float = 2.0,
+        gaussian_width: float = 1.0,
         lmax: int = 0,
         max_eigenvalue: float | None = None,
         use_interpolation: bool = False,
@@ -729,7 +774,9 @@ class RadialBasis(torch.nn.Module):
         self.use_atomic_numbers = radial_basis == "spb" or (
             radial_basis == "ejn" and atomic_numbers is None
         )
-        self.check_radial_selection(num_basis, max_eigenvalue)
+        self.check_radial_selection(
+            num_basis, max_eigenvalue, radial_basis, distance_transform
+        )
         if use_interpolation and radial_basis != "spb":
             raise ValueError("use_interpolation requires radial_basis='spb'.")
 
@@ -809,7 +856,9 @@ class RadialBasis(torch.nn.Module):
         else:
             raise ValueError(f"Unknown radial_basis: {radial_basis}")
 
-        if distance_transform == "Agnesi":
+        if distance_transform == "SmoothFloor":
+            self.distance_transform = SmoothFloorTransform(p=polynomial_cutoff)
+        elif distance_transform == "Agnesi":
             self.distance_transform = AgnesiTransform()
         elif distance_transform == "Soft":
             self.distance_transform = SoftTransform()
@@ -827,8 +876,20 @@ class RadialBasis(torch.nn.Module):
     def check_radial_selection(
         num_basis: int | list[int] | tuple[int, ...] | None,
         max_eigenvalue: float | None,
+        radial_basis: str = "j0",
+        distance_transform: str | None = None,
     ) -> None:
-        """Validate the choice between a mode count and a spectral threshold."""
+        """Validate the radial mode selection and distance transform."""
+        if distance_transform not in (
+            None,
+            "Agnesi",
+            "Soft",
+            "SmoothFloor",
+            "Attenuation",
+        ):
+            raise ValueError(f"Unknown distance_transform: {distance_transform!r}.")
+        if distance_transform == "SmoothFloor":
+            RadialBasis.check_shared_basis(radial_basis, num_basis, "SmoothFloor")
         if max_eigenvalue is None:
             return
         if num_basis is not None:
@@ -841,9 +902,29 @@ class RadialBasis(torch.nn.Module):
         ):
             raise ValueError("max_eigenvalue must be a finite positive number.")
 
+    @staticmethod
+    def check_shared_basis(
+        radial_basis: str,
+        num_basis: int | list[int] | tuple[int, ...] | None,
+        option: str,
+    ) -> None:
+        """Require one radial expansion shared by all angular degrees."""
+        if (
+            not isinstance(radial_basis, str)
+            or radial_basis in ("jn", "spb", "ejn")
+            or (num_basis is not None and type(num_basis) is not int)
+        ):
+            raise ValueError(
+                f"{option} requires one shared radial basis and a single mode count; "
+                "jn, spb, ejn and per-degree counts are not supported."
+            )
+
     @property
     def use_distance_transform(self) -> bool:
-        return isinstance(self.distance_transform, (AgnesiTransform, SoftTransform))
+        return isinstance(
+            self.distance_transform,
+            (AgnesiTransform, SoftTransform, SmoothFloorTransform),
+        )
 
     @property
     def scales_conv_weights(self) -> bool:
@@ -875,9 +956,13 @@ class RadialBasis(torch.nn.Module):
         node_type: torch.Tensor,
         edge_index: torch.Tensor,
         atomic_numbers: torch.Tensor,
-    ) -> torch.Tensor:
+        *,
+        apply_cutoff: bool | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         cutoff = self.cutoff_fn(edge_length)
-        if self.use_distance_transform:
+        if isinstance(self.distance_transform, SmoothFloorTransform):
+            edge_length = self.distance_transform(edge_length)
+        elif self.use_distance_transform:
             edge_length = self.distance_transform(
                 edge_length, node_type, edge_index, atomic_numbers
             )
@@ -885,7 +970,9 @@ class RadialBasis(torch.nn.Module):
         types = atomic_numbers[node_type] if self.use_atomic_numbers else node_type
         radial = self.radial_fn(edge_length, types, edge_index)
 
-        if self.apply_cutoff:
+        if apply_cutoff is None:
+            apply_cutoff = self.apply_cutoff
+        if apply_cutoff:
             return radial * cutoff, None
         else:
             return radial, cutoff

@@ -56,8 +56,7 @@ class GraphTensorModel(TensorModel):
             required.extend(("edge_pair_rows", "edge_pair_inverse"))
         if self._requires_noncollinear_magmoms():
             required.append("initial_noncollinear_magmoms")
-        if self._requires_total_charge():
-            required.append("total_charge")
+        required.extend(self.graph_state_keys())
         if "direct_hessian" in self.get_target_property():
             required.extend(
                 [
@@ -99,8 +98,14 @@ class GraphTensorModel(TensorModel):
             or "noncollinear_magnetic_forces" in self.get_target_property()
         )
 
-    def _requires_total_charge(self) -> bool:
-        return "charges" in self.get_target_property()
+    def graph_state_keys(self) -> tuple[str, ...]:
+        fields = self.get_embedding_property()
+        return tuple(
+            k
+            for k in ("total_charge", "total_spin")
+            if k in fields
+            or (k == "total_charge" and "charges" in self.get_target_property())
+        )
 
 
 class CompileTensorModel(GraphTensorModel):

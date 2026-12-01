@@ -12,13 +12,14 @@ from torch.fx.experimental.symbolic_shapes import statically_known_true
 from tace.dataset.quantity import PROPERTIES
 from tace.utils.torch_scatter import scatter_sum
 
-from ..blocks import AtomicEnergy, ScaleShift
+from ..blocks import OneBodyEnergy, ScaleShift, TwoBodyEnergy
 from ..radial import ZBLBasis
 from ..time_reversal import with_natural_parity
 from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_virials
 from .basis_change import DirectPolarizability, DirectVirials
 from .default import check_model_config
 from .les import TACELES, required_les_irreps
+from .node import LinearNodeEmbedding, LinearPeriodicTableChargeSpinNodeEmbedding
 from .paths import to_possible_tp_irreps
 from .readout import (
     DirectHessianReadout,
@@ -140,6 +141,7 @@ class SphericalTACE(torch.nn.Module):
         self.path_irreps = o3.Irreps({ir for _, ir in path_irreps}).sort().irreps
 
         # === Representation/Descriptor ===
+        use_two_body_energy = cfg["short_range"]["two_body_energy"]["enable"]
         self.representation = NodeRepresentation(
             num_layers=cfg["num_layers"],
             atomic_numbers=cfg["atomic_numbers"],
@@ -152,6 +154,7 @@ class SphericalTACE(torch.nn.Module):
             num_channel=cfg["num_channel"],
             mlp_type=cfg["mlp_type"],
             node_embedding=cfg["node_embedding"],
+            two_body_energy=use_two_body_energy,
             edge_embedding=cfg["edge_embedding"],
             edge_update=cfg["edge_update"],
             node_update=cfg["node_update"],
@@ -169,6 +172,12 @@ class SphericalTACE(torch.nn.Module):
             dropout=cfg["dropout"],
             parity=cfg["parity"],
         )
+        if self.representation.use_charge_spin:
+            self.embedding_property.extend(
+                p
+                for p in ("total_charge", "total_spin")
+                if p not in self.embedding_property
+            )
         self.use_time_reversal = self.representation.use_time_reversal
         if self.representation.use_magnetic_interaction:
             self.embedding_property.append("initial_noncollinear_magmoms")
@@ -258,7 +267,7 @@ class SphericalTACE(torch.nn.Module):
                     ],
                     irreps_out="0e",
                 )[0]
-            self.atomic_energy_layer = AtomicEnergy(
+            self.atomic_energy_layer = OneBodyEnergy(
                 cfg["atomic_energies"], cfg["atomic_numbers"]
             )
             if cfg["scale_shift"]["enable"]:
@@ -353,6 +362,17 @@ class SphericalTACE(torch.nn.Module):
         #         cfg['normalizer'][p].get('rmsd', 1.0),
         #     )
 
+        if use_two_body_energy:
+            embedding = self.representation.node_embedding
+            channels = (
+                embedding.CHEMICAL_CHANNELS
+                if isinstance(embedding, LinearPeriodicTableChargeSpinNodeEmbedding)
+                else self.num_channel
+            )
+            self.pair_energy = TwoBodyEnergy(
+                channels, cutoff, self.representation.radial_basis.num_basis
+            )
+
         from tace.utils.precision import configure_model_precision
 
         configure_model_precision(self, torch.get_default_dtype())
@@ -428,6 +448,21 @@ class SphericalTACE(torch.nn.Module):
                 )
             if hasattr(self, "zbl") and not self.scale_zbl:
                 e_node = e_node + e_zbl_node
+            if hasattr(self, "pair_energy"):
+                embedding = self.representation.node_embedding
+                features = (
+                    embedding.embedding.weight
+                    if isinstance(embedding, LinearNodeEmbedding)
+                    else from_representation["chemical_table"]
+                )
+                pair = self.pair_energy(
+                    graph.edge_length,
+                    features,
+                    data["edge_index"],
+                    graph.node_type,
+                    from_representation["pair_radial_basis"],
+                )
+                e_node = e_node + pair[num_atoms_arange]
             if hasattr(self, "one_body_magmoms_readout"):
                 magnetic_radial_basis = from_representation["magnetic_radial_basis"]
                 e_node = (
@@ -715,4 +750,7 @@ class SphericalTACE(torch.nn.Module):
                 graph.lattice,
                 data["batch"],
             )
-        return self.readout_fn(data, graph, rep, pair_rep) | rep
+        output = self.readout_fn(data, graph, rep, pair_rep)
+        rep.pop("chemical_table", None)
+        rep.pop("pair_radial_basis", None)
+        return output | rep

@@ -658,8 +658,9 @@ class HybridMuonOptimizer(Optimizer):
     Examples
     --------
     >>> import torch
+    >>> from tace.models.linear import torchLinear
     >>> from tace.utils.optimizer.hybrid_muon import HybridMuonOptimizer
-    >>> model = torch.nn.Linear(4, 8)
+    >>> model = torchLinear(4, 8)
     >>> optimizer = HybridMuonOptimizer(
     ...     [{"params": [model.weight]}, {"params": [model.bias], "weight_decay": 0.0}],
     ...     named_parameters=model.named_parameters(),

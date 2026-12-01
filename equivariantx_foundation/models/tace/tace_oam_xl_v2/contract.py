@@ -10,6 +10,8 @@ ARCHITECTURE = {
     "node_embedding.type": "linear",
     "edge_embedding.type": "element",
     "edge_update.type": "identity",
+    "node_update.type": "identity",
+    "short_range.two_body_energy.enable": False,
     "radial_basis.radial_basis": "jn",
     "radial_basis.max_eigenvalue": 28.0,
     "radial_basis.distance_transform": "Attenuation",
@@ -44,6 +46,8 @@ ARCHITECTURE = {
 DEFAULTS = {
     "node_embedding.type": "linear",
     "edge_update.type": "identity",
+    "node_update.type": "identity",
+    "short_range.two_body_energy.enable": False,
     "radial_basis.bias": False,
     "radial_basis.trainable": False,
     "atomic_basis.l1l2": None,

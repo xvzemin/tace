@@ -316,6 +316,8 @@ def validate_rra(model):
     rep = model.readout_fn.representation
     if not (
         len(rep.interactions) == len(rep.products) == len(rep.edge_updates) == 8
+        and not rep.use_charge_spin
+        and not rep.share_pair_basis
         and type(rep.node_embedding) is LinearNodeEmbedding
         and type(rep.edge_embedding) is NonLinearEdgeEmbedding
         and all(type(edge) is Element2EdgeUpdate for edge in rep.edge_updates)

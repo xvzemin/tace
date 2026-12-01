@@ -553,7 +553,6 @@ def _scalar_spin_model(channels=5):
         )
         cfg["fidelity"]["magnetic_scale"] = {7: 0.3, 24: 3.5}
         cfg["atomic_basis"]["type"] = "uv_o2_mag"
-        cfg["node_update"]["magnetic_type"] = "element"
         cfg["angular_basis"].update(magnetic_Lmax=2, use_spin_orbit_coupling=False)
         cfg["radial_basis"]["apply_cutoff"] = False
         cfg["readout_emlp"]["use_one_body_magmoms"] = True
@@ -1069,7 +1068,7 @@ def test_pure_o2_mixed_stack_shares_only_the_measured_training_frame(monkeypatch
     [
         (("cgtp", "uu_o2"), "linear", torch.float32),
         (("uv_o2", "cgtp"), "linear", torch.float64),
-        (("cgtp", "uv_o2", "uu_o2", "cgtp"), "spherical_tensor", torch.float64),
+        (("cgtp", "uv_o2", "uu_o2", "cgtp"), "linear_periodic_table_charge_spin", torch.float64),
     ],
 )
 def test_mixed_angular_consumers(kinds, node_kind, dtype, monkeypatch):

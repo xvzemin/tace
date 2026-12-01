@@ -19,30 +19,14 @@ class NodeEmbedding(torch.nn.Module):
     def __init__(
         self,
         num_elements: int,
-        num_radial_basis: int,
         num_channel: int,
-        Lmax: int,
-        lmax: int,
-        avg_num_neighbors: float,
-        bias: bool = False,
-        radial_mlp: Union[list[int], None] = None,
-        mlp_type: str = "mlp_v1",
-        radial_mlp_norm: str | None = None,
+        *,
+        atomic_numbers: list[int] | None = None,
     ) -> None:
         super().__init__()
-
         self.num_elements = num_elements
-        self.num_radial_basis = num_radial_basis
         self.num_channel = num_channel
-        self.use_bias = bias
-        self.Lmax = Lmax
-        self.lmax = lmax
-        self.avg_num_neighbors = avg_num_neighbors
-        self.radial_mlp = (
-            [num_channel, num_channel] if radial_mlp is None else list(radial_mlp)
-        )
-        self.mlp_type = mlp_type
-        self.radial_mlp_norm = radial_mlp_norm
+        self.atomic_numbers = atomic_numbers
 
         self._setup()
 
@@ -51,25 +35,29 @@ class NodeEmbedding(torch.nn.Module):
         raise NotImplementedError
 
 
-class NodeUpdate(torch.nn.Module):
-    """Base class for source and target node updates."""
+class NodeUpdate(torch.nn.Module, abc.ABC):
+    """Update node features between an interaction and its product.
 
-    def __init__(
-        self,
-        num_elements: int,
-        num_radial_basis: int,
-        num_channel: int,
-        bias: bool = False,
-    ) -> None:
+    Parameters
+    ----------
+    irreps : e3nn.o3.Irreps
+        Representation of the input and output node features.
+    """
+
+    requires_coordination = False
+
+    def __init__(self, irreps: o3.Irreps) -> None:
         super().__init__()
-        self.num_elements = num_elements
-        self.num_radial_basis = num_radial_basis
-        self.num_channel = num_channel
-        self.use_bias = bias
+        self.irreps = o3.Irreps(irreps)
         self._setup()
 
-    @abc.abstractmethod
     def _setup(self) -> None:
+        """Initialize update-specific parameters."""
+
+    @abc.abstractmethod
+    def forward(
+        self, node_feats: torch.Tensor, context: torch.Tensor | None
+    ) -> torch.Tensor:
         raise NotImplementedError
 
 
@@ -207,10 +195,8 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         gate_m0: bool = True,
         use_asymmetric_contraction: bool = True,
         num_mag_radial_basis: int = 8,
-        magnetic_node_info_channel: int = 0,
         magnetic_edge_irreps: o3.Irreps = None,
         magnetic_node_irreps: o3.Irreps | None = None,
-        magnetic_edge_feats_channel: int = 0,
         mlp_type: str = "mlp_v1",
         radial_mlp_norm: str | None = None,
         path_irreps: o3.Irreps | None = None,
@@ -281,10 +267,8 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.parity = parity
         self.num_head = num_head or 1
         self.num_mag_radial_basis = num_mag_radial_basis
-        self.magnetic_node_info_channel = magnetic_node_info_channel
         self.magnetic_edge_irreps = magnetic_edge_irreps
         self.magnetic_node_irreps = magnetic_node_irreps
-        self.magnetic_edge_feats_channel = magnetic_edge_feats_channel
 
         self.irreps_in = irreps_in
         self.irreps_sh = o3.Irreps.spherical_harmonics(lmax=self.lmax, p=-1)

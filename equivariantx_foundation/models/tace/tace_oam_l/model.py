@@ -291,6 +291,10 @@ def _validate(rep):
         not rep.radial_basis.scales_conv_weights, "Attenuation is not a release option"
     )
     require(
+        not rep.use_charge_spin and not rep.share_pair_basis,
+        "unexpected state or pair input",
+    )
+    require(
         plain_element_lookups(rep), "plain node and endpoint embedding lookups required"
     )
     if type(rep) is _OAMLRepresentation:

@@ -917,9 +917,8 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     from tace.models.linear import enable_lora, switch_e3nn_weight_layout
     from tace.models.spherical.edge import Element2EdgeUpdate
     from tace.models.spherical.node import (
-        Element2NodeUpdate,
-        ElementNodeUpdate,
-        SphericalTensorNodeEmbedding,
+        CoordinationChargeSpinNodeUpdate,
+        LinearPeriodicTableChargeSpinNodeEmbedding,
     )
     from tace.models.spherical.readout import (
         DirectHessianReadout,
@@ -938,10 +937,11 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     # Names do not make continuous feature maps into lookups or output heads.
     for name in ("node_embedding", "source_embedding", "embedding", "energy_readout"):
         model.add_module(name, torch.nn.Linear(3, 4))
-    model.initial = SphericalTensorNodeEmbedding(3, 4, 4, 1, 1, 2.0, bias=True)
+    model.initial = LinearPeriodicTableChargeSpinNodeEmbedding(
+        3, 4, atomic_numbers=[1, 6, 8]
+    )
     model.endpoints = Element2EdgeUpdate(0, 1, 3, 4, 4, 4, bias=True)
-    model.node_update = ElementNodeUpdate(3, 4, 4, bias=True)
-    model.node_update_pair = Element2NodeUpdate(3, 4, 4, bias=True)
+    model.node_update = CoordinationChargeSpinNodeUpdate(o3.Irreps("4x0e"))
     model.invariant = UniversalInvariantEmbedding(
         4, {"energy": {}, "fidelity_idx": {"num_embeddings": 3}}, bias=True
     )
@@ -985,14 +985,13 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
             model.pair_head.edge_readout.linear_nonlinearity,
         )
     )
-    lookup_maps = (model.initial.node_embedding,)
     switch_e3nn_weight_layout(model, "matrix" if matrix_weight == "1" else "flat")
-    # LoRA remains regularized even when the base is a lookup or final output map.
-    for module in (*output_maps, *lookup_maps):
+    # LoRA remains regularized even when the base is a final output map.
+    for module in output_maps:
         enable_lora(module, r=2, freeze_base=False)
 
     excluded = {id(p) for name, p in model.named_parameters() if name.endswith("bias")}
-    for module in (*output_maps, *lookup_maps):
+    for module in output_maps:
         weights = module.weight
         if not isinstance(weights, torch.nn.ParameterList):
             weights = (weights,)
@@ -1051,9 +1050,8 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         torchLinear,
     )
     from tace.models.spherical.node import (
-        Element2NodeUpdate,
-        ElementNodeUpdate,
-        SphericalTensorNodeEmbedding,
+        CoordinationChargeSpinNodeUpdate,
+        LinearPeriodicTableChargeSpinNodeEmbedding,
     )
     from tace.models.spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE
     from tace.models.spherical.readout import EdgeReadOut, ScalarReadOut
@@ -1100,9 +1098,10 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     model.router = torch.nn.Linear(4, 4)
     model.density = DensityScatterNorm(2.0, 4, radial_bias=True)
     model.adapter = enable_lora(mlpLinear(4, 6), r=2, freeze_base=False)
-    model.initial = SphericalTensorNodeEmbedding(3, 4, 4, 1, 1, 2.0)
-    model.node_update = ElementNodeUpdate(3, 4, 6)
-    model.node_update_pair = Element2NodeUpdate(3, 4, 6)
+    model.initial = LinearPeriodicTableChargeSpinNodeEmbedding(
+        3, 4, atomic_numbers=[1, 6, 8]
+    )
+    model.node_update = CoordinationChargeSpinNodeUpdate(o3.Irreps("6x0e"))
     model.head = ScalarReadOut(
         layer=0,
         num_layers=1,
@@ -1121,7 +1120,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         model.edge_head,
         model.initial,
         model.node_update,
-        model.node_update_pair,
     ):
         switch_e3nn_weight_layout(module, "matrix")
     product_kwargs = dict(
@@ -1168,16 +1166,17 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     }
     expected.update(id(p) for p in model.fully_connected.parameters())
     expected.update(
-        id(module.weight)
-        for module in model.initial.edge_info.modules()
-        if isinstance(module, (torch.nn.Linear, mlpLinear, torchLinear))
+        id(m.weight)
+        for m in (
+            model.initial.prior_proj,
+            model.initial.linear,
+            model.initial.state_proj,
+            model.node_update.linear,
+        )
     )
     for module in (
         model.head.linear2[0],
         model.edge_head.linear_down,
-        model.node_update.embedding,
-        model.node_update_pair.source_embedding,
-        model.node_update_pair.target_embedding,
     ):
         expected.update(id(p) for p in module.weight)
     expected.add(id(model.mace.weight))

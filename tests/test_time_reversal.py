@@ -27,7 +27,7 @@ from tace.models.spherical.fused import (
     UvuTensorProduct,
 )
 from tace.models.spherical.mtace import MagneticBasis
-from tace.models.spherical.node import ElementNodeUpdate
+from tace.models.spherical.node import NODE_UPDATE
 from tace.models.spherical.nonlinear import get_nonlinear_layer
 from tace.models.spherical.paths import generate_paths
 from tace.models.spherical.readout import TensorReadOut
@@ -97,15 +97,11 @@ def test_magnetic_wigner6j_model(mlp_type, monkeypatch, double_precision):
     model = TensorModel(SphericalTACE(**config)).cuda().train()
     representation = model.readout_fn.representation
     assert not hasattr(representation, "magnetic_edge_embedding")
-    for node_update, spatial, magnetic in zip(
-        representation.node_updates,
-        representation.edge_updates,
-        representation.magnetic_edge_updates,
+    for update, spatial in zip(
+        representation.node_updates, representation.edge_updates
     ):
-        assert isinstance(node_update, ElementNodeUpdate)
+        assert isinstance(update, NODE_UPDATE["identity"])
         assert isinstance(spatial, EDGE_UPDATE["element2"])
-        assert isinstance(magnetic, EDGE_UPDATE["identity"])
-        assert magnetic.out_dim == config["num_channel"]
     data = {
         "positions": torch.tensor(
             [[0.0, 0.0, 0.0], [1.0, 0.2, 0.1], [-0.3, 1.1, 0.4]], device="cuda"
@@ -139,12 +135,9 @@ def test_magnetic_wigner6j_model(mlp_type, monkeypatch, double_precision):
     for hook in hooks:
         hook.remove()
     source = data["edge_index"][0]
-    for node_update, interaction, (features, weights) in zip(
-        representation.node_updates, representation.interactions, captured
-    ):
-        node_features = node_update(radial, data["node_type"])[0]
-        expected_weights = interaction.magnetic_edge_info(node_features)[source]
-        torch.testing.assert_close(features, node_features[source])
+    for interaction, (features, weights) in zip(representation.interactions, captured):
+        expected_weights = interaction.magnetic_edge_info(radial)[source]
+        torch.testing.assert_close(features, radial[source])
         torch.testing.assert_close(weights, expected_weights)
         # Outgoing edges with different targets use the same source weights.
         torch.testing.assert_close(weights[0], weights[2])

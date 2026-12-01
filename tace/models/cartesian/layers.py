@@ -21,7 +21,6 @@ from tace.utils.torch_scatter import scatter_sum
 
 from ..angular import SphericalHarmonics
 from ..linear import (
-    ElementEmbedding,
     e3nnElementLinear,
     e3nnLinear,
     e3nnMoEElementLinear,
@@ -38,7 +37,6 @@ from ..spherical.fused import (
 )
 from ..spherical.les import TACELES
 from ..spherical.mtace import MagneticUvO2TensorProductConv
-from ..spherical.node import SphericalTensorNodeEmbedding
 from ..spherical.o2 import UvO2TensorProductConv
 from ..spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE
 from ..spherical.readout import DirectHessianReadout
@@ -246,8 +244,6 @@ def linear_layout(module):
 
 def cartesian_modules(module):
     """Construct Cartesian operators while retaining the model's parameters."""
-    if isinstance(module, ElementEmbedding):
-        return module
     if isinstance(module, MaceACE):
         raise NotImplementedError("MACE products currently require spherical storage.")
     if isinstance(module, UuO2TensorProductConv):
@@ -417,14 +413,6 @@ def cartesian_modules(module):
         if isinstance(module, ProjectDown):
             irreps_in, irreps_out = irreps_out, irreps_in
         module.idx = ProjectUp._get_indices(irreps_in, irreps_out)
-    if isinstance(module, SphericalTensorNodeEmbedding):
-        module.angular_sections = [
-            slice((3**ir.l - 1) // 2, (3 ** (ir.l + 1) - 1) // 2)
-            for _, ir in module.irreps_out
-        ]
-        module.use_wigner = False
-        if hasattr(module, "frame"):
-            del module.frame
     if isinstance(module, BilinearMoEACE) and module.use_bilinear_gate:
         module._double_hidden_slices = list(module.irreps_double_hidden.slices())
         module._hidden_ir_dims = [ir.dim for _, ir in module.irreps_hidden]

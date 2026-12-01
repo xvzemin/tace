@@ -17,12 +17,13 @@ from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.layer_norm import residual_update_count, residual_update_scale
 from tace.models.linear import (
-    ElementEmbedding,
     e3nnElementLinear,
     e3nnLinear,
     e3nnMoEElementLinear,
     enable_lora,
+    merge_lora,
     mlpLinear,
+    torchLinear,
 )
 from tace.models.mlp import MLP, MLPV2
 from tace.models.spherical import readout
@@ -201,10 +202,7 @@ def test_element_edge_path_lookup():
 
 @pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
 @pytest.mark.parametrize("norm", [None, "identity", "layer_norm", "rms_norm"])
-@pytest.mark.parametrize(
-    "embedding", ["linear", "spherical_tensor_element2", "wigner_tensor_element2"]
-)
-def test_radial_mlp_configuration(mlp_type, norm, embedding):
+def test_radial_mlp_configuration(mlp_type, norm):
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
     from tace.models.spherical.tace import SphericalTACE
 
@@ -225,7 +223,6 @@ def test_radial_mlp_configuration(mlp_type, norm, embedding):
             )
         ],
     )
-    config["node_embedding"]["type"] = embedding
     config["edge_update"]["type"] = "element2"
     config["mlp_type"] = mlp_type
     config["radial_basis"].update(
@@ -236,18 +233,15 @@ def test_radial_mlp_configuration(mlp_type, norm, embedding):
     config["atomic_basis"]["scatter_norm"] = "density"
     config["scale_shift"]["enable"] = False
     representation = SphericalTACE(**config).to(DEVICE).representation
-    networks = [representation.interactions[0].edge_info]
-    if hasattr(representation.node_embedding, "edge_info"):
-        networks.append(representation.node_embedding.edge_info)
+    network = representation.interactions[0].edge_info
     expected_norm = norm or ("layer_norm" if mlp_type == "mlp_v1" else None)
-    for network in networks:
-        assert type(network) is MLP[mlp_type]
-        assert any(isinstance(m, torch.nn.LayerNorm) for m in network.mlp) == (
-            expected_norm == "layer_norm"
-        )
-        assert any(isinstance(m, torch.nn.RMSNorm) for m in network.mlp) == (
-            expected_norm == "rms_norm"
-        )
+    assert type(network) is MLP[mlp_type]
+    assert any(isinstance(m, torch.nn.LayerNorm) for m in network.mlp) == (
+        expected_norm == "layer_norm"
+    )
+    assert any(isinstance(m, torch.nn.RMSNorm) for m in network.mlp) == (
+        expected_norm == "rms_norm"
+    )
     density = representation.interactions[0].scatter_norm.edge_density
     assert type(density) is MLP[mlp_type]
     assert any(isinstance(m, torch.nn.LayerNorm) for m in density.mlp)
@@ -289,17 +283,14 @@ def test_magnetic_mlp_configuration(mlp_type):
             isinstance(layer, (torch.nn.LayerNorm, torch.nn.RMSNorm))
             for layer in network.mlp
         )
-    inputs = tuple(
-        torch.randn(3, network.dims[0], device=DEVICE, requires_grad=True)
-        for network in networks
-    )
+    inputs = torch.randn(3, networks[0].dims[0], device=DEVICE, requires_grad=True)
     edges = torch.tensor([[0, 1, 2], [1, 2, 0]], device=DEVICE)
     weights = interaction._magnetic_weights(inputs, edges)
     assert weights.shape == (3, interaction.magnetic_linear.weight_numel)
     parameters = tuple(
         parameter for network in networks for parameter in network.parameters()
     )
-    gradients = torch.autograd.grad(weights.square().sum(), (*inputs, *parameters))
+    gradients = torch.autograd.grad(weights.square().sum(), (inputs, *parameters))
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
 
 
@@ -354,6 +345,20 @@ def test_radial_mlp_configuration_errors(options, match):
         check_model_config({"radial_basis": options})
 
 
+@pytest.mark.parametrize(
+    "short_range",
+    [
+        {"pair_energy": True},
+        {"two_body_energy": True},
+        {"two_body_energy": {"enable": "false"}},
+        {"two_body_energy": {"enabled": True}},
+    ],
+)
+def test_two_body_energy_requires_boolean_enable(short_range):
+    with pytest.raises(ValueError, match=r"short_range\.two_body_energy\.enable"):
+        check_model_config({"short_range": short_range})
+
+
 @pytest.mark.parametrize("mlp_type", ["unknown", "mlp", "v1", "v2", None])
 def test_unknown_model_mlp_type(mlp_type):
     from tace.models.spherical.default import check_model_config
@@ -366,6 +371,9 @@ def test_model_config_defaults():
     from tace.models.spherical.default import check_model_config
 
     assert set(MLP) == {"mlp_v1", "mlp_v2"}
+    assert DEFAULT_MODEL_CONFIG["node_embedding"]["type"] == "linear"
+    with pytest.raises(ValueError, match="linear, linear_periodic_table_charge_spin"):
+        check_model_config({"node_embedding": {"type": "unknown"}})
     assert DEFAULT_MODEL_CONFIG["mlp_type"] == "mlp_v1"
     assert "mlp_type" not in DEFAULT_MODEL_CONFIG["radial_basis"]
     config = check_model_config(
@@ -380,6 +388,7 @@ def test_model_config_defaults():
         }
     )
     assert config["mlp_type"] == "mlp_v1"
+    assert config["short_range"]["two_body_energy"] == {"enable": False}
     assert config["max_neighbors"] is None
     assert config["fidelity"] == [DEFAULT_MODEL_CONFIG["fidelity"]]
     assert config["radial_basis"]["apply_cutoff"] is True
@@ -421,23 +430,93 @@ def test_mlp_v2_activation_scaled_once():
         MLPV2([8, 4], layer_norm=True, rms_norm=True)
 
 
+@pytest.mark.parametrize("bias", [False, True])
+def test_torch_linear_weight_parameterization(bias):
+    torch.manual_seed(42)
+    reference = torch.nn.Linear(7, 5, bias=bias, device=DEVICE)
+    torch.manual_seed(42)
+    layer = torchLinear(7, 5, bias=bias, device=DEVICE, normalize=False)
+    torch.testing.assert_close(
+        layer.state_dict(), reference.state_dict(), rtol=0, atol=0
+    )
+    layer.load_state_dict(reference.state_dict(), strict=True)
+    x = torch.randn(2, 3, 7, device=DEVICE, requires_grad=True)
+    probe = torch.randn(2, 3, 5, device=DEVICE)
+
+    def values(model):
+        result = model(x)
+        return result, torch.autograd.grad(result, (x, *model.parameters()), probe)
+
+    torch.testing.assert_close(values(layer), values(reference), rtol=0, atol=0)
+
+    torch.manual_seed(42)
+    scaled = torchLinear(7, 5, bias=bias, device=DEVICE)
+    torch.manual_seed(42)
+    weight = torch.randn(5, 7, device=DEVICE)
+    torch.testing.assert_close(
+        scaled(x), torch.nn.functional.linear(x, weight * 7**-0.5)
+    )
+    enable_lora(layer, r=2)
+    with torch.no_grad():
+        layer.lora_B.normal_()
+    adapted = layer(x)
+    assert not torch.equal(adapted, reference(x))
+    torch.testing.assert_close(merge_lora(layer)(x), adapted)
+
+
+def test_linear_periodic_table_charge_spin_node_embedding():
+    # U, He, Fe, O, Ce, Br, Bk, Og, Hf in compact node-type order.
+    numbers = [92, 2, 26, 8, 58, 35, 97, 118, 72]
+    model = NODE_EMBEDDING["linear_periodic_table_charge_spin"](
+        len(numbers), 11, atomic_numbers=numbers
+    ).to(DEVICE)
+    reference = [
+        (7, 20, 4, 1.96, 6),
+        (1, 18, 1, 0.28, 2),
+        (4, 8, 3, 1.32, 8),
+        (2, 16, 2, 0.66, 6),
+        (6, 19, 4, 2.04, 4),
+        (4, 17, 2, 1.20, 17),
+        (7, 20, 4, 1.66, 11),
+        (7, 18, 2, 1.65, 18),
+        (6, 4, 3, 1.75, 4),
+    ]
+    ids = torch.tensor([3, 1, 0, 5, 2, 4, 5, 7, 8, 6], device=DEVICE)
+    categories = torch.tensor([row[:3] for row in reference], device=DEVICE)
+    priors = torch.tensor(
+        [
+            (r / 2.5, z / 100, z**0.23 / 3, v / 18)
+            for z, (_, _, _, r, v) in zip(numbers, reference)
+        ],
+        dtype=torch.float32,
+    ).to(model.linear.weight)
+    p, g, b = categories[ids].unbind(1)
+    expected = model.linear(
+        model.embedding(ids)
+        + model.period(p)
+        + model.group(g)
+        + model.block(b)
+        + model.prior_proj(priors[ids])
+    )
+    state = torch.randn(2, 4, device=DEVICE)
+    batch = torch.arange(ids.numel(), device=DEVICE) % 2
+    torch.testing.assert_close(model(ids), expected)
+    expected = expected + model.state_proj(state)[batch]
+    actual = model(ids, state=state, batch=batch)
+    assert model.irreps_out == o3.Irreps("11x0e")
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.square().sum(), tuple(model.parameters())),
+        torch.autograd.grad(expected.square().sum(), tuple(model.parameters())),
+    )
+
+
 @pytest.mark.parametrize("num_elements", [4, 80])
 def test_embedding_second_moment(num_elements):
-    model = LinearNodeEmbedding(
-        num_elements=num_elements,
-        num_radial_basis=4,
-        num_channel=1024,
-        Lmax=0,
-        lmax=0,
-        avg_num_neighbors=1.0,
-    ).to(DEVICE)
+    model = LinearNodeEmbedding(num_elements, 1024).to(DEVICE)
     assert isinstance(model, NodeEmbedding)
     indices = torch.arange(num_elements, device=DEVICE)
-    radial = torch.empty(0, 4, device=DEVICE)
-    edges = torch.empty(2, 0, dtype=torch.long, device=DEVICE)
-    angular = torch.empty(0, 1, device=DEVICE)
-    args = (indices, radial, edges, angular, None, None, None)
-    output = model(*args)
+    output = model(indices)
     assert 0.9 < output.square().mean().item() < 1.1
     torch.testing.assert_close(output, model.embedding.weight, atol=0, rtol=0)
     output.sum().backward()
@@ -449,14 +528,7 @@ def test_embedding_second_moment(num_elements):
 @pytest.mark.parametrize("matrix", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_embedding_legacy_state_dict(matrix, dtype):
-    model = LinearNodeEmbedding(
-        num_elements=7,
-        num_radial_basis=4,
-        num_channel=5,
-        Lmax=0,
-        lmax=0,
-        avg_num_neighbors=1.0,
-    ).to(device=DEVICE, dtype=dtype)
+    model = LinearNodeEmbedding(7, 5).to(device=DEVICE, dtype=dtype)
     legacy = e3nnLinear(
         "7x0e", "5x0e", bias=False, use_matrix_weight="1" if matrix else "0"
     ).to(device=DEVICE, dtype=torch.float32)
@@ -466,37 +538,13 @@ def test_embedding_legacy_state_dict(matrix, dtype):
     indices = torch.tensor([6, 0, 2, 2, 4], device=DEVICE)
     attrs = torch.nn.functional.one_hot(indices, 7).to(dtype=dtype)
     expected = legacy.to(dtype=dtype)(attrs)
-    actual = model(indices, None, None, None, None, None, None)
+    actual = model(indices)
     torch.testing.assert_close(actual, expected)
     assert state.keys() == original.keys()
     for key in state:
         torch.testing.assert_close(state[key], original[key], atol=0, rtol=0)
     model.load_state_dict(model.state_dict(), strict=True)
     torch.testing.assert_close(model.embedding(indices), actual, atol=0, rtol=0)
-
-
-@pytest.mark.parametrize("matrix", [False, True])
-@pytest.mark.parametrize("lora", [False, True])
-def test_element_embedding(matrix, lora, monkeypatch):
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", str(int(matrix)))
-    module = ElementEmbedding(3, 4, bias=True).to(DEVICE)
-    reference = e3nnLinear("3x0e", "4x0e", bias=True).to(DEVICE)
-    if lora:
-        enable_lora(module, r=2, freeze_base=False)
-        enable_lora(reference, r=2, freeze_base=False)
-        with torch.no_grad():
-            module.lora_B[0].normal_()
-    reference.load_state_dict(module.state_dict())
-    types = torch.tensor([2, 0, 1, 2], device=DEVICE)
-    attrs = torch.nn.functional.one_hot(types, 3).to(dtype=DTYPE)
-    output, expected = module(types), reference(attrs)
-    torch.testing.assert_close(output, expected)
-    actual_grad = torch.autograd.grad(output.square().sum(), tuple(module.parameters()))
-    expected_grad = torch.autograd.grad(
-        expected.square().sum(), tuple(reference.parameters())
-    )
-    for actual, target in zip(actual_grad, expected_grad):
-        torch.testing.assert_close(actual, target)
 
 
 @pytest.mark.parametrize("matrix", [False, True])
@@ -508,7 +556,7 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
     module = Element2EdgeUpdate(0, 2, 7, 4, 5, 4, bias=bias).to(DEVICE, dtype)
     legacy = torch.nn.ModuleDict(
         {
-            name: ElementEmbedding(7, 5, bias=bias)
+            name: e3nnLinear("7x0e", "5x0e", bias=bias)
             for name in ("source_embedding", "target_embedding")
         }
     ).to(DEVICE, torch.float32)
@@ -532,7 +580,7 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
         embedding = getattr(module, name)
         assert type(embedding) is torch.nn.Embedding
         torch.testing.assert_close(index, expected_index)
-        expected = legacy[name](indices)
+        expected = legacy[name](torch.nn.functional.one_hot(indices, 7).to(dtype))
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         gradient = torch.autograd.grad(actual.square().sum(), embedding.weight)[0]
         legacy_weight = legacy[name].weight[0] if matrix else legacy[name].weight
@@ -1354,143 +1402,6 @@ def test_element2_projects_nodes_before_gather(
         torch.testing.assert_close(actual, expected, rtol=1e-10, atol=1e-10)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "spherical_tensor",
-        "spherical_tensor_element2",
-        "wigner_tensor",
-        "wigner_tensor_element2",
-    ],
-)
-@pytest.mark.parametrize("determinant", [-1, 1])
-def test_tensor_node_embedding_is_equivariant(name, determinant, double_precision):
-    embedding = NODE_EMBEDDING[name](
-        num_elements=2,
-        num_radial_basis=4,
-        num_channel=3,
-        Lmax=2,
-        lmax=2,
-        avg_num_neighbors=2.0,
-        bias=False,
-    ).to(DEVICE, DTYPE)
-    node_type = torch.tensor([0, 1, 0], dtype=torch.long, device=DEVICE)
-    edge_index = torch.tensor(
-        [[0, 1, 2, 0], [1, 2, 0, 2]],
-        device=DEVICE,
-    )
-    edge_vectors = torch.randn(4, 3, dtype=DTYPE, device=DEVICE)
-    edge_feats = torch.randn(4, 4, dtype=DTYPE, device=DEVICE)
-    edge_cutoff = torch.rand(4, 1, dtype=DTYPE, device=DEVICE)
-    wigner_module = o2.WignerD(2, 2).to(DEVICE, DTYPE)
-    wigner, wigner_inv = wigner_module(edge_vectors)
-    output = embedding(
-        node_type,
-        edge_feats,
-        edge_index,
-        o3.spherical_harmonics(
-            list(range(3)), edge_vectors, True, normalization="component"
-        ),
-        edge_cutoff,
-        wigner,
-        wigner_inv,
-    )
-
-    rotation = determinant * o3.rand_matrix(dtype=DTYPE, device=DEVICE)
-    rotated_wigner, rotated_wigner_inv = wigner_module(edge_vectors @ rotation.T)
-    rotated_output = embedding(
-        node_type,
-        edge_feats,
-        edge_index,
-        o3.spherical_harmonics(
-            list(range(3)), edge_vectors @ rotation.T, True, normalization="component"
-        ),
-        edge_cutoff,
-        rotated_wigner,
-        rotated_wigner_inv,
-    )
-
-    assert embedding.irreps_out == o3.Irreps("3x0e+3x1o+3x2e")
-    assert torch.isfinite(
-        embedding(
-            node_type,
-            edge_feats,
-            edge_index,
-            o3.spherical_harmonics(
-                list(range(3)), edge_vectors, True, normalization="component"
-            ),
-            None,
-            wigner,
-            wigner_inv,
-        )
-    ).all()
-    torch.testing.assert_close(
-        rotated_output,
-        output @ embedding.irreps_out.D_from_matrix(rotation.cpu()).to(output).T,
-        atol=1.0e-6,
-        rtol=1.0e-5,
-    )
-
-
-@pytest.mark.parametrize("element_dependent", [False, True])
-@pytest.mark.parametrize("mmax", [0, 2])
-@pytest.mark.parametrize("edges", [0, 5])
-@pytest.mark.parametrize("hidden", [None, [], [7, 5]])
-@pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
-def test_tensor_embedding_constructions(
-    element_dependent, mmax, edges, hidden, mlp_type, double_precision
-):
-    suffix = "_element2" if element_dependent else ""
-    spherical = NODE_EMBEDDING[f"spherical_tensor{suffix}"](
-        2, 4, 3, 2, 2, 2.0, radial_mlp=hidden, mlp_type=mlp_type
-    ).to(DEVICE)
-    wigner = NODE_EMBEDDING[f"wigner_tensor{suffix}"](
-        2, 4, 3, 2, 2, 2.0, radial_mlp=hidden, mlp_type=mlp_type
-    ).to(DEVICE)
-    wigner.load_state_dict(spherical.state_dict(), strict=True)
-    positions = torch.randn(edges, 3, device=DEVICE, requires_grad=True)
-    radial = torch.randn(edges, 4, device=DEVICE, requires_grad=True)
-    index = torch.randint(3, (2, edges), device=DEVICE)
-    attrs = torch.tensor([0, 1, 0], device=DEVICE)
-    rotation, inverse = o2.WignerD(mmax, 2).to(DEVICE)(positions)
-    harmonics = o3.spherical_harmonics(
-        list(range(3)), positions, True, normalization="component"
-    )
-    actual = wigner(attrs, radial, index, None, None, rotation, inverse)
-    expected = spherical(attrs, radial, index, harmonics, None, None, None)
-    widths = [3, 3] if hidden is None else hidden
-    for embedding in (spherical, wigner):
-        assert embedding.edge_info.dims == [4 + 6 * element_dependent, *widths, 9]
-        norms = [
-            layer.normalized_shape
-            for layer in embedding.edge_info.mlp
-            if isinstance(layer, torch.nn.LayerNorm)
-        ]
-        assert norms == (
-            [(width,) for width in widths]
-            if element_dependent and mlp_type == "mlp_v1"
-            else []
-        )
-    for order in range(3):
-        torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
-        if order < 2:
-            seed = torch.randn_like(actual)
-            actual, expected = (
-                torch.cat(
-                    [
-                        g.flatten()
-                        for g in torch.autograd.grad(
-                            (value * seed).sum(),
-                            (positions, radial),
-                            create_graph=True,
-                        )
-                    ]
-                )
-                for value in (actual, expected)
-            )
-    assert "tensor" not in NODE_EMBEDDING and "o2_tensor" not in NODE_EMBEDDING
-
-
 def test_universal_embedding_is_filtered_by_default_config():
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config["statistics"] = [
@@ -1510,37 +1421,40 @@ def test_universal_embedding_is_filtered_by_default_config():
     assert filtered == DEFAULT_MODEL_CONFIG["universal_embedding"]
 
 
-@pytest.mark.parametrize("magnetic_type", ["identity", "element", "element2"])
-def test_node_update_returns_source_and_target_info(magnetic_type):
-    update = NODE_UPDATE[magnetic_type](
-        num_elements=2,
-        num_radial_basis=3,
-        num_channel=5,
-    ).to(DEVICE, DTYPE)
-    magnetic_radial_basis = torch.randn(4, 3, dtype=DTYPE, device=DEVICE)
-    node_type = torch.tensor([0, 1, 0, 1], dtype=torch.long, device=DEVICE)
-    output = update(magnetic_radial_basis, node_type)
-    if magnetic_type == "identity":
-        source_info = target_info = magnetic_radial_basis
-    elif magnetic_type == "element":
-        source_info = target_info = update.embedding(
-            magnetic_radial_basis,
-            node_type,
-        )
-    else:
-        source_info = update.source_embedding(
-            magnetic_radial_basis,
-            node_type,
-        )
-        target_info = update.target_embedding(
-            magnetic_radial_basis,
-            node_type,
-        )
+def test_coordination_charge_spin_updates_only_invariant_scalars():
+    from tace.models.spherical.base import NodeUpdate
+    from tace.models.utils import charge_spin_state
 
-    assert output[0].shape == (magnetic_radial_basis.size(0), update.out_dim)
-    assert output[1].shape == (magnetic_radial_basis.size(0), update.out_dim)
-    torch.testing.assert_close(output[0], source_info)
-    torch.testing.assert_close(output[1], target_info)
+    irreps = o3.Irreps("2x0o+3x0e+1x1o")
+    update = NODE_UPDATE["coordination_charge_spin"](irreps=irreps)
+    identity = NODE_UPDATE["identity"](irreps=irreps)
+    assert isinstance(update, NodeUpdate) and isinstance(identity, NodeUpdate)
+    x = torch.randn(4, 8)
+    batch = torch.tensor([0, 0, 0, 1])
+    state = charge_spin_state(
+        {
+            "ptr": torch.tensor([0, 3, 4]),
+            "total_charge": torch.tensor([3.0, -1.0]),
+            "total_spin": torch.tensor([0.0, 2.0]),
+        },
+        x.dtype,
+    )
+    torch.testing.assert_close(
+        state, x.new_tensor([[1, 0, 0.75, 0], [-1, 2, -0.25, 0.5]])
+    )
+    cutoff = torch.tensor([0.75, 0.25, 0.5], requires_grad=True)
+    context = update.context(cutoff, torch.tensor([0, 0, 2]), state, batch, 2.0)
+    assert identity(x) is x and identity(x, context) is x
+    assert not identity.state_dict()
+    degree = x.new_tensor([1.0, 0.0, 0.5, 0.0])
+    torch.testing.assert_close(context[:, 0], (degree / 2).log1p())
+    torch.testing.assert_close(context[:, 1], degree / (degree + 2))
+    torch.testing.assert_close(context[:, 2:], state[batch])
+    y = update(x, context)
+    torch.testing.assert_close(y[:, 2:5] - x[:, 2:5], update.linear(context))
+    torch.testing.assert_close(y[:, :2], x[:, :2])
+    torch.testing.assert_close(y[:, 5:], x[:, 5:])
+    assert torch.autograd.grad(y.sum(), cutoff)[0].isfinite().all()
 
 
 @pytest.mark.parametrize("cls", [MergeRmsNorm, MergeLayerNorm])

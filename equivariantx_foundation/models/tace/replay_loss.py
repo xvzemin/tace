@@ -71,7 +71,7 @@ def _validate_model(model, *, properties=None):
 
     from equivariantx import co3
     from tace.models.adapter import TensorModel
-    from tace.models.blocks import AtomicEnergy, ScaleShift
+    from tace.models.blocks import OneBodyEnergy, ScaleShift
     from tace.models.cartesian.tace import CartesianTACE
     from tace.models.mlp import ACTIVATION
     from tace.models.radial import C2PolynomialCutoff, ZBLBasis
@@ -134,7 +134,7 @@ def _validate_model(model, *, properties=None):
         }.intersection(vars(model))
         and set(host._modules) - {"zbl", "scale_shift"}
         == {"representation", "energy_readouts", "atomic_energy_layer"}
-        and type(host.atomic_energy_layer) is AtomicEnergy
+        and type(host.atomic_energy_layer) is OneBodyEnergy
         and type(host.energy_readouts) is nn.ModuleList
         and len(host.energy_readouts) > 0
         and all(
@@ -715,7 +715,8 @@ class OnlineTrainingLoss:
         interaction = StreamedInteraction if scheduled else O3CgtpInteraction
         product = _ScheduledCgtpACE if scheduled else CgtpACE
         if (
-            len(getattr(rep, "interactions", ())) != 2
+            getattr(rep, "use_charge_spin", False)
+            or len(getattr(rep, "interactions", ())) != 2
             or len(getattr(rep, "products", ())) != 2
             or any(type(m) is not interaction for m in rep.interactions)
             or any(type(m) is not product for m in rep.products)

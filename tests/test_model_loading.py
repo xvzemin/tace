@@ -136,8 +136,6 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "uv_o2",
         "uu_o2",
         "so2",
-        "spherical_tensor",
-        "wigner_tensor",
         "hessian",
         "hessian_o2",
         "tensor_readouts",
@@ -217,12 +215,8 @@ def test_native_cartesian_model(
             magnetic_Lmax=1, use_spin_orbit_coupling=interaction != "uv_o2_mag_non_soc"
         )
         config["target_property"].append("noncollinear_magnetic_forces")
-    if interaction in ("spherical_tensor", "wigner_tensor", "so2"):
-        config["node_embedding"]["type"] = (
-            interaction if interaction != "so2" else "spherical_tensor"
-        )
-        config["atomic_basis"]["type"] = "so2" if interaction == "so2" else "cgtp"
     if interaction == "so2":
+        config["atomic_basis"]["type"] = ["cgtp", "so2"]
         config["parity"] = False
         config["lmax"] = config["Lmax"]
         config["atomic_basis"]["num_head"] = 1
@@ -1805,9 +1799,13 @@ def make_model(
     matrix=False,
     *,
     mlp_type="mlp_v1",
+    node_embedding="linear",
     edge_embedding=None,
+    edge_update="element2",
+    node_update="identity",
     scatter_norm=None,
     radial=None,
+    short_range=None,
 ):
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config.update(
@@ -1828,11 +1826,15 @@ def make_model(
     if interaction == "nonlinear_ictd":
         config["_target_"] = "tace.models.CartesianTACE"
         config["product_basis"]["type"] = [interaction] * config["num_layers"]
-    config["edge_update"]["type"] = "element2"
+    config["edge_update"]["type"] = edge_update
+    config["node_update"]["type"] = node_update
+    config["node_embedding"]["type"] = node_embedding
     config["radial_basis"]["hidden"] = [4]
     config["radial_basis"]["apply_cutoff"] = False
     if radial is not None:
         config["radial_basis"].update(radial)
+    if short_range is not None:
+        config["short_range"].update(short_range)
     if scatter_norm is not None:
         config["atomic_basis"]["scatter_norm"] = scatter_norm
     if edge_embedding is not None:
@@ -1850,7 +1852,6 @@ def make_model(
         config["product_basis"].update(num_expert=2, num_channel_per_expert=2)
     elif interaction == "uv_o2_mag":
         config["parity"] = True
-        config["node_update"]["magnetic_type"] = "element2"
         config["angular_basis"]["magnetic_Lmax"] = 1
         config["fidelity"][0]["magnetic_scale"] = {1: 2.0, 6: 3.0, 8: 4.0}
         config["fidelity"][1]["magnetic_scale"] = {1: 3.0, 6: 4.0, 8: 5.0}
@@ -2219,6 +2220,300 @@ def test_select_elements(interaction, elements, tmp_path, double_precision):
         torch.testing.assert_close(value, original[name], atol=0, rtol=0)
 
 
+@pytest.mark.parametrize(
+    "apply_cutoff, norm, mlp",
+    [(False, None, "mlp_v1"), (True, "identity", "mlp_v1"), (False, None, "mlp_v2")],
+)
+def test_node2_charge_spin_smooth_floor_pipeline(
+    apply_cutoff, norm, mlp, double_precision
+):
+    from tace.models.compile.wrapper import CompileTensorModel
+    from tace.models.utils import charge_spin_state
+
+    model = make_model(
+        mlp_type=mlp,
+        edge_update="node2",
+        node_update="coordination_charge_spin",
+        node_embedding="linear_periodic_table_charge_spin",
+        short_range={"two_body_energy": {"enable": True}},
+        radial=dict(
+            radial_basis="j0",
+            num_radial_basis=5,
+            distance_transform="SmoothFloor",
+            apply_cutoff=apply_cutoff,
+            mlp_norm=norm,
+        ),
+    ).train()
+    rep = model.readout_fn.representation
+    head = model.readout_fn.pair_energy
+    assert head.projection.out_features == 10
+    data = evaluate(lambda data: data)
+    device = data["positions"].device
+    data.update(
+        total_charge=torch.tensor([1.0], device=device),
+        total_spin=torch.tensor([2.0], device=device),
+    )
+    with torch.no_grad():
+        rep.node_embedding.state_proj.weight.normal_()
+    types = torch.tensor([0, 0, 2], device=device)
+    state = charge_spin_state(data, torch.float64)
+    h0 = rep.node_embedding(types) + rep.node_embedding.state_proj(state)[data["batch"]]
+    updates, inputs, basis_values, pair_inputs = [], [], [], []
+    handles = [
+        m.register_forward_hook(lambda m, args, y: updates.append(y))
+        for m in rep.node_updates
+    ]
+    handles.extend(
+        m.register_forward_pre_hook(lambda m, args: inputs.append(args[0]))
+        for m in rep.products
+    )
+    handles += [
+        rep.radial_basis.radial_fn.register_forward_hook(
+            lambda m, args, y: basis_values.append(y)
+        ),
+        head.register_forward_pre_hook(lambda m, args: pair_inputs.append(args[-1])),
+        rep.interactions[0].register_forward_pre_hook(
+            lambda m, args: torch.testing.assert_close(args[0], h0)
+        ),
+    ]
+    try:
+        result = model(data)
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert len(updates) == len(inputs) == 2
+    for after_update, before_product in zip(updates, inputs):
+        torch.testing.assert_close(after_update, before_product)
+    assert len(basis_values) == len(pair_inputs) == 1
+    torch.testing.assert_close(pair_inputs[0], basis_values[0])
+    assert torch.isfinite(result["stress"]).all()
+    loss = result["forces"].square().sum() + result["energy"].sum()
+    weights = [rep.node_embedding.state_proj.weight]
+    for edge, update, inter in zip(
+        rep.edge_updates, rep.node_updates, rep.interactions
+    ):
+        has_norm = any(
+            isinstance(m, torch.nn.LayerNorm) for m in inter.edge_info.modules()
+        )
+        assert has_norm == (norm is None)
+        weights.extend(
+            (
+                edge.norm.weight,
+                edge.source_linear.weight,
+                edge.target_linear.weight,
+                update.linear.weight,
+            )
+        )
+    for grad in torch.autograd.grad(loss, weights):
+        assert torch.isfinite(grad).all() and grad.abs().max() > 0
+    compiled = CompileTensorModel(model.readout_fn)
+    assert set(compiled.graph_state_keys()) == {"total_charge", "total_spin"}
+    if norm == "identity":
+        from tace.models.compile.aot import (
+            graph_aoti_input_keys,
+            synthetic_graph_sample,
+        )
+        from tace.models.compile.compile import trace_to_fx
+        from tace.models.compile.wrapper import FlatTorchModel
+
+        compiled.eval()
+        sample = synthetic_graph_sample(compiled)
+        keys = graph_aoti_input_keys(compiled)
+        flat = FlatTorchModel(compiled, keys, compiled._output_keys())
+        inputs = tuple(sample[k] for k in keys)
+        traced = trace_to_fx(flat, inputs)
+        sample["total_charge"].copy_(sample["total_charge"].new_tensor([1.0, -1.0]))
+        sample["total_spin"].copy_(sample["total_spin"].new_tensor([2.0, 0.0]))
+        for k, y in zip(compiled._output_keys(), traced(*inputs)):
+            torch.testing.assert_close(y, model.eval()(dict(sample))[k])
+
+
+@pytest.mark.parametrize("method", ["spline", "sample"])
+def test_node2_cached_radial_keeps_live_node_state(method, double_precision):
+    from tace.models.conv_weights import prepare_conv_weights
+
+    model = make_model(
+        edge_update="node2",
+        node_update="coordination_charge_spin",
+        radial=dict(
+            radial_basis="gaussian",
+            num_radial_basis=8,
+            distance_transform="SmoothFloor",
+        ),
+    ).eval()
+    data = evaluate(lambda data: data)
+    data["total_spin"] = data["positions"].new_zeros(1)
+    variants = [
+        dict(data, total_charge=data["positions"].new_tensor([q])) for q in (0.0, 2.0)
+    ]
+    outputs = [model(dict(x)) for x in variants]
+    prepare_conv_weights(model, dict(type=method, segments_per_angstrom=64))
+    heads = [m.conv_weights for m in model.readout_fn.representation.interactions]
+    assert all(head.scope == "features" and head.pairing == "shared" for head in heads)
+    assert not torch.allclose(outputs[0]["energy"], outputs[1]["energy"])
+    for x, expected in zip(variants, outputs):
+        actual = model(dict(x))
+        for key in ("energy", "forces", "stress"):
+            torch.testing.assert_close(actual[key], expected[key], rtol=2e-4, atol=5e-5)
+
+
+def test_charge_spin_graph_fields_and_reciprocal_basis(double_precision):
+    from tace.dataset.quantity import get_embedding_property
+
+    model = make_model(
+        node_update="coordination_charge_spin",
+        edge_embedding="identity",
+        radial=dict(distance_transform="SmoothFloor", num_radial_basis=5),
+        short_range={"two_body_energy": {"enable": True}},
+    ).eval()
+    cfg = model.readout_fn.model_config
+    model.readout_fn.scale_shift.all_atoms = True
+    fields = get_embedding_property(
+        {"model": {"config": cfg}, "loss": {"loss_property": ["energy"]}}
+    )
+    assert {"total_charge", "total_spin"} <= set(fields)
+    frames = [Atoms("H"), Atoms("HO", positions=[[0, 0, 0], [0.75, 0, 0]])]
+    frames[1].info.update(total_charge=-1.0, total_spin=2.0)
+    graphs = [
+        from_atoms(
+            model.get_torch_element(),
+            atoms,
+            model.get_cutoff(),
+            None,
+            KeySpecification.from_defaults(),
+            ["energy"],
+            fields,
+            training=False,
+            neighborlist_backend="ase",
+        )
+        for atoms in frames
+    ]
+
+    def run(graphs):
+        data = Batch.from_data_list(graphs).to(DEVICE).to_dict()
+        actual = model(data)
+        return data, actual
+
+    data, together = run(graphs)
+    torch.testing.assert_close(
+        data["total_charge"], data["positions"].new_tensor([0.0, -1.0])
+    )
+    torch.testing.assert_close(
+        data["total_spin"], data["positions"].new_tensor([0.0, 2.0])
+    )
+    apart = [run([g])[1] for g in graphs]
+    for key in ("energy", "forces"):
+        torch.testing.assert_close(
+            together[key], torch.cat([out[key] for out in apart])
+        )
+
+
+def test_periodic_table_embedding_element_export(tmp_path, double_precision):
+    model = make_model(node_embedding="linear_periodic_table_charge_spin")
+    expected = evaluate(model)
+    selected = select_elements(model, [1, 8])
+    path = tmp_path / "periodic-table.pt"
+    export_tace(selected, str(path))
+    actual = evaluate(load_tace(path, device=DEVICE, dtype=torch.float64).eval())
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize(
+    "embedding,radial",
+    [
+        ("linear", {"radial_basis": "j0", "max_eigenvalue": 14}),
+        (
+            "linear_periodic_table_charge_spin",
+            {"radial_basis": "gaussian", "num_radial_basis": 1, "gaussian_width": 1.5},
+        ),
+        ("linear", {"radial_basis": "j2", "num_radial_basis": 4, "trainable": True}),
+    ],
+)
+def test_two_body_energy_readout(embedding, radial, tmp_path, double_precision):
+    short_range = {"zbl": {"enable": True}}
+    reference = make_model(
+        node_embedding=embedding, short_range=short_range, radial=radial
+    ).eval()
+    model = make_model(
+        node_embedding=embedding,
+        short_range={**short_range, "two_body_energy": {"enable": True}},
+        radial=radial,
+    ).eval()
+    missing, unexpected = model.load_state_dict(reference.state_dict(), strict=False)
+    assert missing == ["readout_fn.pair_energy.projection.weight"] and not unexpected
+    keys = ("energy", "forces", "stress")
+    baseline = [evaluate(reference, f) for f in (0, 1)]
+    active = [evaluate(model, f) for f in (0, 1)]
+    for k in keys:
+        delta = active[0][k] - baseline[0][k]
+        assert delta.abs().max() > 0
+        torch.testing.assert_close(delta, active[1][k] - baseline[1][k])
+    selected = select_elements(model, [1, 8])
+    path = tmp_path / "pair.pt"
+    export_tace(selected, str(path))
+    restored = evaluate(load_tace(path, device=DEVICE, dtype=torch.float64).eval())
+    for k in keys:
+        torch.testing.assert_close(restored[k], active[0][k])
+    head = model.readout_fn.pair_energy
+    rep = model.readout_fn.representation
+    node = rep.node_embedding
+    assert head.projection.out_features == 2 * rep.radial_basis.num_basis
+    pair_outputs, radial_outputs, pair_inputs = [], [], []
+    with (
+        head.register_forward_hook(lambda m, a, out: pair_outputs.append(out)),
+        rep.radial_basis.radial_fn.register_forward_hook(
+            lambda m, a, out: radial_outputs.append(out)
+        ),
+        head.register_forward_pre_hook(lambda m, a: pair_inputs.append(a[-1])),
+    ):
+        pred = evaluate(model.train())
+    assert len(radial_outputs) == len(pair_inputs) == 1
+    assert pair_inputs[0] is radial_outputs[0]
+    energy = pair_outputs[0].sum()
+    if radial.get("trainable"):
+        (frequency,) = rep.radial_basis.radial_fn.parameters()
+        (grad,) = torch.autograd.grad(energy, frequency, retain_graph=True)
+        assert grad.isfinite().all() and grad.abs().sum() > 0
+    if embedding == "linear_periodic_table_charge_spin":
+        assert head.projection.in_features == 64
+        chemistry, hidden = torch.autograd.grad(
+            energy,
+            (node.prior_proj.weight, node.linear.weight),
+            allow_unused=True,
+            retain_graph=True,
+        )
+        assert chemistry.abs().sum() > 0 and hidden is None
+    else:
+        assert (
+            torch.autograd.grad(energy, node.embedding.weight, retain_graph=True)[0]
+            .abs()
+            .sum()
+            > 0
+        )
+    loss = pred["forces"].square().sum() + pred["stress"].square().sum()
+    grad = torch.autograd.grad(loss, head.projection.weight)[0]
+    assert grad.isfinite().all() and grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize(
+    "basis,count", [("jn", [4]), ("spb", None), ("ejn", None), ("j0", [4])]
+)
+def test_two_body_energy_requires_shared_basis(basis, count):
+    from tace.models.spherical.default import check_model_config
+
+    with pytest.raises(
+        ValueError, match=r"short_range\.two_body_energy requires one shared"
+    ):
+        check_model_config(
+            {
+                "short_range": {"two_body_energy": {"enable": True}},
+                "lmax": 0,
+                "radial_basis": {"radial_basis": basis, "num_radial_basis": count},
+            }
+        )
+
+
 def test_new_element_initialization(double_precision):
     model = make_model()
     torch.manual_seed(12)
@@ -2536,7 +2831,7 @@ def test_average_models_roundtrip(foundation_model, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "parity,node_embedding",
-    [(False, "linear"), (True, "linear"), (True, "spherical_tensor")],
+    [(False, "linear"), (True, "linear"), (True, "linear_periodic_table_charge_spin")],
 )
 @pytest.mark.parametrize("fused", [False, True])
 def test_cartesian_conversion(
@@ -2566,11 +2861,6 @@ def test_cartesian_conversion(
     config["radial_basis"]["hidden"] = [4]
     config["scale_shift"]["enable"] = False
     reference = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
-    if node_embedding == "spherical_tensor":
-        assert (
-            reference.readout_fn.representation.node_embedding.edge_info.dims[1:-1]
-            == config["radial_basis"]["hidden"]
-        )
     module = convert_cgtp(reference, implementation="co3")
     parameters = dict(reference.named_parameters())
     assert parameters.keys() == dict(module.named_parameters()).keys()
@@ -2581,13 +2871,12 @@ def test_cartesian_conversion(
         isinstance(block, O3IctdInteraction) for block in representation.interactions
     )
     assert representation.co3_angular_basis is not None
-    assert representation.use_o3_angular_basis == (node_embedding == "spherical_tensor")
+    assert not representation.use_o3_angular_basis
     for original, converted in zip(
         reference.readout_fn.representation.products, representation.products
     ):
         assert type(original) is type(converted)
-    if node_embedding == "linear":
-        assert representation.o3_angular_basis is None
+    assert representation.o3_angular_basis is None
     data = dict(
         positions=torch.tensor(
             [
@@ -2854,7 +3143,7 @@ def test_convert_cgtp_script_arguments(monkeypatch, tmp_path, arguments, dtype, 
     [
         ("o2_cgtp", "linear", 2, 2),
         (["cgtp", "o2_cgtp"], "linear", 2, 2),
-        ("o2_cgtp", "spherical_tensor", 2, 2),
+        ("o2_cgtp", "linear_periodic_table_charge_spin", 2, 2),
         ("o2_cgtp", "linear", 4, 2),
         ("o2_cgtp", "linear", 1, 3),
     ],
@@ -2918,7 +3207,7 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         assert representation.o2_angular_basis.mmax == max(Lmax, lmax)
     else:
         assert representation.o2_angular_basis is None
-    if interaction == "o2_cgtp" and node_embedding == "linear":
+    if interaction == "o2_cgtp":
         assert not representation.use_o3_angular_basis
         assert not representation.use_local_frame
 

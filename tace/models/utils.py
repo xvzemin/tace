@@ -27,6 +27,26 @@ to_irrep = {
 }
 
 
+def complete_charge_spin_inputs(data: dict, require_charge: bool) -> None:
+    """Fill absent graph state with neutral charge and singlet spin."""
+    for key in ("total_charge", "total_spin"):
+        if key not in data and (key != "total_charge" or not require_charge):
+            ptr = data["ptr"]
+            data[key] = ptr.new_zeros(ptr.numel() - 1, dtype=torch.float64)
+
+
+def charge_spin_state(
+    data: dict[str, torch.Tensor], dtype: torch.dtype
+) -> torch.Tensor:
+    """Return [Q/N, 2S/N, Q/4, 2S/4] for each graph."""
+    ptr = data["ptr"]
+    count = (ptr[1:] - ptr[:-1]).to(dtype).clamp_min(1)
+    zero = torch.zeros_like(count)
+    charge = data.get("total_charge", zero).reshape_as(count).to(dtype)
+    spin = data.get("total_spin", zero).reshape_as(count).to(dtype)
+    return torch.stack((charge / count, spin / count, charge * 0.25, spin * 0.25), -1)
+
+
 def get_target_irreps(
     target_property: List[str], parity: bool | None = None
 ) -> List[str]:

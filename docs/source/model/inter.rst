@@ -51,6 +51,14 @@ For CGTP and its Cartesian or aligned equivalents, ``distance_transform:
 Attenuation`` multiplies the complete convolution weights by a scalar
 distance-dependent factor; the default is ``null``.
 
+``distance_transform: SmoothFloor`` sets the radial-basis input to 0.55 Å
+below that distance and leaves it unchanged at and above 0.95 Å. Between
+these radii the transition is :math:`C^3` and uses ``polynomial_cutoff``
+(integer ≥ 4, default 5). Cutoff envelopes, coordination, directions and ZBL
+use the true distance. The optional pair-energy head shares the convolution's
+unwindowed basis. Choose a fixed Bessel order or ``gaussian``; per-degree
+bases and mode counts are not supported with this transform.
+
 Aggregation and residuals
 -------------------------
 

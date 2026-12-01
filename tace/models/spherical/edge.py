@@ -7,9 +7,12 @@ from collections import Counter
 from typing import Union
 
 import torch
+from e3nn import o3
 from e3nn.nn import Activation
 
-from ..linear import IndexedFeatures, e3nnLinear
+from ..lammps import e3nnGhostExchangeMixin
+from ..linear import IndexedFeatures, e3nnLinear, torchLinear
+from ..time_reversal import invariant_scalar_slice
 from .base import EdgeEmbedding, EdgeUpdate
 
 
@@ -353,6 +356,62 @@ class Element2EdgeUpdate(EdgeUpdate):
         )
 
 
+class Node2EdgeUpdate(EdgeUpdate, e3nnGhostExchangeMixin):
+    """Condition radial features on separately projected source and target scalars.
+
+    Parameters
+    ----------
+    irreps_in : e3nn.o3.Irreps
+        Node features entering the interaction.
+    num_channel : int
+        Width of each endpoint projection.
+
+    Examples
+    --------
+    >>> edge = Node2EdgeUpdate(irreps_in=o3.Irreps("4x0e + 4x1o"),
+    ...     layer=0, num_layers=1, num_elements=2, num_radial_basis=8,
+    ...     num_channel=4, edge_embedding_channel=8)
+    >>> edge.out_dim
+    16
+    """
+
+    def __init__(self, *, irreps_in: o3.Irreps, **kwargs) -> None:
+        self.scalars = invariant_scalar_slice(irreps_in)
+        super().__init__(**kwargs)
+
+    def _setup(self) -> None:
+        width = self.scalars.stop - self.scalars.start
+        self.norm = torch.nn.LayerNorm(width)
+        self.source_linear = torchLinear(
+            width, self.num_channel, bias=self.use_bias, normalize=False
+        )
+        self.target_linear = torchLinear(
+            width, self.num_channel, bias=self.use_bias, normalize=False
+        )
+        self.out_dim = self.edge_embedding_channel + 2 * self.num_channel
+
+    def forward(
+        self,
+        node_feats,
+        node_type,
+        edge_feats,
+        edge_index,
+        cutoff,
+        *,
+        lmp_data=None,
+        lmp_natoms=(0, 0),
+    ) -> IndexedFeatures:
+        scalars = self.norm(node_feats[:, self.scalars])
+        source = self.handle_lammps(
+            self.source_linear(scalars), lmp_data, lmp_natoms, self.layer
+        )
+        return (
+            (edge_feats, None),
+            (self.target_linear(scalars), edge_index[1]),
+            (source, edge_index[0]),
+        )
+
+
 EDGE_EMBEDDING = {
     "identity": IdentityEdgeEmbedding,
     "element": ElementEdgeEmbedding,
@@ -364,4 +423,5 @@ EDGE_EMBEDDING = {
 EDGE_UPDATE = {
     "identity": IdentityEdgeUpdate,
     "element2": Element2EdgeUpdate,
+    "node2": Node2EdgeUpdate,
 }

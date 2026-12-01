@@ -1,20 +1,22 @@
 Node update
-==============
+===========
 
-``NodeUpdate`` transforms the magnetic radial basis on nodes and returns
-separate source and target information tensors. Edge indexing is deferred to the
-magnetic interaction. ``magnetic_type`` accepts ``identity``, ``element``, or
-``element2``.
+``model.config.node_update.type`` runs after each interaction and before its
+product. The default ``identity`` leaves the features unchanged.
+``coordination_charge_spin`` adds a learned projection to the invariant scalar channels.
+For coordination :math:`D_i=\sum_j f_{\rm cut}(r_{ij})`, the two inputs are
+:math:`\log(1+D_i/\bar n)` and :math:`D_i/(D_i+\bar n)`, where
+:math:`\bar n` is the training-set average neighbor count. The other four
+inputs are the per-atom and scaled total charge and spin defined in
+:doc:`node_embedding`.
 
+.. autoclass:: tace.models.spherical.base.NodeUpdate
+   :no-members:
 
 .. autoclass:: tace.models.spherical.node.IdentityNodeUpdate
    :no-members:
    :show-inheritance:
 
-.. autoclass:: tace.models.spherical.node.ElementNodeUpdate
-   :no-members:
-   :show-inheritance:
-
-.. autoclass:: tace.models.spherical.node.Element2NodeUpdate
+.. autoclass:: tace.models.spherical.node.CoordinationChargeSpinNodeUpdate
    :no-members:
    :show-inheritance:

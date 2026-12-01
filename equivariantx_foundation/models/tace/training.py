@@ -17,14 +17,13 @@ def _magnetic_bucket_stages(rep):
     from equivariantx.o2 import WignerD
     from equivariantx.o3.cgtp import TensorProduct as EqxTensorProduct
     from tace.models.angular import SolidHarmonics
-    from tace.models.linear import e3nnElementLinear, e3nnLinear
+    from tace.models.linear import e3nnLinear
     from tace.models.spherical.fused import UuuTensorProduct
     from tace.models.spherical.mtace import (
         MagneticBasis,
         MagneticChebyshevBasis,
         O2MagneticInteraction,
     )
-    from tace.models.spherical.node import ElementNodeUpdate
 
     from .magnetic import _MagneticUvFrames, _same_program
     from .matching import canonical_component_harmonics, streamable_radial_mlp
@@ -38,7 +37,6 @@ def _magnetic_bucket_stages(rep):
         and not rep.reciprocal_radial
         and not rep.use_magnetic_wigner6j
         and rep.use_magnetic_edge_attrs
-        and rep.magnetic_edge_updates is None
         and type(rep.o2_angular_basis) is WignerD
         and rep.o2_angular_basis.backend == "torch"
         and canonical_component_harmonics(rep.o3_angular_basis, 2)
@@ -57,14 +55,6 @@ def _magnetic_bucket_stages(rep):
         and type(basis.magnetic_edge_tensor_product) is UuuTensorProduct
         and type(basis.magnetic_edge_tensor_product.tp)
         in (o3.TensorProduct, EqxTensorProduct)
-        and type(rep.node_updates) is torch.nn.ModuleList
-        and len(rep.node_updates) == len(rep.interactions)
-        and all(
-            type(m) is ElementNodeUpdate
-            and type(m.embedding) is e3nnElementLinear
-            and type(m.embedding.linear) is o3.Linear
-            for m in rep.node_updates
-        )
         and all(
             type(m) is O2MagneticInteraction
             and type(m.rejector) is _MagneticUvFrames
@@ -250,7 +240,7 @@ def _regional_bucket_model(model):
         return False
     from equivariantx.nn import MergeLayerNorm, MergeRmsNorm, SoftCapRmsNorm
     from tace.models.adapter import TensorModel
-    from tace.models.blocks import AtomicEnergy, ScaleShift
+    from tace.models.blocks import OneBodyEnergy, ScaleShift
     from tace.models.mlp import ACTIVATION
     from tace.models.radial import (
         C2PolynomialCutoff,
@@ -307,7 +297,7 @@ def _regional_bucket_model(model):
                 and host.zbl.cutoff_fn is C2PolynomialCutoff.calculate_envelope
             )
         )
-        and type(host.atomic_energy_layer) is AtomicEnergy
+        and type(host.atomic_energy_layer) is OneBodyEnergy
         and 0
         < model.num_fidelities
         == host.num_fidelities
@@ -317,6 +307,7 @@ def _regional_bucket_model(model):
             type(m) is ScalarReadOut and m.num_fidelities == model.num_fidelities
             for m in host.energy_readouts
         )
+        and not rep.use_charge_spin
         and type(rep.node_embedding) is LinearNodeEmbedding
         and type(rep.edge_embedding)
         in (

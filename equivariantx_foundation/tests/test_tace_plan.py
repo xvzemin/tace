@@ -513,7 +513,6 @@ def physics_model(property_name):
             ]
             cfg["fidelity"]["magnetic_scale"] = {26: 5.0}
             cfg["atomic_basis"]["type"] = "uv_o2_mag"
-            cfg["node_update"]["magnetic_type"] = "element"
             cfg["angular_basis"].update(magnetic_Lmax=2, use_spin_orbit_coupling=True)
             # Let the magnetic interactions, rather than a one-body head, generate
             # the magnetic force in this regression.

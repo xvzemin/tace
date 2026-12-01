@@ -14,7 +14,6 @@ from equivariantx.nn import EquivariantLayerNorm, SphericalBesselBasis
 from equivariantx.utils.autograd import clip_gradient_norm as clip_gradient_norm
 from tace.models.blocks import ScaleShift
 from tace.models.linear import (
-    ElementEmbedding,
     e3nnElementLinear,
     e3nnLinear,
     e3nnMoEElementLinear,
@@ -78,7 +77,6 @@ NO_WEIGHT_DECAY_NAMES = (
 # Relative names select output maps and physical parameters.
 # Qualified names keep external model packages optional.
 NO_WEIGHT_DECAY_PARAMETERS = {
-    ElementEmbedding: ("weight*",),
     ReadOut: lambda module: (
         f"linear2.{len(module.linear2) - 1}.weight*"
         if module.last_layer
@@ -127,7 +125,6 @@ NO_MUON_MODULES = (
     torch.nn.InstanceNorm3d,
     torch.nn.Embedding,
     torch.nn.EmbeddingBag,
-    ElementEmbedding,
     torch.nn.PReLU,
     BatchNorm,
     EquivariantLayerNorm,
@@ -270,10 +267,10 @@ def get_weight_decay_exclusions(
 
     Examples
     --------
-    >>> get_weight_decay_exclusions(torch.nn.Linear(4, 8))
+    >>> get_weight_decay_exclusions(torchLinear(4, 8))
     {'bias'}
-    >>> rules = {torch.nn.Linear: ('weight',)}
-    >>> sorted(get_weight_decay_exclusions(torch.nn.Linear(4, 8), rules))
+    >>> rules = {torchLinear: ('weight',)}
+    >>> sorted(get_weight_decay_exclusions(torchLinear(4, 8), rules))
     ['bias', 'weight']
     """
     rules = {**NO_WEIGHT_DECAY_PARAMETERS, **(parameter_rules or {})}
@@ -341,7 +338,7 @@ def get_parameter_roles(
 
     Examples
     --------
-    >>> get_parameter_roles(torch.nn.Linear(2, 3))
+    >>> get_parameter_roles(torchLinear(2, 3))
     {'weight': 'matrix', 'bias': 'adam'}
     """
     rules = {**PARAMETER_RULES, **(parameter_rules or {})}
@@ -428,11 +425,11 @@ def get_optimizer_param_groups(
 
     Examples
     --------
-    >>> model = torch.nn.Linear(4, 8)
+    >>> model = torchLinear(4, 8)
     >>> groups = get_optimizer_param_groups(model, 0.01)
     >>> optimizer = torch.optim.AdamW(groups, lr=1e-3)
     >>> groups = get_optimizer_param_groups(model, 0.01, use_muon=True)
-    >>> rules = {torch.nn.Linear: {"weight": "matrix", "bias": "adam"}}
+    >>> rules = {torchLinear: {"weight": "matrix", "bias": "adam"}}
     >>> groups = get_optimizer_param_groups(
     ...     model, 0.01, use_muon=True, parameter_rules=rules
     ... )

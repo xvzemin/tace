@@ -19,6 +19,7 @@ from tace.utils.precision import DATA_DTYPE, apply_model_precision
 
 from .lammps import Graph
 from .utils import (
+    complete_charge_spin_inputs,
     compute_atomic_virials_stresses,
     compute_hessians_vmap,
     compute_symmetric_displacement,
@@ -84,8 +85,11 @@ class TensorModel(torch.nn.Module):
                 ).all(),
                 "node_type is outside the model element table.",
             )
+        embedding_fields = self.get_embedding_property()
+        if "total_spin" in embedding_fields:
+            complete_charge_spin_inputs(data, "charges" in self.get_target_property())
         physical_fields = {"positions", "lattice", "edge_vector"} | set(
-            self.get_embedding_property()
+            embedding_fields
         )
         for key in physical_fields:
             value = data.get(key)

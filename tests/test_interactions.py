@@ -17,7 +17,6 @@ from e3nn import o3
 import equivariantx as eqx
 from equivariantx import o2
 from equivariantx.o3 import TransposeIrrepsLayout
-from tace.models.spherical.base import NodeUpdate
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 from tace.models.spherical.fused import UuO2TensorProductConv
 from tace.models.spherical.mtace import (
@@ -1576,25 +1575,8 @@ def test_magnetic_degree_independent_of_node_degree(
     assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
 
 
-@pytest.mark.parametrize(
-    "magnetic_info_type",
-    [None, "node"],
-    ids=["default", "node"],
-)
-@pytest.mark.parametrize("magnetic_type", ["identity", "element", "element2"])
-def test_magnetic_info_is_independent_per_interaction(
-    magnetic_info_type,
-    magnetic_type,
-    monkeypatch,
-):
-    if magnetic_info_type is not None:
-        monkeypatch.setattr(
-            O2MagneticInteraction,
-            "magnetic_info_type",
-            magnetic_info_type,
-        )
+def test_magnetic_info_is_independent_per_interaction():
     config = deepcopy(DEFAULT_MODEL_CONFIG)
-    config["node_update"]["magnetic_type"] = magnetic_type
     config["atomic_basis"]["type"] = ["uv_o2_mag", "uv_o2_mag"]
     config["atomic_basis"]["nonlinear"] = ["gate", "gate"]
     config["atomic_basis"]["edge_nonlinear"] = ["gate", "gate"]
@@ -1643,11 +1625,10 @@ def test_magnetic_info_is_independent_per_interaction(
         representation.node_updates,
         representation.interactions,
     ):
-        assert isinstance(update, NodeUpdate)
-        assert isinstance(update, NODE_UPDATE[magnetic_type])
+        assert isinstance(update, NODE_UPDATE["identity"])
         assert interaction.edge_info.dims[0] == representation.edge_updates[0].out_dim
         expected_info_dims = [
-            update.out_dim,
+            num_mag_radial_basis,
             *config["radial_basis"]["hidden"],
             interaction.magnetic_linear.weight_numel,
         ]
@@ -1661,24 +1642,18 @@ def test_magnetic_info_is_independent_per_interaction(
 
         edge_index = torch.tensor([[0, 1, 2], [1, 2, 0]])
         magnetic_radial_basis = torch.randn(3, num_mag_radial_basis, requires_grad=True)
-        node_type = torch.zeros(3, dtype=torch.long)
-        magnetic_info = update(
-            magnetic_radial_basis,
-            node_type,
-        )
         magnetic_edge_attrs = torch.randn(
             edge_index.size(1),
             interaction.magnetic_edge_irreps.dim,
         )
         magnetic_weights = interaction._magnetic_weights(
-            magnetic_info,
+            magnetic_radial_basis,
             edge_index,
         )
-        source_info, target_info = magnetic_info
         source, target = edge_index
         expected_weights = (
-            interaction.source_magnetic_info(source_info)[source]
-            * interaction.target_magnetic_info(target_info)[target]
+            interaction.source_magnetic_info(magnetic_radial_basis)[source]
+            * interaction.target_magnetic_info(magnetic_radial_basis)[target]
         )
         torch.testing.assert_close(magnetic_weights, expected_weights)
         projected = interaction.magnetic_linear(
@@ -1693,7 +1668,7 @@ def test_magnetic_info_is_independent_per_interaction(
         assert torch.isfinite(magnetic_radial_basis.grad).all()
         for num_nodes in (0, 3):
             empty_edge_weights = interaction._magnetic_weights(
-                update(magnetic_radial_basis[:num_nodes], node_type[:num_nodes]),
+                magnetic_radial_basis[:num_nodes],
                 edge_index[:, :0],
             )
             assert empty_edge_weights.shape == (

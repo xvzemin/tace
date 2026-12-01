@@ -573,6 +573,27 @@ PROPERTIES = {
         "second_derivative": False,
         "requires_grad_with": [],
     },
+    "total_spin": {
+        "ase_name": None,
+        "type": "float",
+        "scope": "per-system",
+        "rank": 0,
+        "irreps": "1x0e",
+        "time_reversal": 1,
+        "abbreviation": "TS",
+        "shape": {
+            "in_data": (1,),
+            "shape_fn": None,
+        },
+        "default_value_fn": default_value_for_rank0_graph,
+        "requires_periodic_cell": False,
+        "must_be_with": [],
+        "enable_prediction": False,
+        "enable_embedding": True,
+        "first_derivative": False,
+        "second_derivative": False,
+        "requires_grad_with": [],
+    },
     "initial_collinear_magmoms": {
         "ase_name": "initial_magmoms",
         "type": "float",
@@ -901,11 +922,21 @@ def get_embedding_property(cfg: Dict) -> List[str]:
                 and p not in embedding_property
             ):
                 embedding_property.append(p)
-    atomic_basis_type = cfg["model"]["config"].get("atomic_basis", {}).get("type")
+    config = cfg["model"]["config"]
+    if (
+        config.get("node_embedding", {}).get("type")
+        == "linear_periodic_table_charge_spin"
+        or config.get("node_update", {}).get("type") == "coordination_charge_spin"
+    ):
+        embedding_property.extend(
+            k for k in ("total_charge", "total_spin") if k not in embedding_property
+        )
+    atomic_basis_type = config.get("atomic_basis", {}).get("type")
     if isinstance(atomic_basis_type, str):
         atomic_basis_type = [atomic_basis_type]
     if atomic_basis_type is not None and any(
-        interaction in ("uv_o2_mag", "o2_mag") for interaction in atomic_basis_type
+        interaction in ("uv_o2_mag", "o2_mag", "w6j_mag")
+        for interaction in atomic_basis_type
     ):
         if "initial_noncollinear_magmoms" not in embedding_property:
             embedding_property.append("initial_noncollinear_magmoms")

@@ -14,7 +14,7 @@ from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
 from tace.dataset.element import atomic_numbers, chemical_symbols
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.adapter import TensorModel
-from tace.models.blocks import AtomicEnergy, ScaleShift
+from tace.models.blocks import OneBodyEnergy, ScaleShift
 from tace.models.linear import (
     e3nnElementLinear,
     e3nnLinear,
@@ -53,8 +53,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
 
     Notes
     -----
-    One-hot linear embeddings are rescaled for the changed input multiplicity;
-    lookup-table embeddings are copied without rescaling. Predictions on
+    Element lookup weights are copied without rescaling. Predictions on
     retained elements agree up to floating-point rounding. Predictions
     involving new elements require training.
     """
@@ -133,38 +132,26 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
             )
         if isinstance(module, (e3nnElementLinear, e3nnMoEElementLinear, Contraction)):
             for key, _ in module.named_parameters():
-                element_axes[f"{name}.{key}"] = (0, 1.0)
+                element_axes[f"{name}.{key}"] = 0
         elif isinstance(module, MaceACE) and not module.agnostic:
-            element_axes[f"{name}.weight"] = (0, 1.0)
-        elif isinstance(module, AtomicEnergy):
-            element_axes[f"{name}.atomic_energy"] = (1, 1.0)
+            element_axes[f"{name}.weight"] = 0
+        elif isinstance(module, OneBodyEnergy):
+            element_axes[f"{name}.atomic_energy"] = 1
         elif isinstance(module, ScaleShift):
             for key in ("scale", "shift"):
                 if hasattr(module, key):
-                    element_axes[f"{name}.{key}"] = (1, 1.0)
+                    element_axes[f"{name}.{key}"] = 1
         elif isinstance(module, MagneticBasis):
-            element_axes[f"{name}.magnetic_scale"] = (1, 1.0)
+            element_axes[f"{name}.magnetic_scale"] = 1
         elif isinstance(module, ExpWeightedjnSphericalBesselBasis):
-            element_axes[f"{name}.lengthscale"] = (0, 1.0)
+            element_axes[f"{name}.lengthscale"] = 0
         elif isinstance(module, torch.nn.Embedding):
             parent_name, _, field = name.rpartition(".")
             if isinstance(
                 modules[parent_name],
                 (NodeEmbedding, EdgeEmbedding, EdgeUpdate),
             ) and field in {"embedding", "source_embedding", "target_embedding"}:
-                element_axes[f"{name}.weight"] = (0, 1.0)
-        elif isinstance(module, e3nnLinear):
-            parent_name, _, field = name.rpartition(".")
-            parent = modules[parent_name]
-            if isinstance(parent, NodeEmbedding) and field == "node_embedding":
-                old_paths = original.linear.instructions
-                new_paths = module.linear.instructions
-                if len(old_paths) != 1 or len(new_paths) != 1:
-                    raise ValueError(f"Unsupported element embedding: {name}")
-                factor = old_paths[0].path_weight / new_paths[0].path_weight
-                for key, _ in module.named_parameters():
-                    if key == "weight" or key.startswith("weight."):
-                        element_axes[f"{name}.{key}"] = (0, factor)
+                element_axes[f"{name}.weight"] = 0
 
     source_state = model.state_dict()
     target_state = selected.state_dict()
@@ -177,12 +164,12 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
             continue
         source = source_state[name]
         if name in element_axes:
-            axis, factor = element_axes[name]
+            axis = element_axes[name]
             if axis == 0:
                 source = source.reshape(len(old_numbers), -1)
                 target = target.reshape(len(numbers), -1)
             target.index_copy_(
-                axis, target_index, source.index_select(axis, source_index) * factor
+                axis, target_index, source.index_select(axis, source_index)
             )
         elif source.shape == target.shape:
             target.copy_(source)

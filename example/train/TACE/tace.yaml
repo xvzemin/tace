@@ -195,6 +195,7 @@ dataset:
     virials_key: virials
     charges_key: charges
     total_charge_key: total_charge
+    total_spin_key: total_spin # spin multiplicity minus one
     direct_forces_key: forces
     direct_stress_key: stress
     direct_virials_key: virials
@@ -378,16 +379,16 @@ model:
       }
 
     node_embedding:
-      type: linear # [linear, spherical_tensor, spherical_tensor_element2, wigner_tensor, wigner_tensor_element2]
+      type: linear # [linear, linear_periodic_table_charge_spin]
 
     edge_embedding:
       type: identity # [identity, element, element2, linear, nonlinear]
 
     edge_update:
-      type: element2  # [identity, element2]
+      type: element2  # [identity, element2, node2]
 
     node_update:
-      magnetic_type: identity # [identity, element, element2]
+      type: identity # [identity, coordination_charge_spin]; applied before each product
 
     mmax: 3 # Truncation for SO2 irreps, 3 is recommended.
     Lmax: 2 # Truncation for node, 2 is recommended.
@@ -403,10 +404,10 @@ model:
       max_eigenvalue: null # default: eighth degree-zero eigenvalue rounded up to an integer
       use_interpolation: false # spb: cubic Hermite instead of direct Fourier evaluation
       num_mag_radial_basis: 10 # magnetic Chebyshev basis excluding the constant term
-      distance_transform: null # null, Agnesi, Soft, or Attenuation (convolution weights only)
+      distance_transform: null # null, Agnesi, Soft, SmoothFloor (one shared radial basis), or Attenuation (convolution weights only)
       cutoff_fn: c2poly # [c2poly, c3poly, mollifier, cosine]
-      polynomial_cutoff: 5 # (int)
-      gaussian_width: 2.0
+      polynomial_cutoff: 5 # shared with SmoothFloor when selected (integer >= 4)
+      gaussian_width: 1.0 # standard deviation in units of the spacing between centers
       trainable: false # learn frequencies for jn or j1, j2, ...; standalone j0 is fixed
       apply_cutoff: false # (bool) true: cutoff was use in before radial_mlp, false: after radial_mlp
       hidden: [64, 64] # list(int)
@@ -471,9 +472,11 @@ model:
       scale_zbl: false
 
     short_range:
+      two_body_energy:
+        enable: false # use the main radial basis (not jn/spb/ejn)
       zbl: # metal units
         enable: false    # recommended true
-        trainable: false # false: fixed ZBL; true: learn screening length, weights and decay rates
+        trainable: false # true: learn the screening-length prefactor and exponent
 
     long_range:
       les: # for introduction to the arguments, see the official repo: https://github.com/ChengUCB/les

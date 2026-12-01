@@ -186,6 +186,8 @@ def validate_representation(rep):
         and len(rep.interactions) == len(rep.edge_updates) == len(rep.products) == 5
         and type(rep.edge_embedding).__name__ == "NonLinearEdgeEmbedding"
         and not rep.use_dens
+        and not rep.use_charge_spin
+        and not rep.share_pair_basis
         and not rep.use_magnetic_interaction
         and not hasattr(rep, "uie_embedding")
         and rep.uee_embeddings is None

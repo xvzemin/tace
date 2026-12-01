@@ -16,6 +16,13 @@ def make_irrep(l: int, p: int, t: int = 1) -> o3.Irrep:
     return o3.Irrep(l, p)
 
 
+def invariant_scalar_slice(irreps: o3.Irreps) -> slice:
+    for (_, ir), section in zip(irreps, irreps.slices()):
+        if ir == make_irrep(0, 1):
+            return section
+    raise ValueError(f"Expected an invariant scalar block in {irreps}.")
+
+
 def with_time_reversal(
     irreps: o3.Irreps,
     time_reversal: int,

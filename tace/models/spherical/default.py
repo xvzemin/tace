@@ -12,7 +12,9 @@ from typing import Any
 
 from ...dataset.quantity import PROPERTIES
 from ..mlp import MLP
-from ..radial import RadialBasis
+from ..radial import RadialBasis, SmoothFloorTransform
+from .edge import EDGE_UPDATE
+from .node import NODE_EMBEDDING, NODE_UPDATE
 
 # Most defaults are suitable for general use. Some are no longer recommended,
 # but must remain unchanged for compatibility with existing models and configurations.
@@ -43,7 +45,7 @@ DEFAULT_MODEL_CONFIG = {
         "type": "identity",
     },
     "node_update": {
-        "magnetic_type": "identity",
+        "type": "identity",
     },
     "radial_basis": {
         "bias": False,
@@ -59,7 +61,7 @@ DEFAULT_MODEL_CONFIG = {
         "apply_cutoff": True,
         "hidden": [64, 64, 64],
         "mlp_norm": None,
-        "gaussian_width": 2.0,
+        "gaussian_width": 1.0,
     },
     "angular_basis": {
         "magnetic_Lmax": 2,
@@ -119,10 +121,11 @@ DEFAULT_MODEL_CONFIG = {
         "scale_zbl": True,
     },
     "short_range": {
+        "two_body_energy": {"enable": False},
         "zbl": {
             "enable": False,
             "trainable": False,
-        }
+        },
     },
     "long_range": {
         "les": {
@@ -202,10 +205,43 @@ def get_equivariant_property(ue: dict) -> list[str]:
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
+    node_embedding = cfg["node_embedding"]["type"]
+    if node_embedding not in NODE_EMBEDDING:
+        raise ValueError(
+            f"Unknown node_embedding.type {node_embedding!r}. "
+            f"Choose from: {', '.join(NODE_EMBEDDING)}."
+        )
+    short_range = cfg["short_range"]
+    if "pair_energy" in short_range:
+        raise ValueError(
+            "Use short_range.two_body_energy.enable instead of short_range.pair_energy."
+        )
+    two_body_energy = short_range["two_body_energy"]
+    if (
+        not isinstance(two_body_energy, Mapping)
+        or two_body_energy.keys() != {"enable"}
+        or not isinstance(two_body_energy["enable"], bool)
+    ):
+        raise ValueError("Set short_range.two_body_energy.enable to true or false.")
     radial = cfg["radial_basis"]
+    if two_body_energy["enable"]:
+        if "energy" not in cfg["target_property"]:
+            raise ValueError(
+                "short_range.two_body_energy requires energy in target_property."
+            )
+        RadialBasis.check_shared_basis(
+            radial["radial_basis"],
+            radial["num_radial_basis"],
+            "short_range.two_body_energy",
+        )
     RadialBasis.check_radial_selection(
-        radial["num_radial_basis"], radial["max_eigenvalue"]
+        radial["num_radial_basis"],
+        radial["max_eigenvalue"],
+        radial["radial_basis"],
+        radial["distance_transform"],
     )
+    if radial["distance_transform"] == "SmoothFloor":
+        SmoothFloorTransform.check_power(radial["polynomial_cutoff"])
     if "jn_max_eigenvalue" in radial:
         raise ValueError(
             "Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue."
@@ -234,6 +270,15 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         )
     embedding = cfg["edge_embedding"]["type"]
     update = cfg["edge_update"]["type"]
+    if update not in EDGE_UPDATE:
+        raise ValueError(
+            f"Unknown edge_update.type {update!r}. Choose from {', '.join(EDGE_UPDATE)}."
+        )
+    if (
+        set(cfg["node_update"]) != {"type"}
+        or cfg["node_update"]["type"] not in NODE_UPDATE
+    ):
+        raise ValueError(f"Set node_update.type to one of: {', '.join(NODE_UPDATE)}.")
     element_paths = embedding in ("element", "element2")
     if element_paths and update != "identity":
         raise ValueError("Element path embeddings require edge_update.type='identity'.")

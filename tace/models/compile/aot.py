@@ -17,7 +17,7 @@ import torch
 
 from tace.dataset.element import TorchElement
 
-from ..utils import prepare_direct_hessian_inputs
+from ..utils import complete_charge_spin_inputs, prepare_direct_hessian_inputs
 from .compile import inductor_options, trace_to_fx
 from .wrapper import (
     LES_FIELD_OR_SPIN_KEYS,
@@ -118,6 +118,7 @@ class AOTICompiledTensorModel(torch.nn.Module):
             self.fidelity_idx,
             self.direct_hessian_cutoff,
             elements=self.elements,
+            require_charge="charges" in self.exported_target_property,
         )
         if self.direct_hessian_cutoff is not None and data["positions"].size(0) < 2:
             raise ValueError(
@@ -634,8 +635,8 @@ def synthetic_graph_sample(model: CompileTensorModel) -> Dict[str, torch.Tensor]
             dtype=dtype,
             device=device,
         )
-    if model._requires_total_charge():
-        sample["total_charge"] = torch.zeros(2, dtype=dtype, device=device)
+    for key in model.graph_state_keys():
+        sample[key] = torch.zeros(2, dtype=dtype, device=device)
     if "direct_hessian" in model.get_target_property():
         # Keep both readout and backbone edges present in the tracing sample.
         distance = 0.5 * min(
@@ -697,6 +698,7 @@ def ensure_sample_inputs(
             model.get_fidelity_idx(),
             cutoff,
             elements=TorchElement(model.get_atomic_numbers(), device=device),
+            require_charge="charges" in model.get_target_property(),
             device=device,
         )
     )
@@ -711,8 +713,7 @@ def graph_aoti_input_keys(model: CompileTensorModel) -> tuple[str, ...]:
         keys.extend(("edge_pair_rows", "edge_pair_inverse"))
     if model._requires_noncollinear_magmoms():
         keys.append("initial_noncollinear_magmoms")
-    if model._requires_total_charge():
-        keys.append("total_charge")
+    keys.extend(model.graph_state_keys())
     if "direct_hessian" in model.get_target_property():
         keys.extend(
             [
@@ -747,6 +748,7 @@ def graph_dynamic_shapes(
         "fidelity_idx": {} if num_graphs_dim is None else {0: num_graphs_dim},
         "initial_noncollinear_magmoms": {0: num_nodes},
         "total_charge": {} if num_graphs_dim is None else {0: num_graphs_dim},
+        "total_spin": {} if num_graphs_dim is None else {0: num_graphs_dim},
         "direct_hessian_pair_index": {1: torch.export.Dim("num_pairs", min=1)},
         "direct_hessian_edge_pairs": {0: num_hessian_edges},
         "direct_hessian_edge_shifts": {0: num_hessian_edges},
@@ -792,8 +794,9 @@ def export_metadata(
         and "initial_noncollinear_magmoms" not in embedding_property
     ):
         embedding_property.append("initial_noncollinear_magmoms")
-    if model._requires_total_charge() and "total_charge" not in embedding_property:
-        embedding_property.append("total_charge")
+    embedding_property.extend(
+        k for k in model.graph_state_keys() if k not in embedding_property
+    )
     metadata = {
         "tace_format": aoti_format,
         "tace_aoti_target": target,
@@ -847,8 +850,11 @@ def canonicalize_inputs(
     *,
     elements: TorchElement | None = None,
     device: torch.device | None = None,
+    require_charge: bool = False,
 ) -> Dict[str, torch.Tensor]:
     data = as_tensor_dict(data)
+    if "total_spin" in input_keys and "ptr" in data:
+        complete_charge_spin_inputs(data, require_charge)
     for key in input_keys:
         value = data.get(key)
         if not torch.is_tensor(value):

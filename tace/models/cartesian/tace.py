@@ -7,7 +7,6 @@ from copy import deepcopy
 
 import torch
 
-from ..spherical.node import SphericalTensorNodeEmbedding
 from ..spherical.tace import SphericalTACE
 from .layers import cartesian_modules
 from .local import RotationMatrices
@@ -44,8 +43,6 @@ class CartesianTACE(SphericalTACE):
         super().__init__(**kwargs)
         cartesian_modules(self)
         representation = self.representation
-        if isinstance(representation.node_embedding, SphericalTensorNodeEmbedding):
-            representation.use_o3_angular_basis = True
         if representation.use_local_frame:
             representation.o2_angular_basis = RotationMatrices()
             representation._can_pack_wigner = False

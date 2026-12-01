@@ -21,13 +21,31 @@ model objects; new code uses the names above.
    prod.rst
    cartesian.rst
 
+Learned pair energy
+-------------------
+
+Set ``model.config.short_range.two_body_energy.enable: true`` to add a learnable symmetric
+pair term in eV (default: ``false``). ``TwoBodyEnergy`` uses the main convolution's
+radial features before its cutoff envelope, with the same distance transform
+and number of modes. Use ``gaussian``, ``bessel``, or a single fixed order such
+as ``j0`` or ``j2``. Degree-dependent ``jn``, ``spb``, ``ejn`` and per-degree mode
+counts are not supported. There is no separate pair-basis setting.
+
+All fidelities share one bias-free projection of the element embedding. With
+``linear`` it uses the element lookup. With ``linear_periodic_table_charge_spin``
+it uses the 64 chemical channels before projection to the node width. The
+projection has initial standard deviation :math:`0.05/\sqrt{d}` for input width
+:math:`d`. A :math:`C^3` envelope on the true distance switches off the pair
+energy over the last 1 Å (half the cutoff for cutoffs below 2 Å). The term is
+added after the atomic scale and shift, independently of ZBL.
+
 Short-range ZBL repulsion
 -------------------------
 
 Set ``short_range.zbl.enable: true`` to add the per-atom repulsion.
 With ``short_range.zbl.trainable: false`` (default), the screening parameters
-are fixed. With ``true``, the same ten scalars become trainable parameters
-with unchanged initial values. Both modes use ``radial_basis.cutoff_fn`` and,
+are fixed. With ``true``, the screening-length prefactor and exponent are
+trainable. Both modes use ``radial_basis.cutoff_fn`` and,
 for polynomial envelopes, ``radial_basis.polynomial_cutoff``, with the sum of
 the two covalent radii as the pair cutoff.
 

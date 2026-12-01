@@ -672,8 +672,8 @@ class UvSO2Interaction(O3CgtpInteraction):
             raise ValueError("UvSO2Interaction does not support O(3).")
         if self.irreps_in.lmax <= 0:
             raise ValueError(
-                "UvSO2Interaction requires irreps_in.lmax > 0. Use it after "
-                "the first layer or provide a node embedding with l > 0."
+                "UvSO2Interaction requires irreps_in.lmax > 0. Use it after a "
+                "layer that produces non-scalar features."
             )
         if self.edge_nonlinear is None:
             raise ValueError("UvSO2Interaction requires edge_nonlinear to be set.")
@@ -756,7 +756,7 @@ class UvSO2Interaction(O3CgtpInteraction):
         edge_cutoff: Union[torch.Tensor, None],
         edge_wigner: Union[torch.Tensor, None] = None,
         edge_wigner_inv: Union[torch.Tensor, None] = None,
-        magnetic_node_info: Union[tuple[torch.Tensor, torch.Tensor], None] = None,
+        magnetic_node_info: torch.Tensor | None = None,
         magnetic_edge_attrs: Union[torch.Tensor, None] = None,
         graph: Union[Graph, None] = None,
     ) -> torch.Tensor:

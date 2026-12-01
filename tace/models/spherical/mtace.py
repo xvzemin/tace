@@ -627,14 +627,8 @@ class O3MagneticWigner6jInteraction(O3CgtpInteraction):
 
     def _setup_additional_modules(self) -> None:
         radial_norm = self.radial_mlp_norm
-        if radial_norm is None and self.mlp_type == "mlp_v1":
-            radial_norm = (
-                "layer_norm"
-                if self.magnetic_edge_feats_channel != self.num_mag_radial_basis
-                else None
-            )
         self.magnetic_edge_info = MLP[self.mlp_type](
-            [self.magnetic_edge_feats_channel]
+            [self.num_mag_radial_basis]
             + self.radial_mlp
             + [self.rejector.magnetic_weight_numel],
             bias=self.radial_bias,
@@ -679,8 +673,6 @@ class O3MagneticWigner6jInteraction(O3CgtpInteraction):
 
 class O2MagneticInteraction(UvO2Interaction):
     """Magnetic interaction evaluated by local O(2) frame."""
-
-    magnetic_info_type = "node"  # [node]
 
     def _prepare_setup(self) -> None:
         if self.magnetic_edge_irreps is None:
@@ -762,10 +754,6 @@ class O2MagneticInteraction(UvO2Interaction):
         return rejector
 
     def _setup_additional_modules(self) -> None:
-        if self.magnetic_info_type != "node":
-            raise NotImplementedError(
-                "Only magnetic_info_type='node' is currently implemented."
-            )
         self.magnetic_linear = e3nnLinear(
             self.magnetic_edge_irreps,
             self.magnetic_edge_irreps_out,
@@ -773,7 +761,7 @@ class O2MagneticInteraction(UvO2Interaction):
             internal_weights=False,
         )
         magnetic_info_channels = (
-            [self.magnetic_node_info_channel]
+            [self.num_mag_radial_basis]
             + self.radial_mlp
             + [self.magnetic_linear.weight_numel]
         )
@@ -790,20 +778,19 @@ class O2MagneticInteraction(UvO2Interaction):
 
     def _magnetic_weights(
         self,
-        magnetic_node_info: tuple[torch.Tensor, torch.Tensor],
+        magnetic_node_info: torch.Tensor,
         edge_index: torch.Tensor,
     ) -> torch.Tensor:
-        source_info, target_info = magnetic_node_info
         source, target = edge_index
         return (
-            self.source_magnetic_info(source_info)[source]
-            * (self.target_magnetic_info(target_info)[target])
+            self.source_magnetic_info(magnetic_node_info)[source]
+            * (self.target_magnetic_info(magnetic_node_info)[target])
         )
 
     def _apply_rejector(
         self,
         node_feats: torch.Tensor,
-        magnetic_node_info: Union[tuple[torch.Tensor, torch.Tensor], None],
+        magnetic_node_info: torch.Tensor | None,
         magnetic_edge_attrs: Union[torch.Tensor, None],
         conv_weights: torch.Tensor,
         edge_index: torch.Tensor,

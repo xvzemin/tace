@@ -210,14 +210,10 @@ def convolution_network(owner):
 
 
 def radial_owners(model):
-    from .spherical.node import SphericalTensorNodeEmbedding
-
     root = model.readout_fn
     rep = root.representation
     for idx, (owner, update) in enumerate(zip(rep.interactions, rep.edge_updates)):
         yield f"interaction.{idx}", rep, owner, update
-    if isinstance(rep.node_embedding, SphericalTensorNodeEmbedding):
-        yield "node_embedding", rep, rep.node_embedding, None
     pair = getattr(root, "pair_representation", None)
     if pair is not None:
         for idx, owner in enumerate(pair.interactions):
@@ -256,10 +252,10 @@ def radial_fit_error(curve, buffers, cutoff, intervals):
 
 
 def fit_head(rep, owner, update, name, options):
-    from .spherical.edge import Element2EdgeUpdate
+    from .radial import AgnesiTransform, SoftTransform
+    from .spherical.edge import Element2EdgeUpdate, Node2EdgeUpdate
 
     spatial = update is not None
-    node = name == "node_embedding"
     number = len(rep.atomic_numbers)
     network = owner.edge_info
     device = next(network.parameters()).device
@@ -269,12 +265,12 @@ def fit_head(rep, owner, update, name, options):
     cutoff = float(basis.cutoff_fn.cutoff)
     intervals = max(1, math.ceil(cutoff * options["segments_per_angstrom"]))
     count = options.get("num_channels")
-    depends = basis.use_distance_transform or isinstance(
+    depends = isinstance(
+        basis.distance_transform, (AgnesiTransform, SoftTransform)
+    ) or isinstance(
         basis.radial_fn, (ExpWeightedjnSphericalBesselBasis, SpacePhysicalBasis)
     )
-    ordered = isinstance(update, Element2EdgeUpdate) or (
-        not spatial and (not node or owner.element_dependent)
-    )
+    ordered = isinstance(update, Element2EdgeUpdate) or not spatial
     pairing = "ordered" if ordered else "symmetric" if depends else "shared"
 
     def pair_count(kind):
@@ -293,7 +289,7 @@ def fit_head(rep, owner, update, name, options):
     )
     # Above the per-head table budget, interpolate the shared spatial prefix and
     # leave all nonlinear element conditioning online. Never drop element pairs.
-    scope = "hidden"
+    scope = "features" if isinstance(update, Node2EdgeUpdate) else "hidden"
     if (
         ordered
         and pair_count(pairing)
@@ -309,6 +305,7 @@ def fit_head(rep, owner, update, name, options):
     spatial_map = None
     if (
         scope == "features"
+        and not isinstance(update, Node2EdgeUpdate)
         and not isinstance(network, BatchMLPV1)
         and len(network.mlp) > 1
     ):
@@ -316,8 +313,6 @@ def fit_head(rep, owner, update, name, options):
         first = network.mlp[0]
         if spatial:
             left, right = update.target_embedding.weight, update.source_embedding.weight
-        elif node:
-            left = right = owner.node_embedding(torch.arange(number, device=device))
         else:
             left = right = torch.eye(number, device=device, dtype=dtype)
         bank = first.get_weight().detach().double()
@@ -330,11 +325,6 @@ def fit_head(rep, owner, update, name, options):
         offsets = tuple(t.to(dtype) for t in offsets)
     embed = deepcopy(rep.edge_embedding).double() if spatial else None
     edge_update = deepcopy(update).double() if spatial and scope == "hidden" else None
-    scalar = (
-        deepcopy(owner.node_embedding).double()
-        if node and ordered and scope == "hidden"
-        else None
-    )
     mlp = deepcopy(network).double() if scope == "hidden" else None
     pairs = (
         itertools.product(range(number), repeat=2)
@@ -357,12 +347,8 @@ def fit_head(rep, owner, update, name, options):
                 return value
             if spatial:
                 value = dense_features(edge_update(None, types, value, index, envelope))
-            elif ordered:
-                elements = (
-                    scalar(types)
-                    if node
-                    else torch.eye(number, device=device, dtype=torch.float64)[types]
-                )
+            else:
+                elements = torch.eye(number, device=device, dtype=torch.float64)[types]
                 value = torch.cat((value, elements[index[0]], elements[index[1]]), -1)
             return hidden_features(mlp, value)
 

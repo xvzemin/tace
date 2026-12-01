@@ -3,31 +3,18 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-import math
-from typing import Union
+from bisect import bisect_left
 
 import torch
+from ase.data import covalent_radii
 from e3nn import o3
 
-from equivariantx import o2
-from equivariantx.o3 import TransposeIrrepsLayout
-from tace.utils.env import eqx_backend
-
-from ...utils.torch_scatter import scatter_sum
-from ..linear import ElementEmbedding, e3nnElementLinear
-from ..mlp import MLP
+from ..linear import torchLinear
+from ..time_reversal import invariant_scalar_slice
 from .base import NodeEmbedding, NodeUpdate
 
 
 class LinearNodeEmbedding(NodeEmbedding):
-    """
-    A simple node embedding module based on a linear transformation.
-
-    This class projects discrete node attributes (e.g., element types)
-    into a continuous feature space using a single linear layer,
-    without introducing nonlinearity or structural information.
-    """
-
     def _setup(self) -> None:
         self.embedding = torch.nn.Embedding(self.num_elements, self.num_channel)
         self.irreps_out = o3.Irreps(f"{self.num_channel}x0e")
@@ -65,249 +52,193 @@ class LinearNodeEmbedding(NodeEmbedding):
             error_msgs,
         )
 
-    def forward(
-        self,
-        node_type: torch.Tensor,
-        edge_feats: torch.Tensor,
-        edge_index: torch.Tensor,
-        edge_attrs: torch.Tensor,
-        cutoff: Union[torch.Tensor, None],
-        wigner,
-        wigner_inv: Union[torch.Tensor, None],
-    ) -> torch.Tensor:
+    def forward(self, node_type: torch.Tensor) -> torch.Tensor:
         return self.embedding(node_type)
 
 
-class SphericalTensorNodeEmbedding(NodeEmbedding):
-    """Aggregate element scalars weighted by radial functions and harmonics.
+class LinearPeriodicTableChargeSpinNodeEmbedding(NodeEmbedding):
+    """Embed elements by periodic-table features and a graph charge/spin state.
 
-    Radial weights depend only on distance. The output contains natural-parity
-    degrees up to ``min(Lmax, lmax)``, with ``num_channel`` copies per degree.
+    The priors are the covalent radius in angstroms divided by 2.5, the atomic
+    number divided by 100, its 0.23 power divided by 3, and the valence index
+    divided by 18. The graph-state projection has no bias and starts at zero.
 
     Parameters
     ----------
+    atomic_numbers : list of int
+        Atomic numbers in node-type order, each between 1 and 118.
     num_elements : int
-        Number of chemical elements.
-    num_radial_basis : int
-        Input radial basis width.
+        Length of ``atomic_numbers``.
     num_channel : int
-        Channel multiplicity of each output irrep.
-    Lmax, lmax : int
-        Node and angular degree cutoffs.
-    avg_num_neighbors : float
-        Mean neighbor count used to normalize the sum.
-    bias : bool, optional
-        Include biases in scalar embedding and radial projections.
-    radial_mlp : list of int, optional
-        Radial MLP hidden widths. Defaults to two layers of ``num_channel``.
-    mlp_type : {"mlp_v1", "mlp_v2"}, optional
-        Radial network initialization and activation convention.
-    radial_mlp_norm : {"identity", "layer_norm", "rms_norm"} or None, optional
-        Hidden normalization. ``"identity"`` disables it. ``None`` uses
-        width-dependent LayerNorm for ``mlp_v1`` and no normalization for ``mlp_v2``.
+        Number of output scalar channels. The chemical embedding has width 64.
+
+    Examples
+    --------
+    >>> module = LinearPeriodicTableChargeSpinNodeEmbedding(
+    ...     num_elements=2, num_channel=32, atomic_numbers=[8, 26])
+    >>> module(torch.tensor([1, 0, 1])).shape
+    torch.Size([3, 32])
     """
 
-    use_wigner = False
-    element_dependent = False
+    CHEMICAL_CHANNELS = 64
 
     def _setup(self) -> None:
-        self.irreps_out = o3.Irreps(
-            [
-                (self.num_channel, (ell, (-1) ** ell))
-                for ell in range(min(self.Lmax, self.lmax) + 1)
-            ]
+        if (
+            self.atomic_numbers is None
+            or not self.num_elements
+            or len(self.atomic_numbers) != self.num_elements
+        ):
+            raise ValueError("atomic_numbers must contain one entry per element.")
+        period_ends = (0, 2, 10, 18, 36, 54, 86, 118)
+        categories, priors = [], []
+        for z in self.atomic_numbers:
+            if not 1 <= z <= 118:
+                raise ValueError(f"Expected atomic number in [1, 118], got {z}.")
+            period = bisect_left(period_ends, z)
+            column = z - period_ends[period - 1]
+            valence = column
+            if column <= 2:
+                group, block = (18 if z == 2 else column), 1
+            elif period <= 3:
+                group, block = column + 10, 2
+            elif period >= 6 and column <= 17:
+                group, block = period + 13, 4
+            else:
+                group = column - 14 if period >= 6 else column
+                valence, block = group, (3 if group <= 12 else 2)
+            radius = covalent_radii[z] if z <= 96 else {97: 1.66, 98: 1.68}.get(z, 1.65)
+            categories.append((period, group, block))
+            priors.append((radius / 2.5, z / 100, z**0.23 / 3, valence / 18))
+
+        width = self.CHEMICAL_CHANNELS
+        self.embedding = torch.nn.Embedding(self.num_elements, width)
+        self.period = torch.nn.Embedding(8, width)
+        self.group = torch.nn.Embedding(21, width)
+        self.block = torch.nn.Embedding(5, width)
+        self.prior_proj = torchLinear(4, width, normalize=False)
+        self.linear = torchLinear(width, self.num_channel, normalize=False)
+        self.state_proj = torchLinear(4, self.num_channel, bias=False, normalize=False)
+        torch.nn.init.zeros_(self.state_proj.weight)
+        for table, std in (
+            (self.embedding, 0.10),
+            (self.period, 0.16),
+            (self.group, 0.16),
+            (self.block, 0.12),
+        ):
+            torch.nn.init.normal_(table.weight, std=std)
+        torch.nn.init.xavier_uniform_(self.prior_proj.weight)
+        torch.nn.init.normal_(self.linear.weight, std=width**-0.5)
+        torch.nn.init.zeros_(self.prior_proj.bias)
+        torch.nn.init.zeros_(self.linear.bias)
+        self.register_buffer(
+            "categories", torch.tensor(categories, dtype=torch.long), persistent=False
         )
-        self.node_embedding = ElementEmbedding(
-            self.num_elements, self.num_channel, bias=self.use_bias
+        self.register_buffer(
+            "priors",
+            torch.tensor(priors, dtype=torch.float32).to(self.linear.weight),
+            persistent=False,
         )
-        input_dim = self.num_radial_basis + (
-            2 * self.num_channel if self.element_dependent else 0
+        self.irreps_out = o3.Irreps(f"{self.num_channel}x0e")
+
+    def chemical_table(self) -> torch.Tensor:
+        """Return the 64 chemical scalars for each configured element."""
+        period, group, block = self.categories.unbind(1)
+        return (
+            self.embedding.weight
+            + self.period(period)
+            + self.group(group)
+            + self.block(block)
+            + self.prior_proj(self.priors)
         )
-        radial_norm = self.radial_mlp_norm
-        if radial_norm is None:
-            radial_norm = (
-                "layer_norm"
-                if self.mlp_type == "mlp_v1" and input_dim != self.num_radial_basis
-                else None
-            )
-        self.edge_info = MLP[self.mlp_type](
-            [
-                input_dim,
-                *self.radial_mlp,
-                len(self.irreps_out) * self.num_channel,
-            ],
-            bias=self.use_bias,
-            layer_norm=radial_norm == "layer_norm",
-            rms_norm=radial_norm == "rms_norm",
-        )
-        self.normalization = math.sqrt(self.avg_num_neighbors)
-        self.angular_sections = [
-            slice(ir.l**2, (ir.l + 1) ** 2) for _, ir in self.irreps_out
-        ]
-        self.reshape = TransposeIrrepsLayout(
-            self.irreps_out,
-            source="ir_mul",
-            target="mul_ir",
-            backend=eqx_backend("linear"),
-        )
-        if self.use_wigner:
-            self.frame = o2.LocalFrame(self.irreps_out, mmax=0, reverse=True)
 
     def forward(
         self,
-        node_type,
-        edge_feats,
-        edge_index,
-        edge_attrs,
-        cutoff,
-        wigner,
-        wigner_inv,
-        edge_length=None,
-    ):
-        """Return aggregated node features in flattened ``mul_ir`` layout."""
-        source, target = edge_index
-        scalars = self.node_embedding(node_type)
-        if hasattr(self, "conv_weights"):
-            from ..conv_weights import convolution_network
+        node_type: torch.Tensor,
+        *,
+        chemical_table: torch.Tensor | None = None,
+        state: torch.Tensor | None = None,
+        batch: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Map node-type indices to scalar node features.
 
-            inputs = (
-                ((edge_feats, None), (scalars, source), (scalars, target))
-                if self.element_dependent
-                else edge_feats
-            )
-            inputs = self.conv_weights(
-                edge_length,
-                node_type[source],
-                node_type[target],
-                inputs,
-                self.edge_info,
-            )
-            weights = convolution_network(self)(inputs)
-        else:
-            if self.element_dependent:
-                edge_feats = torch.cat(
-                    (edge_feats, scalars[source], scalars[target]), dim=-1
-                )
-            weights = self.edge_info(edge_feats)
-        weights = weights.view(source.shape[0], len(self.irreps_out), self.num_channel)
-        features = scalars[source, None, :] * weights
-        if self.use_wigner:
-            message = self.frame.to_global(features.flatten(1), wigner_inv)
-        else:
-            message = torch.cat(
-                [
-                    (edge_attrs[:, section, None] * features[:, i, None, :]).flatten(1)
-                    for i, section in enumerate(self.angular_sections)
-                ],
-                dim=-1,
-            )
-        if cutoff is not None:
-            message = message * cutoff
-        node_feats = (
-            scatter_sum(message, target, dim=0, dim_size=node_type.shape[0])
-            / self.normalization
-        )
-        return self.reshape(node_feats)
+        Parameters
+        ----------
+        node_type : torch.Tensor
+            Element indices of shape ``(...,)``.
+        chemical_table : torch.Tensor, optional
+            Precomputed output of :meth:`chemical_table`, shape ``(num_elements, 64)``.
+        state : torch.Tensor, optional
+            Graph charge and spin features of shape (graphs, 4).
+        batch : torch.Tensor, optional
+            Graph index of each atom. May be omitted for one graph.
 
-
-class Element2SphericalTensorNodeEmbedding(SphericalTensorNodeEmbedding):
-    """Tensor embedding with radial weights conditioned on both elements."""
-
-    element_dependent = True
-
-
-class WignerTensorNodeEmbedding(SphericalTensorNodeEmbedding):
-    """Lift local scalars with inverse Wigner matrices and aggregate at nodes.
-
-    The scalar lift includes component spherical-harmonic normalization.
-    Radial weights depend only on distance.
-    """
-
-    use_wigner = True
-
-
-class Element2WignerTensorNodeEmbedding(WignerTensorNodeEmbedding):
-    """Wigner tensor embedding with weights conditioned on both elements."""
-
-    element_dependent = True
+        Returns
+        -------
+        torch.Tensor
+            Scalar features of shape ``(..., num_channel)``.
+        """
+        if chemical_table is None:
+            chemical_table = self.chemical_table()
+        features = torch.nn.functional.embedding(node_type, self.linear(chemical_table))
+        if state is not None:
+            if batch is None and state.size(0) != 1:
+                raise ValueError("batch is required for multiple charge/spin states.")
+            projected = self.state_proj(state)
+            features = features + (projected if batch is None else projected[batch])
+        return features
 
 
 class IdentityNodeUpdate(NodeUpdate):
-    """Return the magnetic radial node information for both endpoints."""
+    def forward(
+        self, node_feats: torch.Tensor, context: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        return node_feats
+
+
+class CoordinationChargeSpinNodeUpdate(NodeUpdate):
+    """Add coordination, charge and spin to the invariant interaction scalars."""
+
+    requires_coordination = True
 
     def _setup(self) -> None:
-        self.out_dim = self.num_radial_basis
-
-    def forward(
-        self,
-        magnetic_radial_basis: torch.Tensor,
-        node_type: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        return magnetic_radial_basis, magnetic_radial_basis
-
-
-class ElementNodeUpdate(NodeUpdate):
-    """Apply one shared element-dependent map to both endpoints."""
-
-    def _setup(self) -> None:
-        self.out_dim = self.num_channel
-        self.embedding = e3nnElementLinear(
-            f"{self.num_radial_basis}x0e",
-            f"{self.num_channel}x0e",
-            num_elements=self.num_elements,
-            bias=self.use_bias,
+        self.scalars = invariant_scalar_slice(self.irreps)
+        self.linear = torchLinear(
+            6, self.scalars.stop - self.scalars.start, bias=False, normalize=False
         )
 
-    def forward(
-        self,
-        magnetic_radial_basis: torch.Tensor,
-        node_type: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        node_info = self.embedding(magnetic_radial_basis, node_type)
-        return node_info, node_info
-
-
-class Element2NodeUpdate(NodeUpdate):
-    """Apply independent element-dependent maps to the two endpoints."""
-
-    def _setup(self) -> None:
-        self.out_dim = self.num_channel
-        irreps_in = f"{self.num_radial_basis}x0e"
-        irreps_out = f"{self.num_channel}x0e"
-        self.source_embedding = e3nnElementLinear(
-            irreps_in,
-            irreps_out,
-            num_elements=self.num_elements,
-            bias=self.use_bias,
+    @staticmethod
+    def context(
+        cutoff: torch.Tensor,
+        target: torch.Tensor,
+        state: torch.Tensor,
+        batch: torch.Tensor,
+        avg_num_neighbors: float,
+    ) -> torch.Tensor:
+        degree = cutoff.new_zeros(batch.size(0)).index_add(
+            0, target, cutoff.reshape(-1)
         )
-        self.target_embedding = e3nnElementLinear(
-            irreps_in,
-            irreps_out,
-            num_elements=self.num_elements,
-            bias=self.use_bias,
-        )
+        relative = degree / avg_num_neighbors
+        coord = torch.stack((relative.log1p(), relative / (1 + relative)), -1)
+        return torch.cat((coord.to(state.dtype), state[batch]), dim=-1)
 
-    def forward(
-        self,
-        magnetic_radial_basis: torch.Tensor,
-        node_type: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        return (
-            self.source_embedding(magnetic_radial_basis, node_type),
-            self.target_embedding(magnetic_radial_basis, node_type),
+    def forward(self, node_feats: torch.Tensor, context: torch.Tensor) -> torch.Tensor:
+        start, stop = self.scalars.start, self.scalars.stop
+        return torch.cat(
+            (
+                node_feats[:, :start],
+                node_feats[:, start:stop] + self.linear(context),
+                node_feats[:, stop:],
+            ),
+            dim=-1,
         )
 
 
 NODE_EMBEDDING = {
     "linear": LinearNodeEmbedding,
-    "spherical_tensor": SphericalTensorNodeEmbedding,
-    "spherical_tensor_element2": Element2SphericalTensorNodeEmbedding,
-    "wigner_tensor": WignerTensorNodeEmbedding,
-    "wigner_tensor_element2": Element2WignerTensorNodeEmbedding,
+    "linear_periodic_table_charge_spin": LinearPeriodicTableChargeSpinNodeEmbedding,
 }
 
 NODE_UPDATE = {
     "identity": IdentityNodeUpdate,
-    "element": ElementNodeUpdate,
-    "element2": Element2NodeUpdate,
+    "coordination_charge_spin": CoordinationChargeSpinNodeUpdate,
 }
