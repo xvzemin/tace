@@ -219,7 +219,7 @@ def degree_projections(networks, radial):
 
 
 class NodeProduct(torch.nn.Module):
-    """Node product with directly projected invariant gates."""
+    """Node product gated by independently coupled invariants."""
 
     def forward(self, node_feats, node_type, sc, batch):
         projected = self.linear_up(node_feats)
@@ -229,16 +229,15 @@ class NodeProduct(torch.nn.Module):
             projected = Permutation.apply(
                 projected, self.factor_index, self.factor_inverse_index
             )
-            widths = (self.weight_numel,) + (self.factor_dim,) * self.num_inputs
-            scalars, *factor_blocks = ColumnSlices.apply(projected, widths)
+            factor_blocks = ColumnSlices.apply(
+                projected, (self.factor_dim,) * self.num_inputs
+            )
         else:
             projected = projected.index_select(-1, self.factor_index)
-            scalars = projected[:, : self.weight_numel]
-            factors = projected[:, self.weight_numel :].reshape(
+            factor_blocks = projected.reshape(
                 node_feats.shape[0], self.num_inputs, self.factor_dim
-            )
-            factor_blocks = tuple(factors[:, i] for i in range(self.num_inputs))
-        gate = self.gate(scalars)
+            ).unbind(1)
+        gate = self.gate(self.high_order_scalars(factor_blocks[self.correlation :]))
         if getattr(self, "layout_adjoints", False):
             gate_blocks = ColumnSlices.apply(gate, self.gate_partition_widths)
         else:
@@ -271,8 +270,51 @@ class NodeProduct(torch.nn.Module):
                 output = output + linear(corr * expanded)
         output = self.linear(output)
         if sc is not None:
-            output = torch.add(sc, output, alpha=getattr(self, "residual_scale", 1.0))
+            output = sc + output
         return output
+
+    def high_order_scalars(self, factors):
+        """Collect invariant gates from their independent recursive chain.
+
+        Parameters
+        ----------
+        factors : sequence of torch.Tensor
+            Gate factors in ``ir_mul`` layout, one per correlation order.
+
+        Returns
+        -------
+        torch.Tensor
+            Concatenated ``0e`` components of every selected order.
+        """
+        features = [factors[0]]
+        for index, (metadata, width) in enumerate(self.eqx_products):
+            features.append(
+                product_contract(
+                    metadata,
+                    repr((((0, 1, 2), 2, 0, 0),)),
+                    [
+                        features[-1],
+                        factors[index + 1],
+                        factors[0].new_empty((0, width)),
+                    ],
+                )[0]
+            )
+        scalars = [
+            value.index_select(-1, getattr(self, f"scalar_index_{degree}"))
+            for degree, value in enumerate(features, 1)
+        ]
+        if self.aces:
+            metadata, width = self.scalar_product
+            scalars.append(
+                product_contract(
+                    metadata,
+                    repr((((0, 1, 2), 2, 0, 0),)),
+                    [features[-1], factors[-1], factors[0].new_empty((0, width))],
+                )[0]
+                if width
+                else factors[0].new_empty((factors[0].shape[0], 0))
+            )
+        return torch.cat(scalars, dim=-1)
 
 
 class Representation(torch.nn.Module):
@@ -368,7 +410,7 @@ class Representation(torch.nn.Module):
                 else inter.linear_down(message)
             )
             message = inter.linear_nonlinearity(inter.nonlinearity(message))
-            message = torch.add(residual_ba, message, alpha=inter.residual_scale)
+            message = residual_ba + message
             residual_ab = inter.resnetAB(message)
             if hasattr(inter, "norm2"):
                 message = inter.norm2(message)
@@ -434,8 +476,9 @@ def validate(source):
                 "OAM-v2 requires CGTP interactions with identity residuals"
             )
         if (
-            type(product).__name__ != "NonlinearCgtpACE"
+            type(product).__name__ != "AsymmetricContraction"
             or product.correlation != 3
+            or not product.asymmetric
             or not product.use_reduced_path
         ):
             raise ValueError("OAM-v2 requires correlation=3 and use_reduced_path=true")
@@ -556,18 +599,18 @@ class TACEOAMXLV2(torch.nn.Module):
             factor_order = orders[0]
             device = product.factor_index.device
             index = torch.cat(
-                (
-                    torch.arange(product.weight_numel),
-                    *(
-                        product.weight_numel + i * product.factor_dim + factor_order
-                        for i in range(product.num_inputs)
-                    ),
-                )
+                [
+                    i * product.factor_dim + factor_order
+                    for i in range(product.num_inputs)
+                ]
             ).to(device)
             product.factor_index = product.factor_index[index]
             for degree, order in enumerate(orders, start=1):
                 name = f"gate_index_{degree}"
-                setattr(product, name, getattr(product, name)[order.to(device)])
+                order = order.to(device)
+                setattr(product, name, getattr(product, name)[order])
+                name = f"scalar_index_{degree}"
+                setattr(product, name, order.argsort()[getattr(product, name)])
             for linear in product.coefs:
                 linear.input_layout = "ir_mul"
             product.layout_adjoints = (
@@ -590,7 +633,34 @@ class TACEOAMXLV2(torch.nn.Module):
                 terminal = index == len(product.aces) - 1
                 start, stop = product.gate_slices[index + 1]
                 mapping = getattr(product, f"gate_index_{index + 2}").cpu().tolist()
+                metadata = channel_contiguous_metadata(
+                    metadata,
+                    (orders[index], orders[0], orders[index + 1]),
+                    product.num_hidden_channel,
+                )
                 if terminal:
+                    from equivariantx.utils.metadata import numeric_rows, parse_metadata
+
+                    channels, dims, rows = parse_metadata(metadata)
+                    columns = (
+                        getattr(product, f"scalar_index_{index + 2}").cpu().tolist()
+                    )
+                    selected = {
+                        column // channels: i
+                        for i, column in enumerate(columns[::channels])
+                    }
+                    product.scalar_product = (
+                        numeric_rows(
+                            channels,
+                            (dims[0], dims[1], len(selected)),
+                            tuple(
+                                ((a, b, selected[z]), coefficient)
+                                for (a, b, z), coefficient in rows
+                                if z in selected
+                            ),
+                        ),
+                        len(columns),
+                    )
                     blocks = [
                         mul * ir.dim // product.num_hidden_channel
                         for mul, ir in product.coefs[index + 1].irreps_in
@@ -602,21 +672,11 @@ class TACEOAMXLV2(torch.nn.Module):
                         blocks,
                         product.num_hidden_channel,
                     )
-                    if angular is not None:
-                        product.packed_products.append((angular, width))
-                        continue
-                metadata = channel_contiguous_metadata(
-                    metadata,
-                    (orders[index], orders[0], orders[index + 1]),
-                    product.num_hidden_channel,
-                )
-                if terminal:
-                    product.packed_products.append(
-                        (
-                            packed_metadata(metadata, mapping, stop - start, blocks),
-                            width,
+                    if angular is None:
+                        angular = packed_metadata(
+                            metadata, mapping, stop - start, blocks
                         )
-                    )
+                    product.packed_products.append((angular, width))
                 else:
                     raw_products.append((metadata, width))
             product.eqx_products = tuple(raw_products)

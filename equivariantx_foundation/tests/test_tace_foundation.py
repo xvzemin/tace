@@ -645,7 +645,9 @@ def test_plain_element_lookups_checks_only_the_folded_tables(monkeypatch):
     ],
 )
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Foundation CUDA training")
-def test_release_training_preserves_padding_gradient(checkpoint, schedule, table_name):
+def test_release_training_preserves_padding_gradient(
+    monkeypatch, checkpoint, schedule, table_name
+):
     from importlib import import_module
 
     from ase.build import bulk
@@ -664,6 +666,11 @@ def test_release_training_preserves_padding_gradient(checkpoint, schedule, table
     path = Path.home() / ".cache" / "tace" / f"{checkpoint}.pt"
     if not path.is_file():
         pytest.skip("no locally cached foundation checkpoint")
+    if schedule == "tace_oam_l":
+        from tace.utils.env import EQX_KERNELS
+
+        # Leave a product to lower after padding rules out the whole-model plan.
+        monkeypatch.setitem(EQX_KERNELS, "product", False)
     native = load_tace(
         path, device="cuda", dtype="float32", target_property=["energy"]
     ).train()
@@ -2708,7 +2715,6 @@ def test_rotary_saved_primals_respect_device_budget(monkeypatch):
     assert calc.graph_for(data) == "streamed"
     update = SimpleNamespace(
         _eqx_metadata="valid",
-        use_asymmetric_contraction=True,
         num_head=4,
         linear_up=SimpleNamespace(irreps_out=SimpleNamespace(dim=3520)),
         linear_coefs=SimpleNamespace(irreps_out=SimpleNamespace(dim=3040)),

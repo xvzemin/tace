@@ -1,5 +1,7 @@
 """Architecture requirements for the TACE-OAM-XL-v2 training plan."""
 
+from collections.abc import Sequence
+
 ARCHITECTURE = {
     "num_layers": 10,
     "num_channel": 128,
@@ -19,11 +21,14 @@ ARCHITECTURE = {
     "radial_basis.apply_cutoff": False,
     "radial_basis.trainable": False,
     "atomic_basis.type": "cgtp",
+    "atomic_basis.num_hidden_channel": None,
     "atomic_basis.scatter_norm": "cutoff",
     "atomic_basis.nonlinear": "gate",
     "atomic_basis.l1l2": None,
     "atomic_basis.gate_m0": False,
-    "product_basis.type": "nl_cgtp",
+    "product_basis.type": "asymmetric_contraction",
+    "product_basis.num_hidden_channel": None,
+    "product_basis.num_gate_channel": None,
     "product_basis.correlation": 3,
     "product_basis.use_reduced_path": True,
     "product_basis.l1l2": None,
@@ -80,6 +85,21 @@ def architecture_mismatches(config):
                 value = DEFAULTS.get(path)
                 break
             value = value[part]
+        if path == "product_basis.type" or path.endswith(
+            (".num_hidden_channel", ".num_gate_channel")
+        ):
+            names = (
+                (expected, "tace", "nl_cgtp")
+                if path == "product_basis.type"
+                else (None, ARCHITECTURE["num_channel"])
+            )
+            if value in names or (
+                isinstance(value, Sequence)
+                and not isinstance(value, str)
+                and len(value) == ARCHITECTURE["num_layers"]
+                and all(name in names for name in value)
+            ):
+                continue
         if value != expected:
             mismatches.append(path)
     return mismatches

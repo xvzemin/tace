@@ -448,10 +448,8 @@ def test_tece_packed_frames(monkeypatch, mmax, edges, double_precision):
         2,
         4,
         2,
-        2,
         3,
         False,
-        True,
         TransposeIrrepsLayout(irreps, source="mul_ir", target="ir_mul", flat_out=False),
         TransposeIrrepsLayout(irreps, source="mul_ir", target="ir_mul", flat_out=False),
         torch.nn.SiLU(),
@@ -637,7 +635,7 @@ def test_tece_rotary_score_under_reflection(double_precision):
 
     identity = torch.nn.Identity
     layer = Convolution(
-        1, 1, 1, 1, 1, 1, False, False, identity(), identity(), identity(), identity()
+        1, 1, 1, 1, 1, False, identity(), identity(), identity(), identity()
     ).double()
     radial = torch.tensor([[0.5], [1.5]], dtype=torch.float64)
     query = radial.new_tensor([0, 0, 1, 0]).reshape(1, 4, 1).expand(2, 4, 1)
@@ -668,9 +666,8 @@ def test_tece_rotary_score_under_reflection(double_precision):
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("mmax", [0, 1, 2])
-@pytest.mark.parametrize("ece", [False, True])
 @pytest.mark.parametrize("gate_m0", [False, True])
-def test_tece_state_dict(device, mmax, ece, gate_m0, double_precision):
+def test_tece_state_dict(device, mmax, gate_m0, double_precision):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     from tace.models.mlp import get_scaled_activation
@@ -683,10 +680,8 @@ def test_tece_state_dict(device, mmax, ece, gate_m0, double_precision):
         lmax=2,
         num_channel=4,
         num_head=2,
-        edge_ace_hidden=3,
         num_radial_basis=5,
         gate_m0=gate_m0,
-        use_asymmetric_contraction=ece,
         reshape_in=TransposeIrrepsLayout(
             irreps, source="mul_ir", target="ir_mul", flat_out=False
         ),
@@ -694,7 +689,7 @@ def test_tece_state_dict(device, mmax, ece, gate_m0, double_precision):
             irreps, source="mul_ir", target="ir_mul", flat_out=False
         ),
         scalar_act=get_scaled_activation("silu"),
-        tensor_act=get_scaled_activation("silu" if ece else "sigmoid"),
+        tensor_act=get_scaled_activation("silu"),
     )
     reference = Convolution(**deepcopy(kwargs)).to(device=device, dtype=torch.float64)
     assert reference.use_radial_rotary_attention
@@ -706,8 +701,8 @@ def test_tece_state_dict(device, mmax, ece, gate_m0, double_precision):
     assert isinstance(model.linear_up, o2.Linear)
     assert isinstance(model.linear_down, o2.Linear)
     assert isinstance(model.nonlinearity, o2.Gate)
-    if ece:
-        assert isinstance(model.ece, o2.TensorProduct)
+    assert isinstance(model.ece, o2.TensorProduct)
+    assert model.irreps_hidden[0].mul == 32 * (model.lmax + 1)
     assert sum(p.numel() for p in model.parameters()) == sum(
         p.numel() for p in reference.parameters()
     )
@@ -747,7 +742,7 @@ def test_tece_state_dict(device, mmax, ece, gate_m0, double_precision):
     actual = model(*args, fused=device == "cuda")
     torch.testing.assert_close(actual, expected, atol=2e-12, rtol=1e-10)
     torch.testing.assert_close(restored(*args), expected, atol=2e-12, rtol=1e-10)
-    if mmax == 2 and ece and not gate_m0 and device == "cpu":
+    if mmax == 2 and not gate_m0 and device == "cpu":
         from tace.models.compile.compile import trace_to_fx
 
         def evaluate(*values):
@@ -827,10 +822,8 @@ def test_tece_streaming_derivatives(monkeypatch, device, edges, use_bias):
         2,
         4,
         2,
-        2,
         3,
         False,
-        True,
         TransposeIrrepsLayout(irreps, source="mul_ir", target="ir_mul", flat_out=False),
         TransposeIrrepsLayout(irreps, source="mul_ir", target="ir_mul", flat_out=False),
         torch.nn.SiLU(),
@@ -947,11 +940,10 @@ def test_tece_streaming_derivatives(monkeypatch, device, edges, use_bias):
         torch.testing.assert_close(actual, expected, atol=1e-11, rtol=1e-10)
 
 
-@pytest.mark.parametrize("ece", [False, True])
 @pytest.mark.parametrize("gate_m0", [False, True])
 @pytest.mark.parametrize("mmax", [0, 2])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_tece_native_variants(monkeypatch, ece, gate_m0, mmax, dtype):
+def test_tece_native_variants(monkeypatch, gate_m0, mmax, dtype):
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     import equivariantx.ops.common.recompute as recompute
@@ -964,17 +956,15 @@ def test_tece_native_variants(monkeypatch, ece, gate_m0, mmax, dtype):
 
     monkeypatch.setattr(recompute, "replay", no_replay)
     torch.manual_seed(20)
-    channels = 16 if ece and mmax == 2 and dtype == torch.float64 else 2
+    channels = 16 if mmax == 2 and dtype == torch.float64 else 2
     irreps = o3.Irreps([(channels, (l, (-1) ** l)) for l in range(3)])
     module = Convolution(
         mmax,
         2,
         channels,
         1,
-        2,
         3,
         gate_m0,
-        ece,
         TransposeIrrepsLayout(irreps, source="mul_ir", target="ir_mul", flat_out=False),
         TransposeIrrepsLayout(irreps, source="mul_ir", target="ir_mul", flat_out=False),
         get_scaled_activation("tanh"),
@@ -1867,7 +1857,6 @@ def _check_local_receiver_rows(monkeypatch, device, method, interaction):
         irreps_in=o3.Irreps("2x0e+2x1o"),
         scalar_act="silu",
         tensor_act="sigmoid",
-        edge_ace_hidden=None,
         edge_nonlinear="gate",
     ).to(device)
     basis = o2.WignerD(1, 1).to(device)

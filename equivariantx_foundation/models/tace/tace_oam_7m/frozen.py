@@ -3,7 +3,7 @@
 import torch
 
 from equivariantx.utils.metadata import compact_metadata
-from tace.models.spherical.tece_oam_rra import BilinearMoEACE
+from tace.models.spherical.tece_oam_rra import BilinearACE
 
 from .model import SevenRepresentation
 from .product import angular, angular_plan, matrix_blocks
@@ -12,7 +12,7 @@ from .reciprocal import reciprocal_heads, reciprocal_projection
 from .tangent import distance_inputs, encoded, pack, projected, tangent_message
 
 
-class FrozenBilinearProduct(BilinearMoEACE):
+class FrozenBilinearProduct(BilinearACE):
     """Apply the gated 7M channel-wise product and its frozen output matrices."""
 
     @torch.no_grad()
@@ -66,11 +66,7 @@ class FrozenBilinearProduct(BilinearMoEACE):
             z = torch.addmm(self.merged_bias, inputs, w) if scalar else inputs @ w
             blocks.append(z.reshape(n, d, out).transpose(1, 2).reshape(n, out * d))
         result = torch.cat(blocks, 1)
-        return (
-            torch.add(sc, result, alpha=self.residual_scale)
-            if sc is not None
-            else result
-        )
+        return sc + result if sc is not None else result
 
 
 class SevenDistanceTangent(SevenRepresentation):

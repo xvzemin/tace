@@ -171,6 +171,7 @@ def measured_aligned_stack(model):
             and param.dtype == torch.float32
             and not layer.use_eqx
             and (layer.num_channel, layer.lmax, layer.mmax, layer.Lmax) == (64, 3, 3, 2)
+            and layer.num_hidden_channel == 64
             and layer.irreps_in == o3.Irreps(inputs)
             and layer.irreps_sh == harmonics
             and layer.irreps_out == output

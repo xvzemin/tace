@@ -3,10 +3,13 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from ..spherical.prod import NonlinearCgtpACE
+from ..spherical.prod import AsymmetricContraction
+
+SPHERICAL_PRODUCT_TYPES = {"nonlinear_ictd": "asymmetric_contraction"}
+CARTESIAN_PRODUCT_TYPES = {v: k for k, v in SPHERICAL_PRODUCT_TYPES.items()}
 
 
-class NonlinearIctdACE(NonlinearCgtpACE):
+class NonlinearIctdACE(AsymmetricContraction):
     """Channel-wise ICTD products with invariant path gates.
 
     Parameters
@@ -18,10 +21,10 @@ class NonlinearIctdACE(NonlinearCgtpACE):
     -----
     Select ``product_basis.type: nonlinear_ictd`` with ``CartesianTACE``.
     Features use flattened ``mul_ir`` storage with ``3**l`` Cartesian entries
-    per channel. Paths, parameters and normalization match ``NonlinearCgtpACE``.
-    Linear up generates independent factors and invariant scalars. Scaled SiLU
-    maps the scalars to one gate per path and channel.
-    The shared ``NonlinearCgtpACE.asymmetric`` class setting controls the input
+    per channel. Paths, parameters and normalization match ``AsymmetricContraction``.
+    A separate ICTD product chain supplies the invariant scalars. A linear
+    map and scaled SiLU produce one gate per path and channel.
+    The shared ``AsymmetricContraction.asymmetric`` class setting controls the input
     factors for both representations. Only symmetric-product paths are retained.
     """
 

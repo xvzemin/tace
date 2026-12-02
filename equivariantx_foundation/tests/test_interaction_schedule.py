@@ -126,7 +126,6 @@ def ordinary_layer(width=4, lmax=1, *, interaction=O3CgtpInteraction, layer=1):
         irreps_in=irreps,
         scalar_act="silu",
         tensor_act="sigmoid",
-        edge_ace_hidden=None,
         nonlinear="gate",
         resnet_type="BB",
         resnet_linear_type="aware",

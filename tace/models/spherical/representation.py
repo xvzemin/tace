@@ -15,10 +15,11 @@ from equivariantx.utils import EdgePairs
 
 from ...dataset.quantity import PROPERTIES
 from ...utils.env import acceleration_enabled, eqx_backend, get_tace_use_dens
-from ..layer_norm import get_normalization_layer, residual_update_count
+from ..layer_norm import get_normalization_layer
 from ..linear import e3nnLinear
 from ..radial import RadialBasis
 from ..time_reversal import supports_time_reversal
+from .default import resolve_layer_options
 from .edge import (
     EDGE_EMBEDDING,
     EDGE_UPDATE,
@@ -42,9 +43,9 @@ from .node import (
     SphericalTensorNodeEmbedding,
     WignerTensorNodeEmbedding,
 )
-from .prod import PRODUCT, CgtpACE, PathProduct
+from .prod import PRODUCT, AsymmetricContraction, CgtpACE, PathProduct
 from .scatter_norm import CutoffScatterNorm
-from .tece_oam_rra import BilinearMoEACE, UvSO2Interaction
+from .tece_oam_rra import BilinearACE, BilinearMoEACE, UvSO2Interaction
 from .ue import UniversalEquivariantEmbedding, UniversalInvariantEmbedding
 
 
@@ -78,8 +79,12 @@ class NodeRepresentation(torch.nn.Module):
         parity: bool | None,
         path_irreps: o3.Irreps | None = None,
         mlp_type: str = "mlp_v1",
+        tece_oam_rra: bool = False,
     ):
         super().__init__()
+        atomic_basis, product_basis = resolve_layer_options(
+            atomic_basis, product_basis, num_layers
+        )
         self.model_dtype = torch.get_default_dtype()
         path_irreps = target_irreps if path_irreps is None else path_irreps
 
@@ -117,6 +122,17 @@ class NodeRepresentation(torch.nn.Module):
         interaction_classes = [
             INTERACTION[interaction] for interaction in atomic_basis["type"]
         ]
+        if tece_oam_rra and (
+            product_basis["agnostic"]
+            or product_basis["nonlinear"] != "bilinear_gate"
+            or any(PRODUCT[name] is not CgtpACE for name in product_basis["type"])
+            or not BilinearMoEACE.matches_stack(
+                interaction_classes, num_channel, lmax, mmax
+            )
+        ):
+            raise ValueError(
+                "Shared product weights require the TECE-OAM-RRA-1.0 architecture."
+            )
         equivalent_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
         if self.radial_basis.scales_conv_weights:
             for layer, cls in enumerate(interaction_classes):
@@ -406,16 +422,15 @@ class NodeRepresentation(torch.nn.Module):
             "resnet_linear_type": resnet["linear_type"],
             "use_first_resnet": resnet["use_first_resnet"],
             "pre_norm_type": layer_norm["pre_norm_type"],
+            "norm_eps": layer_norm["eps"],
             "use_first_pre_norm": layer_norm["use_first_pre_norm"],
             "parity": parity,
             "bias": atomic_basis["bias"],
             "stochastic_depth": dropout["stochastic_depth"],
             "num_head": atomic_basis["num_head"],
-            "use_asymmetric_contraction": atomic_basis["use_asymmetric_contraction"],
             "gate_m0": atomic_basis["gate_m0"],
             "scalar_act": atomic_basis["scalar_act"],
             "tensor_act": atomic_basis["tensor_act"],
-            "edge_ace_hidden": atomic_basis["edge_ace_hidden"],
             "magnetic_edge_irreps": self.magnetic_edge_irreps_out,
             "magnetic_node_irreps": self.magnetic_node_irreps_out,
         }
@@ -427,23 +442,13 @@ class NodeRepresentation(torch.nn.Module):
             self.uee_embeddings = None
         self.products = torch.nn.ModuleList()
 
-        num_residual_updates = 0
-        if layer_norm["pre_norm_type"] == "const_norm":
-            num_residual_updates = residual_update_count(
-                num_layers,
-                resnet["type"],
-                resnet["use_first_resnet"],
-                layer_norm["use_first_pre_norm"],
-            )
-        scale_first = resnet["use_first_resnet"] and layer_norm["use_first_pre_norm"]
         for layer in range(num_layers):
-            layer_updates = num_residual_updates if layer > 0 or scale_first else 0
             # === Interaction ===
             self.interactions.append(
                 interaction_classes[layer](
                     **for_interactions,
                     layer=layer,
-                    num_residual_updates=layer_updates,
+                    num_hidden_channel=atomic_basis["num_hidden_channel"][layer],
                     edge_feats_channel=self.edge_updates[layer].out_dim,
                     magnetic_node_info_channel=(
                         self.node_updates[layer].out_dim
@@ -488,29 +493,31 @@ class NodeRepresentation(torch.nn.Module):
 
             # === Product ===
             product_cls = PRODUCT[product_basis["type"][layer]]
-            if product_cls is CgtpACE and (
-                product_basis["nonlinear"] is not None
-                or (product_basis["num_expert"] or 1) > 1
-            ):
-                product_cls = BilinearMoEACE
-            path_options = {}
+            if product_cls is CgtpACE and product_basis["nonlinear"] is not None:
+                product_cls = BilinearMoEACE if tece_oam_rra else BilinearACE
+            product_options = {}
+            num_gate_channel = product_basis["num_gate_channel"][layer]
+            if num_gate_channel is not None:
+                if not issubclass(product_cls, AsymmetricContraction):
+                    raise ValueError(
+                        f"product_basis.num_gate_channel requires asymmetric_contraction at layer {layer + 1}."
+                    )
+                product_options["num_gate_channel"] = num_gate_channel
             if product_basis.get("use_reduced_path", False):
                 if not issubclass(product_cls, PathProduct):
                     raise ValueError(
-                        "use_reduced_path requires cgtp, nl_cgtp, or tace products."
+                        "use_reduced_path requires cgtp or asymmetric_contraction."
                     )
-                path_options["use_reduced_path"] = True
+                product_options["use_reduced_path"] = True
             self.products.append(
                 product_cls(
                     layer=layer,
                     num_layers=num_layers,
-                    num_residual_updates=layer_updates,
                     num_elements=self.num_elements,
                     Lmax=Lmax,
                     lmax=lmax,
                     num_channel=num_channel,
-                    num_expert=product_basis["num_expert"],
-                    num_channel_per_expert=product_basis["num_channel_per_expert"],
+                    num_hidden_channel=product_basis["num_hidden_channel"][layer],
                     nonlinear=product_basis["nonlinear"],
                     scalar_act=product_basis["scalar_act"],
                     target_irreps=target_irreps,
@@ -521,10 +528,9 @@ class NodeRepresentation(torch.nn.Module):
                     stochastic_depth=dropout["stochastic_depth"],
                     parity=parity,
                     irreps_in=prod_irreps_in,
-                    use_shared_expert=product_basis["use_shared_expert"],
                     agnostic=product_basis["agnostic"],
                     use_time_reversal=self.use_time_reversal,
-                    **path_options,
+                    **product_options,
                 )
             )
             self.irreps_out = self.products[-1].irreps_out
@@ -539,7 +545,7 @@ class NodeRepresentation(torch.nn.Module):
         )
         if layer_norm["final_norm_type"] is not None:
             self.final_norm = get_normalization_layer(
-                layer_norm["final_norm_type"], self.irreps_out
+                layer_norm["final_norm_type"], self.irreps_out, eps=layer_norm["eps"]
             )
 
         if self.use_dens:

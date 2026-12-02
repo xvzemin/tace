@@ -5,5 +5,4 @@ defaults:
 model:
   config:
     product_basis:
-      type: nl_cgtp
-      nonlinear: null
+      type: asymmetric_contraction

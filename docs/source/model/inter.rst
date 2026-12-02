@@ -14,6 +14,11 @@ a CGTP layer. ``so2`` is the TECE-RRA interaction. For ``uv_o2_mag`` or
 ``w6j_mag`` see :doc:`/guide/mTACE`. ``atomic_basis.bias`` controls optional
 scalar biases; ``radial_basis.bias`` is independent.
 
+``atomic_basis.num_hidden_channel`` sets the multiplicity per irrep before
+gather. After scatter, the node projection restores ``model.config.num_channel``.
+Specify a positive integer or one value per layer. A ``null`` entry uses the
+model width.
+
 .. _radial-mlp:
 
 Radial weights
@@ -55,11 +60,11 @@ Aggregation and residuals
 -------------------------
 
 Set ``atomic_basis.scatter_norm: cutoff`` with ``radial_basis.apply_cutoff:
-false`` for cutoff-weighted aggregation. ``layer_norm.pre_norm_type:
-const_norm`` scales selected residual updates by the inverse square root of
-the number of residual additions. It is not a final norm.
-``layer_norm.final_norm_type`` accepts ``null``, ``merge_layer_norm``,
-``merge_rms_norm`` or ``soft_cap_rms_norm``.
+false`` for cutoff-weighted aggregation. ``layer_norm.pre_norm_type`` and
+``layer_norm.final_norm_type`` accept ``null``, ``merge_layer_norm`` or
+``merge_rms_norm``. Set ``layer_norm.eps`` to a positive constant to override
+the epsilon of both enabled norms. The default, ``null``, keeps each module's
+own epsilon. This setting does not change scalar MLP normalization.
 
 Operator API
 ------------

@@ -18,8 +18,16 @@ from tace.models.spherical.mtace import (
     O2MagneticInteraction,
     O3MagneticWigner6jInteraction,
 )
-from tace.models.spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE, TaceACE
-from tace.models.spherical.tece_oam_rra import BilinearMoEACE, UvSO2Interaction
+from tace.models.spherical.prod import (
+    AsymmetricContraction,
+    CgtpACE,
+    SymmetricContraction,
+)
+from tace.models.spherical.tece_oam_rra import (
+    BilinearACE,
+    BilinearMoEACE,
+    UvSO2Interaction,
+)
 from tace.utils.env import memory_first
 
 from .matching import custom_forward, custom_message_call, native_spherical_message
@@ -117,7 +125,7 @@ def block_rules(model, *, backend, task, automatic=False, rank_local=False):
             ),
             bind(
                 BlockRule(
-                    (BilinearMoEACE,),
+                    (BilinearACE, BilinearMoEACE),
                     partial(product_rule, automatic=automatic),
                     rank_local=True,
                 ),
@@ -227,7 +235,13 @@ def block_rules(model, *, backend, task, automatic=False, rank_local=False):
         ),
         bind(
             BlockRule(
-                (CgtpACE, NonlinearCgtpACE, MaceACE, TaceACE, BilinearMoEACE),
+                (
+                    CgtpACE,
+                    AsymmetricContraction,
+                    SymmetricContraction,
+                    BilinearACE,
+                    BilinearMoEACE,
+                ),
                 partial(product_rule, automatic=automatic),
                 rank_local=True,
                 provider=host_product_provider,

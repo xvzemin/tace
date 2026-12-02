@@ -117,9 +117,7 @@ class _QuadraticACE(CgtpACE):
         output = self.linear(output)
         if hasattr(self, "stochastic_depth"):
             output = self.stochastic_depth(output, batch)
-        return (
-            output if sc is None else torch.add(sc, output, alpha=self.residual_scale)
-        )
+        return output if sc is None else sc + output
 
 
 class _OAMLRepresentation(NodeRepresentation):
@@ -321,6 +319,8 @@ def _validate(rep):
         require(
             type(inter).__name__ == "O3CgtpInteraction"
             and type(product) is CgtpACE
+            and inter.num_hidden_channel == product.num_hidden_channel == 64
+            and type(product.linear_up) is torch.nn.Identity
             and product.correlation == 2
             and len(product.aces) == 1
             and not product.agnostic

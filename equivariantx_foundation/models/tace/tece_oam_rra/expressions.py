@@ -124,7 +124,6 @@ def build(
         heads,
         hidden,
         gate_m0,
-        ece,
         eps,
         attention_scale,
         temperature_min,
@@ -245,43 +244,18 @@ def build(
     empty = program.constant(1, 0)
     message = program.product((local, weight, empty), radial_product, 2)
     hidden_features = linear("linear_up", message)
-    width = hidden if ece else channels
-    gates = sum((n if ece else n - m) for m in range(mmax + 1) if gate_m0 or m)
-    gate = activate(program.slice(hidden_features, 0, gates * width), tensor_act)
+    gate_width = n * (mmax + int(gate_m0)) * hidden
+    gate = activate(program.slice(hidden_features, 0, gate_width), tensor_act)
     scalar = activate(
-        program.slice(hidden_features, gates * width, n * width), scalar_act
+        program.slice(hidden_features, gate_width, n * hidden), scalar_act
     )
-    if ece:
-        coefs = activate(
-            linear("linear_coefs", program.slice(message, 0, n * 2 * channels)),
-            scalar_act,
-        )
-        message = program.product(
-            (hidden_features, hidden_features, gate, coefs, scalar, empty), update, 5
-        )
-    else:
-        features = program.slice(
-            hidden_features,
-            gates * width,
-            program.size(hidden_features) - gates * width,
-        )
-        # Order-zero gates are optional; positive orders share one scalar gate
-        # between their two real coordinates.
-        mapped, cursor = [], 0
-        for m in range(mmax + 1):
-            size = (n - m) * width
-            if m or gate_m0:
-                mapped.extend(range(cursor, cursor + size))
-                if m:
-                    mapped.extend(range(cursor, cursor + size))
-                cursor += size
-        tensors = (
-            features
-            if gate_m0
-            else program.slice(features, n * width, program.size(features) - n * width)
-        )
-        tensors = program.binary("mul", tensors, program.gather(gate, mapped))
-        message = tensors if gate_m0 else program.concatenate((scalar, tensors))
+    coefs = activate(
+        linear("linear_coefs", program.slice(message, 0, n * 2 * channels)),
+        scalar_act,
+    )
+    message = program.product(
+        (hidden_features, hidden_features, gate, coefs, scalar, empty), update, 5
+    )
     message = linear("linear_down", message)
     value = rotate_features(message, inverse, angular_out, channels, inverse=True)
     return tuple(program.nodes), score, value, tuple(specs), heads, channels, eps

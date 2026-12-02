@@ -87,7 +87,6 @@ def rotary_rule(layer, *, backend, task, automatic=False):
     if (
         type(conv) is not Convolution
         or not (conv.use_radial_rotary_attention and layer.use_radial_rotary_attention)
-        or not conv.use_asymmetric_contraction
         or conv.gate_m0
         or conv.mmax != conv.lmax
         or not streamable_radial_mlp(radial)

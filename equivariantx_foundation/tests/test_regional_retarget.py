@@ -47,7 +47,6 @@ def test_switches_installed_providers_without_replacing_user_state(kind, monkeyp
     # replaced kernel must survive a complete round trip.
     with torch.no_grad():
         next(model.parameters()).add_(0.003)
-    rep.interactions[1].residual_scale *= 0.8
     rep.run_note = "post-conversion annotation"
     observed = []
     model.readout_fn.register_forward_hook(lambda *_: observed.append(True))
@@ -66,10 +65,7 @@ def test_switches_installed_providers_without_replacing_user_state(kind, monkeyp
     torch_model = optimize_model(model, backend="torch")
     assert optimize_model(torch_model, backend="torch") is torch_model
     r2 = torch_model.readout_fn.representation
-    assert (
-        r2.run_note == rep.run_note
-        and r2.interactions[1].residual_scale == rep.interactions[1].residual_scale
-    )
+    assert r2.run_note == rep.run_note
     assert all(
         p is q
         for p, q in zip(torch_model.parameters(), model.parameters(), strict=True)

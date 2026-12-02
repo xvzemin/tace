@@ -94,7 +94,6 @@ class ThroughputRRALammpsCalc(StreamedRRALammpsCalc):
 
         return all(
             layer._eqx_metadata is not None
-            and layer.use_asymmetric_contraction
             and layer.num_head == 4
             and layer.linear_up.irreps_out.dim == 3520
             and layer.linear_coefs.irreps_out.dim == 3040

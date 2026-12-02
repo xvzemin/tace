@@ -331,18 +331,18 @@ def validate_rra(model):
                 type(inter) is O3CgtpInteraction
                 if i % 2 == 0
                 else isinstance(inter, UvSO2Interaction)
-                and inter.use_asymmetric_contraction
                 and inter.mmax == inter.lmax == 4
                 and inter.num_head == 4
             )
-            and inter.num_channel == 64
+            and inter.num_channel == inter.num_hidden_channel == 64
             and inter.resnet_type == "BAB"
             and inter.resnet_linear_type == "identity"
             and not hasattr(inter, "resnetBB")
             and isinstance(prod, BilinearMoEACE)
             and prod.use_bilinear_gate
             and prod.correlation == 2
-            and prod.num_expert == 8
+            and prod.num_expert == BilinearMoEACE.num_expert
+            and prod.num_hidden_channel == BilinearMoEACE.num_hidden_channel
             and prod.use_shared_expert
             for i, (inter, prod) in enumerate(zip(rep.interactions, rep.products))
         )

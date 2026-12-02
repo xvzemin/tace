@@ -25,7 +25,7 @@ from tace.models.linear import (
 from tace.models.physical_basis import ExpWeightedjnSphericalBesselBasis
 from tace.models.spherical.base import EdgeEmbedding, EdgeUpdate, NodeEmbedding
 from tace.models.spherical.mtace import MagneticBasis
-from tace.models.spherical.prod import MaceACE
+from tace.models.spherical.prod import SymmetricContraction
 from tace.models.spherical.symmetric_contraction import Contraction
 from tace.utils.env import enable_acceleration
 from tace.utils.precision import configure_model_precision, torch_default_dtype
@@ -110,13 +110,14 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
                     for z in numbers
                 }
 
+    source_state = model.state_dict()
     with torch_default_dtype(model.get_model_dtype()):
         selected = create_model(
             config,
             statistics,
             model.get_target_property(),
             model.get_embedding_property(),
-            prune_removed_keys=True,
+            state_dict=source_state,
         )
         configure_model_precision(selected, model.get_model_dtype(), device=device)
 
@@ -134,7 +135,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
         if isinstance(module, (e3nnElementLinear, e3nnMoEElementLinear, Contraction)):
             for key, _ in module.named_parameters():
                 element_axes[f"{name}.{key}"] = (0, 1.0)
-        elif isinstance(module, MaceACE) and not module.agnostic:
+        elif isinstance(module, SymmetricContraction) and not module.agnostic:
             element_axes[f"{name}.weight"] = (0, 1.0)
         elif isinstance(module, AtomicEnergy):
             element_axes[f"{name}.atomic_energy"] = (1, 1.0)
@@ -166,7 +167,6 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
                     if key == "weight" or key.startswith("weight."):
                         element_axes[f"{name}.{key}"] = (0, factor)
 
-    source_state = model.state_dict()
     target_state = selected.state_dict()
     if source_state.keys() != target_state.keys():
         raise ValueError(

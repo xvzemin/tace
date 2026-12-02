@@ -5,7 +5,6 @@ and residuals stay live; no rule needs an architecture name or fixed N.
 """
 
 from functools import partial
-from types import SimpleNamespace
 
 import torch
 from e3nn import o3
@@ -18,7 +17,6 @@ from equivariantx.o3 import (
     UuuFullyConnectedSymmetricContraction,
 )
 from equivariantx.o3.cgtp import TensorProduct as EqxTensorProduct
-from equivariantx.o3.generalized import CouplingBlock, GeneralizedContraction
 from equivariantx.ops.common.channel_product import channel_product
 from equivariantx.ops.common.torch.spherical_product import SphericalProduct
 from equivariantx.ops.precision import cpu_matmul_allowed
@@ -27,148 +25,22 @@ from tace.models.linear import (
     e3nnLinear,
     e3nnMoEElementLinear,
     has_lora,
+    torchLinear,
 )
 from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
-from tace.models.spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE, TaceACE
-from tace.models.spherical.tece_oam_rra import BilinearMoEACE
+from tace.models.spherical.prod import (
+    AsymmetricContraction,
+    CgtpACE,
+    SymmetricContraction,
+)
+from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
 from tace.utils.env import acceleration_enabled
 
 from .bilinear import BilinearContraction
 from .ictd_bilinear import IctdBilinearContraction
 from .matching import custom_forward
 from .nonlinear_ace import build_product
-
-
-class _ScheduledPathGates(TaceACE):
-    """Reuse the host's optional gated polynomial without enabling it globally."""
-
-    def contract(self, x):
-        if (
-            not x.is_cuda
-            or not _supported_precision(x)
-            or torch.compiler.is_compiling()
-            or has_lora(self.linear_up)
-            or has_lora(self.linear)
-        ):
-            return super().contract(x)
-        from .nonlinear_ace import run
-
-        # The host does input reordering, stochastic depth and the residual.
-        # Keep its eqx_metadata flag absent: a global environment switch must
-        # not bypass this guard. Resolve both live linear maps on every call.
-        metadata, bindings = self._foundation_path_program
-        return run(
-            SimpleNamespace(
-                eqx_metadata=metadata,
-                eqx_bindings=bindings,
-                linear_up=self.linear_up,
-                linear=self.linear,
-            ),
-            x,
-        )
-
-
-def _install_path_gates(candidate):
-    from .nonlinear_ace import build_path_gates
-
-    candidate._foundation_path_program = build_path_gates(candidate)
-    candidate.__class__ = _ScheduledPathGates
-    return candidate
-
-
-def _restore_path_gates(candidate):
-    del candidate._foundation_path_program
-    candidate.__class__ = TaceACE
-    return candidate
-
-
-def _path_gate_linear(layer):
-    if (
-        type(layer) is not e3nnLinear
-        or type(layer.linear) is not o3.Linear
-        or has_lora(layer)
-    ):
-        return False
-    if layer.bias is None:
-        return True
-    # The host uses these buffers at runtime; the fused expression places
-    # scalar biases directly. Never discard a changed bias placement or dtype.
-    mask = torch.zeros(layer.irreps_out.dim, dtype=torch.bool, device="cpu")
-    index = torch.zeros(layer.irreps_out.dim, dtype=torch.long, device="cpu")
-    offset = 0
-    for (mul, ir), section in zip(
-        layer.irreps_out, layer.irreps_out.slices(), strict=True
-    ):
-        if ir.is_scalar():
-            mask[section] = True
-            index[section] = torch.arange(offset, offset + mul, device="cpu")
-            offset += mul
-    return (
-        offset == layer.bias.numel()
-        and layer._bias_mask.dtype == layer.bias.dtype
-        and not layer._bias_mask.requires_grad
-        and torch.equal(layer._bias_mask.detach().cpu(), mask)
-        and torch.equal(layer._bias_index.detach().cpu(), index)
-    )
-
-
-def _path_gate_rule(module, *, backend, automatic):
-    if custom_forward(module, recursive=True) or "contract" in vars(module):
-        return None, "preserved a customized TaceACE product"
-    if type(module) is _ScheduledPathGates:
-        if backend == "torch":
-            if any(b.backend != "torch" for b in module.generalized.blocks):
-                return (
-                    None,
-                    "cannot restore a modified generalized-contraction provider",
-                )
-            return (
-                _restore_path_gates,
-                "restore the original Torch path-gated contraction",
-            )
-        return None, "already uses the scheduled CUDA path-gated contraction"
-    if hasattr(module, "eqx_metadata") or hasattr(module, "eqx_bindings"):
-        return None, "preserved the host's existing TaceACE path-gate program"
-    if backend != "cuda" or automatic:
-        return (
-            None,
-            "retain the native TaceACE program; explicit CUDA opts into path-gate fusion",
-        )
-    op = getattr(module, "generalized", None)
-    if not (
-        module.use_generalized_cg
-        and not module.use_time_reversal
-        and not module.fully_connected
-        and module.correlation >= 2
-        and type(op) is GeneralizedContraction
-        and op.codegen_supported
-        and not op.shared_inputs
-        and op.gated
-        and "packed" not in vars(op)
-        and len(op.blocks) + 1 == op.num_factors == module.correlation
-        and all(
-            type(b) is CouplingBlock
-            and b.backend == "torch"
-            and "angular_rows" not in vars(b)
-            for b in op.blocks
-        )
-        and type(module.activation) is ScaledSiLU
-        and not module.activation.inplace
-        and all(_path_gate_linear(m) for m in (module.linear_up, module.linear))
-        and all(
-            p.is_cuda and p.dtype in (torch.float32, torch.float64)
-            for p in module.parameters()
-        )
-    ):
-        return (
-            None,
-            "requires ordinary independent factors, Torch generalized CG and scalar path gates",
-        )
-    return (
-        _install_path_gates,
-        "fused existing TaceACE projections, independent factors and path gates",
-    )
 
 
 def _supported_precision(x):
@@ -211,7 +83,7 @@ class _ScheduledCgtpACE(CgtpACE):
         out = self.linear(out)
         if hasattr(self, "stochastic_depth"):
             out = self.stochastic_depth(out, batch)
-        return out if sc is None else torch.add(sc, out, alpha=self.residual_scale)
+        return out if sc is None else sc + out
 
 
 class _ScheduledUuu(UuuTensorProduct):
@@ -234,7 +106,7 @@ class _ScheduledUuu(UuuTensorProduct):
 
 def spherical_bucket_product(module):
     """Installed deterministic node-local programs, never eligibility or a label."""
-    if type(module) is _ScheduledBilinearMoEACE:
+    if type(module) in (_ScheduledBilinearACE, _ScheduledBilinearMoEACE):
         op = module.scheduled_contraction
         valid, _ = _bilinear_rule(module, backend="cuda", automatic=False)
         return (
@@ -263,7 +135,10 @@ def spherical_bucket_product(module):
             and op.backend == "cuda"
             and len(op.weight_numels) == module.correlation
         )
-    if type(module) not in (MaceACE, NonlinearCgtpACE) or module.use_time_reversal:
+    if (
+        type(module) not in (SymmetricContraction, AsymmetricContraction)
+        or module.use_time_reversal
+    ):
         return False
 
     def local_linear(op):
@@ -273,7 +148,7 @@ def spherical_bucket_product(module):
 
     if not local_linear(module.linear):
         return False
-    if type(module) is MaceACE:
+    if type(module) is SymmetricContraction:
         # At node i only its own feature and its species' shared polynomial
         # weights are read. A masked extra node contributes no weight adjoint.
         op = module.product
@@ -296,7 +171,7 @@ def spherical_bucket_product(module):
         type(ace) is _ScheduledUuu
         and ace.schedule_backend == "cuda"
         and type(ace.tp) in (o3.TensorProduct, EqxTensorProduct)
-        for ace in module.aces
+        for ace in module.product_stages
     )
 
 
@@ -309,7 +184,11 @@ def node_local_path_gates(module, local_linear):
         and not hasattr(module, "eqx_products")
         and local_linear(module.linear)
         and local_linear(module.linear_up)
-        and type(module.gate) is ScaledSiLU
+        and type(module.gate) is torch.nn.Sequential
+        and len(module.gate) == 2
+        and type(module.gate[0]) is torchLinear
+        and not has_lora(module.gate[0])
+        and type(module.gate[1]) is ScaledSiLU
         and len(module.coefs) == module.correlation == len(module.aces) + 1
         and all(local_linear(c) for c in module.coefs)
         and bool(module.aces)
@@ -336,7 +215,7 @@ def _lower_product(candidate, *, backend):
         for name in ("eqx_metadata", "eqx_products"):
             if hasattr(candidate, name):
                 delattr(candidate, name)
-        for ace in candidate.aces:
+        for ace in candidate.product_stages:
             tp = ace.tp
             if backend == "torch":
                 ace.scheduled_coupling = (
@@ -355,7 +234,7 @@ def _lower_product(candidate, *, backend):
     return candidate
 
 
-def _select_mace_backend(candidate, *, backend):
+def _select_symmetric_backend(candidate, *, backend):
     # Both providers consume the *same* prepared contraction and external
     # Parameter. Do not regenerate U matrices, replace forward, or repack weights.
     candidate.product.backend = backend
@@ -363,7 +242,7 @@ def _select_mace_backend(candidate, *, backend):
     return candidate
 
 
-class _ScheduledBilinearMoEACE(BilinearMoEACE):
+class _ScheduledBilinearACE(BilinearACE):
     """Fuse only the second-order coefficient term; keep all weights external."""
 
     def _bilinear_coefficients(self, features, base, gates, node_type):
@@ -461,7 +340,11 @@ class _ScheduledBilinearMoEACE(BilinearMoEACE):
         out = self.linear(out)
         if hasattr(self, "stochastic_depth"):
             out = self.stochastic_depth(out, batch)
-        return out if sc is None else torch.add(sc, out, alpha=self.residual_scale)
+        return out if sc is None else sc + out
+
+
+class _ScheduledBilinearMoEACE(_ScheduledBilinearACE, BilinearMoEACE):
+    """Fused TECE-OAM-RRA product with fixed expert groups."""
 
 
 def _install_bilinear(module):
@@ -485,7 +368,11 @@ def _install_bilinear(module):
         .to(next(module.parameters()))
         .train(module.training)
     )
-    module.__class__ = _ScheduledBilinearMoEACE
+    module.__class__ = (
+        _ScheduledBilinearMoEACE
+        if isinstance(module, BilinearMoEACE)
+        else _ScheduledBilinearACE
+    )
     return module
 
 
@@ -569,43 +456,13 @@ def _bilinear_rule(module, *, backend, automatic):
 
 def host_product_provider(module):
     """Identify the unchanged host contraction, not all operations in the block."""
-    if type(module) not in (
-        MaceACE,
-        CgtpACE,
-        TaceACE,
-    ) or custom_forward(module, recursive=True):
+    if type(module) not in (SymmetricContraction, CgtpACE) or custom_forward(
+        module, recursive=True
+    ):
         return None
     if next(module.parameters()).dtype not in (torch.float32, torch.float64):
         return None
-    if type(module) is TaceACE:
-        op = getattr(module, "generalized", None)
-        if (
-            not module.use_generalized_cg
-            or type(op) is not GeneralizedContraction
-            or not op.blocks
-            or "packed" in vars(op)
-            or "contract" in vars(module)
-            or not all(type(b) is CouplingBlock for b in op.blocks)
-        ):
-            return None
-        p = next(module.parameters())
-        if p.device.type not in ("cpu", "cuda"):
-            return None
-        if (
-            p.is_cuda
-            and hasattr(module, "eqx_metadata")
-            and acceleration_enabled("eqx", kernel="product")
-            and not (module.training and acceleration_enabled("compile"))
-            and not any(has_lora(m) for m in (module.linear_up, module.linear))
-        ):
-            return "eqx_cuda"
-        backend = op.blocks[0].backend if p.is_cuda else "torch"
-        if backend in ("torch", "cuda") and (
-            not p.is_cuda or all(b.backend == backend for b in op.blocks)
-        ):
-            return f"eqx_{backend}"
-        return None
-    if type(module) is MaceACE:
+    if type(module) is SymmetricContraction:
         op = module.product
         if type(op) is not UuuSymmetricContraction:
             return None
@@ -642,30 +499,28 @@ def product_rule(module, *, backend, task, automatic=False):
         return None, "product provider must be torch or cuda"
     if task not in ("inference", "training"):
         return None, "product rule requires ordinary inference or training"
-    if type(module) in (TaceACE, _ScheduledPathGates):
-        return _path_gate_rule(module, backend=backend, automatic=automatic)
-    if type(module) is BilinearMoEACE:
+    if type(module) in (BilinearACE, BilinearMoEACE):
         return _bilinear_rule(module, backend=backend, automatic=automatic)
-    if type(module) is MaceACE:
+    if type(module) is SymmetricContraction:
         contraction = module.product
         if type(contraction) is not UuuSymmetricContraction:
-            return None, "preserved a custom MaceACE contraction"
+            return None, "preserved a custom symmetric contraction"
         if contraction.use_cue or hasattr(contraction, "fused_tp"):
-            return None, "preserved the existing CuEq MaceACE provider"
+            return None, "preserved the existing CuEq symmetric contraction"
         if contraction.backend == backend:
             return (
                 None,
-                f"MaceACE already uses the host's {backend} symmetric contraction",
+                f"symmetric contraction already uses the host's {backend} backend",
             )
         if (
             module.weight.dtype not in (torch.float32, torch.float64)
             or module.use_time_reversal
             or custom_forward(module, recursive=True)
         ):
-            return None, "preserved unsupported or customized MaceACE execution"
+            return None, "preserved unsupported or customized symmetric contraction"
         return (
-            partial(_select_mace_backend, backend=backend),
-            f"select {backend} for the existing EQX symmetric contraction; keep live MaceACE weights",
+            partial(_select_symmetric_backend, backend=backend),
+            f"select {backend} for the existing EQX symmetric contraction; keep live weights",
         )
     if type(module) is _ScheduledCgtpACE:
         if (
@@ -687,7 +542,7 @@ def product_rule(module, *, backend, task, automatic=False):
         return partial(
             _lower_product, backend=backend
         ), f"retarget live symmetric contraction to {backend}"
-    if type(module) not in (CgtpACE, NonlinearCgtpACE):
+    if type(module) not in (CgtpACE, AsymmetricContraction):
         return None, "no local rule for this product type"
     ref = next(module.parameters())
     if ref.dtype not in (torch.float32, torch.float64):
@@ -704,14 +559,14 @@ def product_rule(module, *, backend, task, automatic=False):
         and acceleration_enabled("eqx", kernel="product")
     ):
         return None, "preserved the host's existing product schedule"
-    if automatic and backend == "torch" and type(module) is NonlinearCgtpACE:
+    if automatic and backend == "torch" and type(module) is AsymmetricContraction:
         return (
             None,
             "prefer the native nonlinear Torch schedule; explicit torch enables local CG lowering",
         )
     if custom_forward(module, recursive=True):
         return None, "preserved customized or hooked product execution"
-    for ace in module.aces:
+    for ace in module.product_stages:
         if type(ace) is not UuuTensorProduct or type(ace.tp) not in (
             o3.TensorProduct,
             EqxTensorProduct,

@@ -45,9 +45,9 @@ class O3CgtpInteraction(Interaction):
 
     def _build_rejector(self) -> torch.nn.Module:
         return O3TensorProductConv(
-            self.irreps_in,
+            self.irreps_conv_in,
             self.irreps_sh,
-            self.irreps_out,
+            self.irreps_conv_out,
             l1l2=self.l1l2,
         )
 
@@ -117,9 +117,15 @@ class O3CgtpInteraction(Interaction):
     def _setup(self) -> None:
         self._prepare_setup()
 
+        self.irreps_conv_in, self.irreps_conv_out = (
+            irreps
+            if self.num_hidden_channel == self.num_channel
+            else o3.Irreps([(self.num_hidden_channel, ir) for _, ir in irreps])
+            for irreps in (self.irreps_in, self.irreps_out)
+        )
         self.linear_up = e3nnLinear(
             self.irreps_in,
-            self.irreps_in,
+            self.irreps_conv_in,
             bias=self.use_bias,
         )
 
@@ -221,14 +227,16 @@ class O3CgtpInteraction(Interaction):
                 resnet_type=self.resnet_linear_type,
             )
 
-        if self.pre_norm_type not in (None, "const_norm") and (
+        if self.pre_norm_type is not None and (
             self.use_first_pre_norm or self.layer > 0
         ):
             if self.resnet_type in ["BB", "BAB"]:
-                self.norm1 = get_normalization_layer(self.pre_norm_type, self.irreps_in)
+                self.norm1 = get_normalization_layer(
+                    self.pre_norm_type, self.irreps_in, eps=self.norm_eps
+                )
             if self.resnet_type in ["AB", "BAB"]:
                 self.norm2 = get_normalization_layer(
-                    self.pre_norm_type, self.irreps_out
+                    self.pre_norm_type, self.irreps_out, eps=self.norm_eps
                 )
 
     def _compute_messages(
@@ -433,7 +441,7 @@ class O3CgtpInteraction(Interaction):
         if resBA is not None:
             if hasattr(self, "stochastic_depth"):
                 m_i = self.stochastic_depth(m_i, batch)
-            m_i = torch.add(resBA, m_i, alpha=self.residual_scale)
+            m_i = resBA + m_i
 
         if hasattr(self, "resnetAB"):
             if self.resnet_linear_type == "aware":
@@ -459,9 +467,9 @@ class O3IctdInteraction(O3CgtpInteraction):
 
     def _build_rejector(self) -> torch.nn.Module:
         return O3CartesianTensorProductConv(
-            self.irreps_in,
+            self.irreps_conv_in,
             self.irreps_sh,
-            self.irreps_out,
+            self.irreps_conv_out,
             l1l2=self.l1l2,
         )
 
@@ -488,9 +496,9 @@ class O2CgtpInteraction(O3CgtpInteraction):
 
     def _build_rejector(self) -> torch.nn.Module:
         return O2TensorProductConv(
-            self.irreps_in,
+            self.irreps_conv_in,
             self.irreps_sh,
-            self.irreps_out,
+            self.irreps_conv_out,
             l1l2=self.l1l2,
         )
 
@@ -548,9 +556,9 @@ class UvO2Interaction(O3CgtpInteraction):
 
     def _build_rejector(self) -> torch.nn.Module:
         rejector = self.convolution_cls(
-            self.irreps_in,
-            self.irreps_out,
-            num_channel=self.num_channel,
+            self.irreps_conv_in,
+            self.irreps_conv_out,
+            num_channel=self.num_hidden_channel,
             mmax=self.mmax,
             even_scalar_act=ACTIVATION[
                 (
@@ -694,9 +702,9 @@ class UuO2Interaction(O3CgtpInteraction):
 
     def _build_rejector(self) -> torch.nn.Module:
         return UuO2TensorProductConv(
-            self.irreps_in,
-            self.irreps_out,
-            num_channel=self.num_channel,
+            self.irreps_conv_in,
+            self.irreps_conv_out,
+            num_channel=self.num_hidden_channel,
             mmax=self.mmax,
         )
 

@@ -248,7 +248,7 @@ def _regional_bucket_model(model):
     rep = getattr(host, "representation", None)
     if not getattr(rep, "_foundation_regional", False):
         return False
-    from equivariantx.nn import MergeLayerNorm, MergeRmsNorm, SoftCapRmsNorm
+    from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
     from tace.models.adapter import TensorModel
     from tace.models.blocks import AtomicEnergy, ScaleShift
     from tace.models.mlp import ACTIVATION
@@ -357,7 +357,7 @@ def _regional_bucket_model(model):
             for m in rep.interactions
         )
         and all(
-            type(norm) in (MergeLayerNorm, MergeRmsNorm, SoftCapRmsNorm)
+            type(norm) in (MergeLayerNorm, MergeRmsNorm)
             for norm in (
                 getattr(rep, "final_norm", None),
                 *(

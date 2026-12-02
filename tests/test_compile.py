@@ -22,10 +22,7 @@ from tace.dataset.quantity import (
     get_embedding_property,
     get_need_property,
 )
-from tace.lightning.torch_model import (
-    _prune_removed_keys,
-    create_model,
-)
+from tace.lightning.torch_model import create_model
 from tace.models.compile.aot import (
     TACE_AOTI_CUSTOM_OPS_LIBS_ENTRY,
     TACE_AOTI_LUNA_OPS_ENTRY,
@@ -2322,21 +2319,6 @@ def test_model_input_properties_include_required_embeddings():
         "initial_collinear_magmoms",
         "initial_noncollinear_magmoms",
     ]
-
-
-def test_model_loading_prunes_removed_architecture_keys():
-    config = deepcopy(DEFAULT_MODEL_CONFIG)
-    config["atomic_basis"]["removed_atomic_option"] = True
-    config["product_basis"]["removed_product_option"] = True
-    config["radial_basis"]["unrelated_option"] = True
-
-    cleaned = _prune_removed_keys(config)
-
-    assert "removed_atomic_option" not in cleaned["atomic_basis"]
-    assert "removed_product_option" not in cleaned["product_basis"]
-    assert cleaned["radial_basis"]["unrelated_option"] is True
-    assert "removed_atomic_option" in config["atomic_basis"]
-    assert "removed_product_option" in config["product_basis"]
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

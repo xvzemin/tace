@@ -11,6 +11,7 @@ from equivariantx_foundation.models.tace.matching import (
 from equivariantx_foundation.models.tace.tace_oam_l.convolution import bias_convolution
 from tace.models.linear import has_lora
 from tace.models.spherical.representation import NodeRepresentation
+from tace.models.spherical.tece_oam_rra import BilinearACE
 
 
 def radial_parameters(inter, update):
@@ -104,7 +105,7 @@ def update_node(inter, product, message, previous, types, batch):
     if previous is not None:
         if hasattr(inter, "stochastic_depth"):
             m = inter.stochastic_depth(m, batch)
-        m = torch.add(inter.resnetBA(previous), m, alpha=inter.residual_scale)
+        m = inter.resnetBA(previous) + m
         sc = inter.resnetAB(m)
         m = inter.norm2(m)
     return product(m, types, sc, batch)
@@ -203,9 +204,10 @@ def validate_representation(rep):
     ):
         if not (
             type(inter).__name__ == "O3CgtpInteraction"
+            and inter.num_hidden_channel == product.num_hidden_channel == 128
             and type(inter.scatter_norm).__name__ == "DensityScatterNorm"
             and inter.edge_info.dims == [384, 64, 64, 1920 if i else 512]
-            and type(product).__name__ == "BilinearMoEACE"
+            and type(product) is BilinearACE
             and product.agnostic
             and product.correlation == 2
             and product.use_bilinear_gate

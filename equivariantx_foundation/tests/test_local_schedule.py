@@ -804,7 +804,6 @@ def local_layer(kind, width, lmax=2, mmax=1):
         irreps_in=o3.Irreps([(width, (l, (-1) ** l)) for l in range(lmax + 1)]),
         scalar_act="silu",
         tensor_act="sigmoid",
-        edge_ace_hidden=None,
         nonlinear="gate",
         edge_nonlinear="gate",
         resnet_type="BB",

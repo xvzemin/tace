@@ -40,10 +40,10 @@ from ..spherical.les import TACELES
 from ..spherical.mtace import MagneticUvO2TensorProductConv
 from ..spherical.node import SphericalTensorNodeEmbedding
 from ..spherical.o2 import UvO2TensorProductConv
-from ..spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE
+from ..spherical.prod import AsymmetricContraction, CgtpACE, SymmetricContraction
 from ..spherical.readout import DirectHessianReadout
 from ..spherical.residual import ProjectDown, ProjectUp
-from ..spherical.tece_oam_rra import BilinearMoEACE, Convolution
+from ..spherical.tece_oam_rra import BilinearACE, Convolution
 from .local import (
     RadialRotaryConvolution,
     UuConvolution,
@@ -248,8 +248,8 @@ def cartesian_modules(module):
     """Construct Cartesian operators while retaining the model's parameters."""
     if isinstance(module, ElementEmbedding):
         return module
-    if isinstance(module, MaceACE):
-        raise NotImplementedError("MACE products currently require spherical storage.")
+    if isinstance(module, SymmetricContraction):
+        raise NotImplementedError("symmetric_contraction requires spherical storage.")
     if isinstance(module, UuO2TensorProductConv):
         return UuConvolution(module)
     if isinstance(module, UvO2TensorProductConv):
@@ -381,36 +381,9 @@ def cartesian_modules(module):
     for name, value in list(vars(module).items()):
         if isinstance(value, o3.Irreps):
             setattr(module, name, co3.Irreps(value))
-    if isinstance(module, NonlinearCgtpACE):
+    if isinstance(module, AsymmetricContraction):
         module.__class__ = NonlinearIctdACE
-        module.factor_dim = module.irreps_hidden.dim
-        device = module.factor_index.device
-        irreps_up = co3.Irreps(
-            [(module.weight_numel, "0e")]
-            + list(module.irreps_hidden) * module.num_inputs
-        )
-        slices = irreps_up.slices()
-        order = torch.cat(
-            [
-                torch.arange(slices[i].start, slices[i].stop, device=device)
-                for i in irreps_up.sort().inv
-            ]
-        )
-        module.register_buffer("factor_index", order.argsort(), persistent=False)
-        for degree, irreps in enumerate(
-            [module.irreps_hidden, *(tp.irreps_out for tp in module.aces)], start=1
-        ):
-            indices, offset = [], 0
-            for mul, ir in irreps:
-                indices.extend(
-                    offset + channel for channel in range(mul) for _ in range(ir.dim)
-                )
-                offset += mul
-            module.register_buffer(
-                f"gate_index_{degree}",
-                torch.tensor(indices, dtype=torch.long, device=device),
-                persistent=False,
-            )
+        module._set_product_indices(module.factor_index.device)
         module._configure_eqx()
     if isinstance(module, (ProjectDown, ProjectUp)):
         irreps_in, irreps_out = module.irreps_in, module.irreps_out
@@ -425,7 +398,7 @@ def cartesian_modules(module):
         module.use_wigner = False
         if hasattr(module, "frame"):
             del module.frame
-    if isinstance(module, BilinearMoEACE) and module.use_bilinear_gate:
+    if isinstance(module, BilinearACE) and module.use_bilinear_gate:
         module._double_hidden_slices = list(module.irreps_double_hidden.slices())
         module._hidden_ir_dims = [ir.dim for _, ir in module.irreps_hidden]
     if isinstance(module, TACELES):

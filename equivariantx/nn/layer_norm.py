@@ -249,24 +249,6 @@ class EquivariantLayerNorm(torch.nn.Module):
         return str(self.irreps)
 
 
-class SoftCapRmsNorm(EquivariantLayerNorm):
-    """Softly cap the merged RMS without centering or a learned gain by default.
-
-    Parameters
-    ----------
-    irreps, eps, affine, p, max_rms, layout, backend
-        See :class:`EquivariantLayerNorm`.
-
-    Examples
-    --------
-    >>> import torch
-    >>> from equivariantx import nn
-    >>> norm = nn.SoftCapRmsNorm("4x0e + 2x1o", p=2.0, max_rms=1.5)
-    >>> norm(torch.zeros(3, 10)).shape
-    torch.Size([3, 10])
-    """
-
-
 class MergeRmsNorm(EquivariantLayerNorm):
     """Normalize a direct sum of irreps by a shared root mean square.
 

@@ -12,7 +12,6 @@ from .layer_norm import (
     EquivariantLayerNorm,
     MergeLayerNorm,
     MergeRmsNorm,
-    SoftCapRmsNorm,
 )
 from .radial import MultiCutoffRadial, indexed_radial
 from .softmax import GraphSoftmax, graph_softmax
@@ -32,7 +31,6 @@ __all__ = [
     "EquivariantLayerNorm",
     "MergeLayerNorm",
     "MergeRmsNorm",
-    "SoftCapRmsNorm",
     "GraphSoftmax",
     "GroupedRadialMLP",
     "fourier_radial",

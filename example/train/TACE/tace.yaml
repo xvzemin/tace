@@ -423,13 +423,15 @@ model:
       use_first_resnet: false
 
     layer_norm:
-      pre_norm_type: null     # [merge_rms_norm, merge_layer_norm, soft_cap_rms_norm, const_norm]
-      final_norm_type: null   # [merge_rms_norm, merge_layer_norm, soft_cap_rms_norm]
+      pre_norm_type: null     # [merge_rms_norm, merge_layer_norm]
+      final_norm_type: null   # [merge_rms_norm, merge_layer_norm]
+      eps: null # positive float; null uses each normalization module's default
       use_first_pre_norm: false
 
     atomic_basis:
       # Magnetic UV-O2 uses uv_o2_mag. Interaction choices can change the model architecture.
       type: cgtp # str or per-layer list: cgtp, o2_cgtp, so2, uv_o2, uu_o2, uv_o2_mag
+      num_hidden_channel: null # convolution width per irrep; null uses num_channel
       bias: true
       l1l2: null # [null, <=], restriction for each layer
       scatter_norm: avg_num_neighbors  # [null, avg_num_neighbors, sqrt_avg_num_neighbors, density, cutoff]
@@ -437,22 +439,19 @@ model:
       edge_nonlinear: gate # [gate]
       scalar_act: null # (str or list[str]), name for 0e, or [0e, 0o]
       tensor_act: null # name for tensor-irrep 0e gates
-      use_asymmetric_contraction: false
       num_head: 2 # so2 attention heads; requires compatible channel count
-      edge_ace_hidden: null # SO2 asymmetric-contraction width
       gate_m0: false # always use false, legacy option for whether gating m=0 
 
     product_basis:
-      type: cgtp # str or per-layer list: cgtp, nl_cgtp, mace
+      type: cgtp # str or per-layer list: cgtp, symmetric_contraction (mace), asymmetric_contraction (tace, nl_cgtp)
+      num_hidden_channel: null # explicit width enables linear_up for cgtp and mace
+      num_gate_channel: null # asymmetric gate branch only; null uses the product width
       bias: true
       l1l2: null  # [null, <=]
       correlation: 2 # (int) 3 is recommended for 2 layer, 2 is  is recommended for > 2 layer
       return_components: null # [null, list(int)], if not specify, last layer will only return target weight
-      num_expert: null
-      num_channel_per_expert: null
       nonlinear: null # [null, bilinear_gate]
       scalar_act: null # [null, silu, scaled_silu]
-      use_shared_expert: false
       agnostic: false
 
     readout_emlp:

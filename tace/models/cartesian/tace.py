@@ -8,9 +8,11 @@ from copy import deepcopy
 import torch
 
 from ..spherical.node import SphericalTensorNodeEmbedding
+from ..spherical.prod import resolve_product_type
 from ..spherical.tace import SphericalTACE
 from .layers import cartesian_modules
 from .local import RotationMatrices
+from .prod import CARTESIAN_PRODUCT_TYPES, SPHERICAL_PRODUCT_TYPES
 
 
 class CartesianTACE(SphericalTACE):
@@ -35,11 +37,8 @@ class CartesianTACE(SphericalTACE):
             else ("cgtp" if kinds in ("co3", "o2_cgtp") else kinds)
         )
         product = kwargs.get("product_basis", {})
-        kinds = product.get("type", "cgtp")
-        product["type"] = (
-            ["nl_cgtp" if kind == "nonlinear_ictd" else kind for kind in kinds]
-            if isinstance(kinds, list)
-            else ("nl_cgtp" if kinds == "nonlinear_ictd" else kinds)
+        product["type"] = resolve_product_type(
+            product.get("type", "cgtp"), SPHERICAL_PRODUCT_TYPES
         )
         super().__init__(**kwargs)
         cartesian_modules(self)
@@ -60,12 +59,8 @@ class CartesianTACE(SphericalTACE):
             if angular_basis is not None:
                 angular_basis.geometry_precision = True
         self.model_config["_target_"] = "tace.models.CartesianTACE"
-        kinds = self.model_config["product_basis"]["type"]
-        self.model_config["product_basis"]["type"] = (
-            ["nonlinear_ictd" if kind == "nl_cgtp" else kind for kind in kinds]
-            if isinstance(kinds, list)
-            else ("nonlinear_ictd" if kinds == "nl_cgtp" else kinds)
-        )
+        product = self.model_config["product_basis"]
+        product["type"] = resolve_product_type(product["type"], CARTESIAN_PRODUCT_TYPES)
         from tace.utils.precision import configure_model_precision
 
         configure_model_precision(self, torch.get_default_dtype())

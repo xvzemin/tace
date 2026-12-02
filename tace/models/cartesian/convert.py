@@ -29,7 +29,10 @@ def convert_basis(model, basis="cartesian"):
     from tace.lightning.torch_model import create_model
     from tace.models.adapter import TensorModel
     from tace.models.linear import switch_e3nn_weight_layout
+    from tace.models.spherical.prod import resolve_product_type
     from tace.utils.precision import configure_model_precision, torch_default_dtype
+
+    from .prod import SPHERICAL_PRODUCT_TYPES
 
     if not isinstance(model, TensorModel):
         raise TypeError("Pass an eager TensorModel, for example from load_tace.")
@@ -42,12 +45,9 @@ def convert_basis(model, basis="cartesian"):
         else "tace.models.SphericalTACE"
     )
     if basis == "spherical":
-        kinds = config["product_basis"]["type"]
-        config["product_basis"]["type"] = (
-            ["nl_cgtp" if kind == "nonlinear_ictd" else kind for kind in kinds]
-            if isinstance(kinds, list)
-            else ("nl_cgtp" if kinds == "nonlinear_ictd" else kinds)
-        )
+        product = config["product_basis"]
+        product["type"] = resolve_product_type(product["type"], SPHERICAL_PRODUCT_TYPES)
+    previous = model.state_dict()
     with (
         torch.random.fork_rng(devices=[]),
         torch_default_dtype(model.get_model_dtype()),
@@ -57,6 +57,7 @@ def convert_basis(model, basis="cartesian"):
             model.readout_fn.statistics,
             model.get_target_property(),
             model.get_embedding_property(),
+            state_dict=previous,
         )
     configure_model_precision(
         result, model.get_model_dtype(), device=model.readout_fn.cutoff.device
@@ -92,7 +93,7 @@ def convert_basis(model, basis="cartesian"):
                 constants.update(
                     f"{name}.{key}" for key, _ in module.named_buffers(recurse=False)
                 )
-    state, previous = result.state_dict(), model.state_dict()
+    state = result.state_dict()
     for name, value in previous.items():
         if name.endswith(".block_weights") or (
             name in state and name not in constants and state[name].shape == value.shape

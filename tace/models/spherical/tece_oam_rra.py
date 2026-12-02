@@ -36,7 +36,7 @@ from .paths import SymmetricProductPaths
 
 
 class Convolution(torch.nn.Module):
-    """Local SO(2) convolution with radial rotary attention and optional ECE.
+    """Local SO(2) convolution with radial rotary attention and asymmetric edge contraction.
 
     Parameters
     ----------
@@ -44,14 +44,10 @@ class Convolution(torch.nn.Module):
         Maximum local order and angular degree.
     num_channel, num_head : int
         Feature channels and attention heads. ``num_head`` divides ``num_channel``.
-    edge_ace_hidden : int
-        Channels in the edge product expansion.
     num_radial_basis : int
         Input width of the rotary phase and bias projection.
     gate_m0 : bool
         Gate order-zero features instead of activating them directly.
-    use_asymmetric_contraction : bool
-        Enable the edge product expansion.
     reshape_in, reshape_out : torch.nn.Module
         Node layout transforms. The output transform provides ``inverse``.
     scalar_act, tensor_act : torch.nn.Module
@@ -64,15 +60,15 @@ class Convolution(torch.nn.Module):
     >>> import torch
     >>> from tace.models.spherical.tece_oam_rra import Convolution
     >>> identity = torch.nn.Identity
-    >>> layer = Convolution(1, 1, 4, 2, 4, 3, False, False,
+    >>> layer = Convolution(1, 1, 4, 2, 3, False,
     ...                     identity(), identity(), identity(), identity())
     >>> q = torch.ones(2, 4, 4)
     >>> layer.rotary_score(q, q, torch.ones(2, 3)).shape
     torch.Size([2, 2])
     """
 
+    EDGE_CHANNELS = 32
     use_radial_rotary_attention = True
-
     supports_receiver_count = True
 
     def __init__(
@@ -81,10 +77,8 @@ class Convolution(torch.nn.Module):
         lmax,
         num_channel,
         num_head,
-        edge_ace_hidden,
         num_radial_basis,
         gate_m0,
-        use_asymmetric_contraction,
         reshape_in,
         reshape_out,
         scalar_act,
@@ -95,27 +89,20 @@ class Convolution(torch.nn.Module):
         super().__init__()
         self.mmax, self.lmax = mmax, lmax
         self.num_channel, self.num_head = num_channel, num_head
-        self.edge_ace_hidden = edge_ace_hidden
         if num_channel % num_head:
             raise ValueError("num_head must divide num_channel.")
         self.num_channel_per_head = num_channel // num_head
-        self.use_asymmetric_contraction = use_asymmetric_contraction
         self.gate_m0 = gate_m0
         self.reshape_in, self.reshape_out = reshape_in, reshape_out
         self.scalar_act, self.tensor_act = scalar_act, tensor_act
         self.attention_eps = 1e-16
         n = lmax + 1
-        hidden = edge_ace_hidden if use_asymmetric_contraction else num_channel
+        hidden = self.EDGE_CHANNELS
         orders = [o2.Irrep(m, 1 if m == 0 else 0) for m in range(mmax + 1)]
         node_irreps = o2.Irreps([(ir, (n - ir.m) * num_channel) for ir in orders])
         self.irreps_out = node_irreps
         self.irreps_in = o2.Irreps([(ir, 2 * mul) for ir, mul in node_irreps])
-        self.irreps_hidden = o2.Irreps(
-            [
-                (ir, (n if use_asymmetric_contraction else n - ir.m) * hidden)
-                for ir in orders
-            ]
-        )
+        self.irreps_hidden = o2.Irreps([(ir, n * hidden) for ir in orders])
         self.num_components = sum(n - m for m in range(mmax + 1))
         self.weight_numel = self.num_components * 2 * num_channel
         self.radial_product = o2.TensorProduct(
@@ -140,10 +127,7 @@ class Convolution(torch.nn.Module):
             gated_irreps,
             backend=eqx_backend("linear"),
         )
-        widths = [
-            mul * (2 if use_asymmetric_contraction else 1)
-            for _, mul in self.irreps_hidden
-        ]
+        widths = [2 * mul for _, mul in self.irreps_hidden]
         widths[0] += self.num_gates * hidden
         self.linear_up = o2.Linear(
             self.irreps_in,
@@ -169,8 +153,7 @@ class Convolution(torch.nn.Module):
                     + (self.num_gates if m == 0 else 0)
                 )
                 first.extend(range(start, start + size))
-                if use_asymmetric_contraction:
-                    second.extend(range(start + size, start + 2 * size))
+                second.extend(range(start + size, start + 2 * size))
             offset += orders[m].dim * width // hidden
         self.register_buffer("feature_indices", torch.tensor(first), persistent=False)
         self.register_buffer(
@@ -180,37 +163,36 @@ class Convolution(torch.nn.Module):
             (0, self.num_gates * hidden),
             (self.num_gates * hidden, n * hidden),
         )
-        if use_asymmetric_contraction:
-            instructions = []
-            for m, ir in enumerate(orders):
-                paths = [
-                    (i, j)
-                    for i in range(mmax + 1)
-                    for j in range(i + 1)
-                    if ir in orders[i] * orders[j]
-                ]
-                # Convert unnormalized complex products to normalized O(2) products.
-                scale = len(paths) ** -0.5
-                instructions.extend(
-                    (i, j, m, "uuu", True, scale**2 * (2 if i and j else 1))
-                    for i, j in paths
-                )
-            self.ece = o2.TensorProduct(
-                self.irreps_hidden,
-                self.irreps_hidden,
-                self.irreps_hidden,
-                instructions,
-                path_normalization="none",
-                internal_weights=False,
-                shared_weights=False,
-                backend=eqx_backend("product"),
+        instructions = []
+        for m, ir in enumerate(orders):
+            paths = [
+                (i, j)
+                for i in range(mmax + 1)
+                for j in range(i + 1)
+                if ir in orders[i] * orders[j]
+            ]
+            # Convert unnormalized complex products to normalized O(2) products.
+            scale = len(paths) ** -0.5
+            instructions.extend(
+                (i, j, m, "uuu", True, scale**2 * (2 if i and j else 1))
+                for i, j in paths
             )
-            self.linear_coefs = o2.Linear(
-                [self.irreps_in[0]],
-                [(o2.Irrep(0, 1), self.ece.weight_numel)],
-                biases=use_bias,
-                backend=eqx_backend("linear"),
-            )
+        self.ece = o2.TensorProduct(
+            self.irreps_hidden,
+            self.irreps_hidden,
+            self.irreps_hidden,
+            instructions,
+            path_normalization="none",
+            internal_weights=False,
+            shared_weights=False,
+            backend=eqx_backend("product"),
+        )
+        self.linear_coefs = o2.Linear(
+            [self.irreps_in[0]],
+            [(o2.Irrep(0, 1), self.ece.weight_numel)],
+            biases=use_bias,
+            backend=eqx_backend("linear"),
+        )
         if self.use_radial_rotary_attention:
             self.query_proj = o2.Linear(
                 node_irreps,
@@ -249,9 +231,7 @@ class Convolution(torch.nn.Module):
             return
         mmax, n = self.mmax, self.lmax + 1
         num_channel, gate_m0 = self.num_channel, self.gate_m0
-        hidden = (
-            self.edge_ace_hidden if self.use_asymmetric_contraction else num_channel
-        )
+        hidden = self.EDGE_CHANNELS
         offset = self.linear_up.irreps_out.dim // hidden
         orders = [ir for ir, _ in self.irreps_hidden]
         reshape_in, reshape_out = self.reshape_in, self.reshape_out
@@ -270,72 +250,61 @@ class Convolution(torch.nn.Module):
                 tuple(((i, j, i), 1.0) for i, j in enumerate(expand)),
             )
         )
-        if self.use_asymmetric_contraction:
-            first = self.feature_indices.tolist()
-            second = self.product_indices.tolist()
-            rows = []
-            for i, index in enumerate(first):
-                rows.append(((index, -1, -1, -1, -1, i), 1.0))
-                if gate_m0 or i >= n:
-                    m, component = divmod(i - n, 2 * n) if i >= n else (-1, i)
-                    gate = (
-                        (m + (1 if gate_m0 else 0)) * n + component % n if i >= n else i
-                    )
-                    rows.append(((index, -1, gate, -1, -1, i), 1.0))
-                else:
-                    rows.append(((-1, -1, -1, -1, i, i), 1.0))
-            slices = self.irreps_hidden.slices()
-            for path, ins in enumerate(self.ece.instructions):
-                ir1, ir2, ir_out = (
-                    orders[i] for i in (ins.i_in1, ins.i_in2, ins.i_out)
-                )
-                cg = clebsch_gordan_product(
-                    torch.eye(ir1.dim, dtype=torch.float64),
-                    ir1,
-                    torch.eye(ir2.dim, dtype=torch.float64),
-                    ir2,
-                    ir_out,
-                )
-                for out, a, b in cg.nonzero().tolist():
-                    coefficient = cg[out, a, b].item() * ins.path_weight
-                    for degree in range(n):
-                        rows.append(
-                            (
-                                (
-                                    first[
-                                        slices[ins.i_in1].start // hidden
-                                        + a * n
-                                        + degree
-                                    ],
-                                    second[
-                                        slices[ins.i_in2].start // hidden
-                                        + b * n
-                                        + degree
-                                    ],
-                                    -1,
-                                    path * n + degree,
-                                    -1,
-                                    slices[ins.i_out].start // hidden
-                                    + out * n
-                                    + degree,
-                                ),
-                                coefficient,
-                            )
-                        )
-            self._eqx_update_metadata = repr(
-                (
-                    hidden,
-                    (
-                        offset,
-                        offset,
-                        self.num_gates,
-                        self.ece.weight_numel // hidden,
-                        n,
-                        len(first),
-                    ),
-                    tuple(rows),
-                )
+        first = self.feature_indices.tolist()
+        second = self.product_indices.tolist()
+        rows = []
+        for i, index in enumerate(first):
+            rows.append(((index, -1, -1, -1, -1, i), 1.0))
+            if gate_m0 or i >= n:
+                m, component = divmod(i - n, 2 * n) if i >= n else (-1, i)
+                gate = (m + (1 if gate_m0 else 0)) * n + component % n if i >= n else i
+                rows.append(((index, -1, gate, -1, -1, i), 1.0))
+            else:
+                rows.append(((-1, -1, -1, -1, i, i), 1.0))
+        slices = self.irreps_hidden.slices()
+        for path, ins in enumerate(self.ece.instructions):
+            ir1, ir2, ir_out = (orders[i] for i in (ins.i_in1, ins.i_in2, ins.i_out))
+            cg = clebsch_gordan_product(
+                torch.eye(ir1.dim, dtype=torch.float64),
+                ir1,
+                torch.eye(ir2.dim, dtype=torch.float64),
+                ir2,
+                ir_out,
             )
+            for out, a, b in cg.nonzero().tolist():
+                coefficient = cg[out, a, b].item() * ins.path_weight
+                for degree in range(n):
+                    rows.append(
+                        (
+                            (
+                                first[
+                                    slices[ins.i_in1].start // hidden + a * n + degree
+                                ],
+                                second[
+                                    slices[ins.i_in2].start // hidden + b * n + degree
+                                ],
+                                -1,
+                                path * n + degree,
+                                -1,
+                                slices[ins.i_out].start // hidden + out * n + degree,
+                            ),
+                            coefficient,
+                        )
+                    )
+        self._eqx_update_metadata = repr(
+            (
+                hidden,
+                (
+                    offset,
+                    offset,
+                    self.num_gates,
+                    self.ece.weight_numel // hidden,
+                    n,
+                    len(first),
+                ),
+                tuple(rows),
+            )
+        )
 
         local_degrees = tuple(
             ell
@@ -392,11 +361,7 @@ class Convolution(torch.nn.Module):
                 continue
             module = getattr(self, name)
             weights, biases = [], []
-            names = (
-                (name, "linear_glu")
-                if name == "linear_up" and self.use_asymmetric_contraction
-                else (name,)
-            )
+            names = (name, "linear_glu") if name == "linear_up" else (name,)
             for ir, _ in module.irreps_in:
                 suffix = "m0_rlinear" if ir.m == 0 else f"ms_clinear.{ir.m - 1}.fc"
                 matrices = [
@@ -557,15 +522,8 @@ class Convolution(torch.nn.Module):
         else:
             message = self.radial_product(message.flatten(1), conv_weights)
         packed = self.linear_up(message)
-        hidden = (
-            self.edge_ace_hidden
-            if self.use_asymmetric_contraction
-            else self.num_channel
-        )
-        if self.use_asymmetric_contraction:
-            coefs = self.scalar_act(
-                self.linear_coefs(message[:, : self.irreps_in[0].mul])
-            )
+        hidden = self.EDGE_CHANNELS
+        coefs = self.scalar_act(self.linear_coefs(message[:, : self.irreps_in[0].mul]))
         if fused and self._eqx_metadata is not None:
             from equivariantx_foundation.models.tace.tece_oam_rra import LocalSplit
 
@@ -576,7 +534,7 @@ class Convolution(torch.nn.Module):
             gate, scalar = tuple(
                 packed.narrow(1, start, size) for start, size in self.projection_slices
             )
-        if fused and self.use_asymmetric_contraction:
+        if fused:
             message = local_product(
                 self._eqx_update_metadata,
                 packed,
@@ -601,9 +559,8 @@ class Convolution(torch.nn.Module):
                 )
             )
             message = self.nonlinearity(gate_input)
-            if self.use_asymmetric_contraction:
-                other = packed.index_select(1, self.product_indices).flatten(1)
-                message = features + message + self.ece(features, other, coefs)
+            other = packed.index_select(1, self.product_indices).flatten(1)
+            message = features + message + self.ece(features, other, coefs)
         message = self.linear_down(message).view(
             edges, self.irreps_out.dim // self.num_channel, self.num_channel
         )
@@ -693,30 +650,26 @@ class UvSO2Interaction(O3CgtpInteraction):
                 "scalar_act must be None, a string, or a list of two strings "
                 "for 0e and 0o."
             )
-        tensor_act = self.tensor_act or (
-            "silu" if self.use_asymmetric_contraction else "sigmoid"
-        )
+        tensor_act = self.tensor_act or "silu"
         if not isinstance(tensor_act, str):
             raise TypeError("tensor_act must be None or a string for tensor gates.")
         return Convolution(
             mmax=self.mmax,
             lmax=self.lmax,
-            num_channel=self.num_channel,
+            num_channel=self.num_hidden_channel,
             num_radial_basis=self.num_radial_basis,
             num_head=self.num_head,
-            edge_ace_hidden=self.edge_ace_hidden,
             gate_m0=False,
-            use_asymmetric_contraction=self.use_asymmetric_contraction,
             use_bias=self.use_bias,
             reshape_in=TransposeIrrepsLayout(
-                self.irreps_in,
+                self.irreps_conv_in,
                 source="mul_ir",
                 target="ir_mul",
                 flat_out=False,
                 backend=eqx_backend("conv"),
             ),
             reshape_out=TransposeIrrepsLayout(
-                o3.Irreps([(self.num_channel, ir) for _, ir in self.irreps_out]),
+                self.irreps_conv_out,
                 source="mul_ir",
                 target="ir_mul",
                 flat_out=False,
@@ -727,7 +680,7 @@ class UvSO2Interaction(O3CgtpInteraction):
         )
 
     def _linear_down_irreps_in(self) -> o3.Irreps:
-        return o3.Irreps([(self.num_channel, ir) for _, ir in self.irreps_out])
+        return self.irreps_conv_out
 
     def _convolution_radial(self, edge_features):
         radial, layers = convolution_radial(self.conv_network, edge_features)
@@ -805,11 +758,15 @@ class UvSO2Interaction(O3CgtpInteraction):
         )
 
 
-class BilinearMoEACE(Product):
-    """ACE with optional bilinear gates, coefficient experts and a shared expert."""
+class BilinearACE(Product):
+    """Channel-wise ACE with bilinear gates."""
+
+    num_expert = 1
+    use_shared_expert = False
 
     def _setup(self):
-
+        if self.use_shared_expert and self.agnostic:
+            raise ValueError("TECE-OAM-RRA requires element-dependent coefficients.")
         self.scale = 1.0 / math.sqrt(2.0)
 
         for_coefs = {
@@ -1035,6 +992,30 @@ class BilinearMoEACE(Product):
             outs = self.stochastic_depth(outs, batch)
 
         if sc is not None:
-            outs = torch.add(sc, outs, alpha=self.residual_scale)
+            outs = sc + outs
 
         return outs
+
+
+class BilinearMoEACE(BilinearACE):
+    """TECE-OAM-RRA-1.0 bilinear product with grouped and shared coefficients."""
+
+    num_expert = 8
+    num_channel_per_expert = 32
+    use_shared_expert = True
+    num_hidden_channel = num_expert * num_channel_per_expert
+
+    @staticmethod
+    def matches_stack(interactions, num_channel: int, lmax: int, mmax: int) -> bool:
+        """Recognize the alternating CGTP and rotary layers of TECE-OAM-RRA-1.0."""
+        from .inter import O2CgtpInteraction, O3IctdInteraction
+
+        return (
+            (num_channel, lmax, mmax) == (64, 4, 4)
+            and len(interactions) == 8
+            and all(
+                cls in (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
+                for cls in interactions[::2]
+            )
+            and all(cls is UvSO2Interaction for cls in interactions[1::2])
+        )

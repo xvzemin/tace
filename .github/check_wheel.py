@@ -42,7 +42,7 @@ def check_model(
     if radial:
         cfg["radial_basis"].update(radial_basis=radial, num_radial_basis=[3, 2])
     cfg["scale_shift"]["scale_type"] = None
-    cfg["layer_norm"]["final_norm_type"] = "soft_cap_rms_norm"
+    cfg["layer_norm"]["final_norm_type"] = "merge_rms_norm"
     statistics = [
         dict(atomic_numbers=[1], atomic_energy={1: -1.0}, avg_num_neighbors=1)
     ]

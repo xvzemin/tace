@@ -11,8 +11,6 @@ Neural network modules
 .. autoclass:: equivariantx.nn.EquivariantLayerNorm
    :members: forward
 
-.. autoclass:: equivariantx.nn.SoftCapRmsNorm
-
 .. autoclass:: equivariantx.nn.MergeRmsNorm
    :members: forward
 

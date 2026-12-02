@@ -116,7 +116,7 @@ class RRAReceiver(TACEReceiver):
         m = self.message(i, tile, vec, x, projected, isinstance(inter, RRAInteraction))
         m = inter.linear_nonlinearity(inter.nonlinearity(m))
         if hasattr(inter, "resnetBA"):
-            m = torch.add(inter.resnetBA(xc), m, alpha=inter.residual_scale)
+            m = inter.resnetBA(xc) + m
         sc = inter.resnetAB(m) if hasattr(inter, "resnetAB") else None
         if hasattr(inter, "norm2"):
             m = inter.norm2(m)

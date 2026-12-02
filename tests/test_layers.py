@@ -15,7 +15,6 @@ from e3nn import o3
 from equivariantx import o2
 from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
 from tace.lightning import create_model, export_tace, load_tace
-from tace.models.layer_norm import residual_update_count, residual_update_scale
 from tace.models.linear import (
     ElementEmbedding,
     e3nnElementLinear,
@@ -1108,96 +1107,47 @@ def test_rank_local_scatter_normalization(small_model, monkeypatch, kind):
     torch.testing.assert_close(evaluate(False), evaluate(True))
 
 
-def test_final_norm_rejects_const_norm():
-    with pytest.raises(ValueError, match="final_norm_type='const_norm'.*pre_norm_type"):
-        check_model_config({"layer_norm": {"final_norm_type": "const_norm"}})
+@pytest.mark.parametrize("key", ["pre_norm_type", "final_norm_type"])
+@pytest.mark.parametrize("name", ["const_norm", "soft_cap_rms_norm"])
+def test_removed_norm_types(key, name):
+    with pytest.raises(ValueError, match=key):
+        check_model_config({"layer_norm": {key: name}})
 
 
-def test_const_norm_cutoff_derivatives():
-    from tace.models.radial import C2PolynomialCutoff
-
-    assert residual_update_count(10, "BAB", False, True) == 18
-    assert residual_update_count(10, "BAB", True, True) == 20
-    assert residual_update_count(10, "AB", True, False) == 9
-    assert residual_update_count(10, "BB", True, True) == 10
-    assert residual_update_count(1, "BAB", False, False) == 0
-    assert residual_update_count(10, None, True, True) == 0
-    assert residual_update_scale(0) == 1
-    r = torch.tensor([5.8, 5.99, 5.9999, 6.0, 6.001], requires_grad=True)
-    update = C2PolynomialCutoff(6.0)(r) * r.sin()
-    skip = torch.ones_like(update, requires_grad=True)
-    y = torch.add(skip, update, alpha=residual_update_scale(18))
-    torch.testing.assert_close(y, skip + update / 18**0.5)
-    (skip_grad,) = torch.autograd.grad(y.sum(), skip, retain_graph=True)
-    torch.testing.assert_close(skip_grad, torch.ones_like(skip))
-    for _ in range(2):
-        y = torch.autograd.grad(y.sum(), r, create_graph=True)[0]
-        update = torch.autograd.grad(update.sum(), r, create_graph=True)[0]
-        torch.testing.assert_close(y, update / 18**0.5)
-        assert torch.equal(y[-2:], torch.zeros_like(y[-2:]))
+@pytest.mark.parametrize("eps", [0.0, -1.0, float("inf"), float("nan")])
+def test_invalid_norm_eps(eps):
+    with pytest.raises(ValueError, match="layer_norm.eps"):
+        check_model_config({"layer_norm": {"eps": eps}})
 
 
-@pytest.mark.parametrize(
-    "layout,first_skip,first_norm,product,final_norm,count",
-    [
-        ("BB", True, False, "cgtp", "merge_rms_norm", 2),
-        ("AB", True, True, "cgtp", "merge_layer_norm", 3),
-        ("BAB", False, True, "nl_cgtp", None, 4),
-        ("BAB", True, True, "nl_cgtp", None, 6),
-    ],
-)
-def test_const_norm_force_training(
-    small_model,
-    isolated_and_connected_atoms,
-    layout,
-    first_skip,
-    first_norm,
-    product,
-    final_norm,
-    count,
-):
-    # The reference scales the last linear of each eligible branch before addition.
-    def scale_update(module, inputs, output):
-        return output / count**0.5
-
-    def build(pre_norm):
-        return small_model(
-            "cutoff",
-            num_layers=3,
-            resnet=dict(type=layout, use_first_resnet=first_skip),
-            layer_norm=dict(
-                pre_norm_type=pre_norm,
-                use_first_pre_norm=first_norm,
-                final_norm_type=final_norm,
-            ),
-            product_basis=dict(type=product),
-        ).train()
-
-    reference = build(None)
-    with patch(
-        "tace.models.spherical.representation.residual_update_count",
-        wraps=residual_update_count,
-    ) as count_updates:
-        model = build("const_norm")
-    count_updates.assert_called_once_with(3, layout, first_skip, first_norm)
-    model.load_state_dict(reference.state_dict(), strict=True)
-    rep = reference.readout_fn.representation
-    for i, (inter, prod) in enumerate(zip(rep.interactions, rep.products)):
-        if i or (first_skip and first_norm):
-            if layout == "BAB":
-                inter.linear_nonlinearity.register_forward_hook(scale_update)
-            prod.linear.register_forward_hook(scale_update)
-
-    results = []
-    for candidate in (reference, model):
-        out = candidate({k: v.clone() for k, v in isolated_and_connected_atoms.items()})
-        inter = candidate.readout_fn.representation.interactions[0]
-        gradient = torch.autograd.grad(
-            out["forces"].square().sum(), next(inter.edge_info.parameters())
-        )[0]
-        results.append((out["energy"], out["forces"], gradient))
-    for actual, expected in zip(results[1], results[0]):
-        torch.testing.assert_close(actual, expected, rtol=2e-8, atol=2e-10)
+@pytest.mark.parametrize("eps", [None, 0.125])
+def test_model_norm_eps(small_model, isolated_and_connected_atoms, eps):
+    config = dict(
+        pre_norm_type="merge_layer_norm",
+        use_first_pre_norm=True,
+        final_norm_type="merge_rms_norm",
+        eps=eps,
+    )
+    model = small_model(
+        "cutoff",
+        num_layers=2,
+        resnet=dict(type="BAB"),
+        layer_norm=config,
+        radial_basis=dict(mlp_norm="rms_norm"),
+    )
+    rep = model.readout_fn.representation
+    norms = [n for inter in rep.interactions for n in (inter.norm1, inter.norm2)]
+    for norm in (*norms, rep.final_norm):
+        default = type(norm)(norm.irreps).eps
+        assert norm.eps == (default if eps is None else eps)
+    radial_norms = [
+        n
+        for n in rep.interactions[0].edge_info.modules()
+        if isinstance(n, torch.nn.RMSNorm)
+    ]
+    assert radial_norms and all(n.eps == torch.nn.RMSNorm(1).eps for n in radial_norms)
+    out = model(isolated_and_connected_atoms)
+    assert torch.isfinite(out["energy"]).all() and torch.isfinite(out["forces"]).all()
 
 
 @pytest.mark.parametrize(
@@ -1491,23 +1441,30 @@ def test_tensor_embedding_constructions(
     assert "tensor" not in NODE_EMBEDDING and "o2_tensor" not in NODE_EMBEDDING
 
 
-def test_universal_embedding_is_filtered_by_default_config():
-    config = deepcopy(DEFAULT_MODEL_CONFIG)
-    config["statistics"] = [
-        {
-            "atomic_numbers": [26],
-            "avg_num_neighbors": 2.0,
-            "atomic_energy": {26: 0.0},
-        }
-    ]
-    config["universal_embedding"]["initial_noncollinear_magmoms"] = {
-        "enable": True,
-        "normalizer": 1.0,
-    }
+@pytest.mark.parametrize(
+    "path",
+    [
+        "num_chanel",
+        "atomic_basis.num_hiden_channel",
+        "atomic_basis.edge_ace_hidden",
+        "atomic_basis.use_asymmetric_contraction",
+        "product_basis.num_gates_channel",
+        "special.direct_hessian.cutof",
+        "universal_embedding.initial_noncollinear_magmoms",
+    ],
+)
+def test_unknown_model_option_reports_path(path):
+    option = None
+    for key in reversed(path.split(".")):
+        option = {key: option}
+    with pytest.raises(ValueError, match=f"model.config.{path}"):
+        check_model_config(option)
 
-    filtered = check_model_config(config)["universal_embedding"]
 
-    assert filtered == DEFAULT_MODEL_CONFIG["universal_embedding"]
+@pytest.mark.parametrize("section", ["atomic_basis", "product_basis"])
+def test_unknown_gate_is_not_silently_enabled(section):
+    with pytest.raises(ValueError, match=f"{section}.nonlinear"):
+        check_model_config({section: {"nonlinear": "gat"}})
 
 
 @pytest.mark.parametrize("magnetic_type", ["identity", "element", "element2"])

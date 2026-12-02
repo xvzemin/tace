@@ -1747,12 +1747,7 @@ def test_multihead_bucket_switches_fidelity_without_recapture(monkeypatch, basis
     if basis == "rotary":
         monkeypatch.setenv("TACE_MEMORY_FIRST", "1")
         config["atomic_basis"]["scatter_norm"] = "density"
-        config["product_basis"].update(
-            nonlinear="bilinear_gate",
-            num_expert=2,
-            num_channel_per_expert=2,
-            use_shared_expert=True,
-        )
+        config["product_basis"]["nonlinear"] = "bilinear_gate"
     config["fidelity"] = [{"name": "a"}, {"name": "b"}]
     config["statistics"] = [
         {
@@ -1794,7 +1789,7 @@ def test_multihead_bucket_switches_fidelity_without_recapture(monkeypatch, basis
             _HostFrameRadialInteraction,
         )
         from equivariantx_foundation.models.tace.products import (
-            _ScheduledBilinearMoEACE,
+            _ScheduledBilinearACE,
         )
         from equivariantx_foundation.models.tace.tece_oam_rra.regional import (
             StreamedRotaryInteraction,
@@ -1806,13 +1801,13 @@ def test_multihead_bucket_switches_fidelity_without_recapture(monkeypatch, basis
             _HostFrameRadialInteraction,
             StreamedRotaryInteraction,
         ]
-        assert all(type(p) is _ScheduledBilinearMoEACE for p in rep.products)
+        assert all(type(p) is _ScheduledBilinearACE for p in rep.products)
         assert all(type(u) is Element2EdgeUpdate for u in rep.edge_updates)
         for target, attr, value in (
             (rep.interactions[1].rejector, "_eqx_metadata", None),
             (rep.interactions[1].rejector, "attention_eps", 0.0),
             (rep.interactions[0].rejector.eqx_tp, "radial_mode", "last"),
-            (rep.products[0].scheduled_contraction.shared, "backend", "torch"),
+            (rep.products[0].scheduled_contraction, "backend", "torch"),
             (rep, "use_dens", True),
         ):
             with monkeypatch.context() as patch:
@@ -1948,7 +1943,7 @@ def test_regional_training_bucket(monkeypatch, layers, rank, order):
     config["radial_basis"]["apply_cutoff"] = layers[0] == "cgtp"
     if len(layers) >= 3 and (cartesian or layers[0] == "cgtp"):
         # Exercise a live node norm in spherical and Cartesian storage.
-        config["layer_norm"]["final_norm_type"] = "soft_cap_rms_norm"
+        config["layer_norm"]["final_norm_type"] = "merge_rms_norm"
     host, ref = (
         TensorModel(host_type(**deepcopy(config))).train().cuda() for _ in range(2)
     )

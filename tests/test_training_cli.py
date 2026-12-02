@@ -61,9 +61,19 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
     original = OmegaConf.to_container(cfg)
     assert train_fast.select_schedule(cfg) == "oam_v2"
     assert OmegaConf.to_container(cfg) == original
+    alias = OmegaConf.create(original)
+    for name in ("tace", "nl_cgtp", ["tace", "nl_cgtp"] * 5):
+        alias.model.config.product_basis.type = name
+        assert train_fast.select_schedule(alias) == "oam_v2"
     for key, value in (
         ("model.config.product_basis.correlation", 2),
+        ("model.config.product_basis.type", "cgtp"),
+        ("model.config.product_basis.type", ["tace"] * 9),
+        ("model.config.product_basis.type", ["tace"] * 9 + ["mace"]),
         ("model.config.product_basis.use_reduced_path", False),
+        ("model.config.product_basis.num_hidden_channel", 32),
+        ("model.config.product_basis.num_gate_channel", 8),
+        ("model.config.atomic_basis.num_hidden_channel", 64),
         ("model.config.atomic_basis.type", "uu_o2"),
         ("model.config.atomic_basis.type", "uv_o2"),
         ("model.config.num_layers", 8),

@@ -69,9 +69,8 @@ def metadata(module):
             module.mmax,
             module.num_channel,
             module.num_head,
-            module.edge_ace_hidden,
+            module.EDGE_CHANNELS,
             module.gate_m0,
-            module.use_asymmetric_contraction,
             module.attention_eps,
             module.attention_scale,
             module.temperature_min,
@@ -81,9 +80,7 @@ def metadata(module):
             tuple(linears),
             names.index("temperature_logit"),
             tuple(p.numel() for p in module.parameters()),
-            parse_metadata(module._eqx_update_metadata)
-            if module.use_asymmetric_contraction
-            else (),
+            parse_metadata(module._eqx_update_metadata),
             parse_metadata(module._eqx_weight_metadata),
         )
     )

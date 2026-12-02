@@ -4,6 +4,8 @@
 ################################################################################
 
 import importlib
+from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any, Dict, List
 
 import torch
@@ -12,21 +14,89 @@ from tace.utils.cfg import deep_convert
 from tace.utils.env import acceleration_enabled
 
 
-def _prune_removed_keys(model_config: Dict) -> Dict:
-    """Remove legacy architecture keys from a saved model config."""
-    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
+def _restore_model_config(config: dict, state_dict: Mapping) -> tuple[dict, bool]:
+    """Restore the architecture of a saved TACE state dictionary."""
+    from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
 
-    pruned_config = model_config.copy()
+    config = deepcopy(config)
+    while "kwargs" in config:
+        config = {**config.pop("kwargs"), **config}
+    if not config.get("normalizer"):
+        config.pop("normalizer", None)
+    for section, keys in (
+        (
+            "atomic_basis",
+            (
+                "edge_ace_hidden",
+                "use_asymmetric_contraction",
+                "use_so2_edge_ace",
+                "use_graph_softmax",
+                "so2_linear_type",
+                "use_temperature",
+            ),
+        ),
+        (
+            "product_basis",
+            ("num_latitude", "num_longitude", "truncation", "trainable_scale"),
+        ),
+        ("special", ("hessians",)),
+    ):
+        options = config.get(section, {})
+        for key in keys:
+            options.pop(key, None)
     for section in ("atomic_basis", "product_basis"):
-        saved_section = model_config.get(section)
-        if isinstance(saved_section, dict):
-            allowed_keys = DEFAULT_MODEL_CONFIG[section].keys()
-            pruned_config[section] = {
-                key: value
-                for key, value in saved_section.items()
-                if key in allowed_keys
-            }
-    return pruned_config
+        options = config.get(section, {})
+        options.pop("ictp_ictc_like", None)
+        for key in ("num_experts", "top_k", "num_shared_experts"):
+            if options.get(key) is None:
+                options.pop(key, None)
+
+    radial = config.get("radial_basis", {})
+    if radial.get("order") == 0:
+        del radial["order"]
+    atomic = config.get("atomic_basis", {})
+    for key, legacy in (
+        ("nonlinear", "sigmoid_gate"),
+        ("edge_nonlinear", "so2_silu_gate"),
+    ):
+        value = atomic.get(key)
+        if isinstance(value, list):
+            atomic[key] = ["gate" if entry == legacy else entry for entry in value]
+        elif value == legacy:
+            atomic[key] = "gate"
+    embedding = config.get("universal_embedding", {})
+    for key in (
+        "charges",
+        "total_charge",
+        "spin_multiplicity",
+        "initial_noncollinear_magmoms",
+    ):
+        if key in embedding and not embedding[key]["enable"]:
+            del embedding[key]
+    for key in ("electric_field", "magnetic_field"):
+        field = embedding.get(key, {})
+        for legacy in ("linear", "nonlinear"):
+            if not field.get(legacy):
+                field.pop(legacy, None)
+
+    product = config.get("product_basis", {})
+    if product.get("num_channel") in (None, config.get("num_channel")):
+        product.pop("num_channel", None)
+    if product.get("nonlinear") == "silu_bilineargate":
+        product["nonlinear"] = "bilinear_gate"
+    shared = any(
+        key.startswith("readout_fn.representation.products.")
+        and ".shared_coefs." in key
+        for key in state_dict
+    )
+    cls = BilinearMoEACE if shared else BilinearACE
+    for key in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
+        value = product.pop(key, None)
+        if value is not None and value != getattr(cls, key, None):
+            raise ValueError(
+                f"product_basis.{key} conflicts with the saved product weights."
+            )
+    return config, shared
 
 
 def select_wrapper(wrapper_path: str) -> Any:
@@ -49,14 +119,22 @@ def create_model(
     statistics: Dict,
     target_property: List[str],
     embedding_property: List[str],
-    prune_removed_keys: bool = False,
+    state_dict: Mapping | None = None,
 ) -> torch.nn.Module:
     from tace.models import SphericalTACE
 
-    # === model cls ===
+    model_config = dict(deep_convert(model_config))
     model_path = model_config.get("_target_", "tace.models.SphericalTACE")
     MODEL_CLS = select_wrapper(model_path)
     is_tace_model = isinstance(MODEL_CLS, type) and issubclass(MODEL_CLS, SphericalTACE)
+    if is_tace_model:
+        shared = False
+        if state_dict is not None:
+            model_config, shared = _restore_model_config(model_config, state_dict)
+        if "_tece_oam_rra" in model_config:
+            raise ValueError("model.config._tece_oam_rra is not configurable.")
+        if shared:
+            model_config["_tece_oam_rra"] = True
     wrapper_config = model_config.get("wrapper") or {}
     wrapper_path = wrapper_config.get("_target_", "tace.models.TensorModel")
 
@@ -78,9 +156,6 @@ def create_model(
     # === wrapper cls ===
     WRAPPER_CLS = select_wrapper(wrapper_path)
 
-    model_config = deep_convert(model_config)
-    if prune_removed_keys and is_tace_model:
-        model_config = _prune_removed_keys(model_config)
     if "statistics" not in model_config:
         model_config["statistics"] = statistics
     if "target_property" not in model_config:
@@ -98,8 +173,7 @@ def create_model(
         raise
     except Exception as e:
         raise RuntimeError(
-            "Failed to instantiate the model using the provided configuration.\n"
-            # f"Model config: {model_config}"
+            f"Failed to instantiate the model using the provided configuration: {e}"
         ) from e
 
     return MODEL

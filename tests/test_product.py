@@ -22,8 +22,13 @@ from tace.models.spherical.paths import (
     symmetric_contraction_paths,
     to_possible_tp_irreps,
 )
-from tace.models.spherical.prod import PRODUCT, CgtpACE, MaceACE
-from tace.models.spherical.tece_oam_rra import BilinearMoEACE
+from tace.models.spherical.prod import (
+    PRODUCT,
+    AsymmetricContraction,
+    CgtpACE,
+    SymmetricContraction,
+)
+from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
 from tace.models.spherical.wigner6j import (
     O3Wigner6jTensorProductConv,
     wigner_6j,
@@ -61,8 +66,6 @@ def test_cartesian_high_rank_keeps_factored_projector(monkeypatch):
         Lmax=3,
         lmax=3,
         num_channel=1,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o+2e+3o"),
         irreps_in=o3.Irreps("0e+1o+2e+3o"),
         correlation=[2, 2],
@@ -98,8 +101,6 @@ def test_cartesian_compiled_training_product_stages(monkeypatch, correlation):
         Lmax=2,
         lmax=2,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o+2e"),
         irreps_in=o3.Irreps("2x0e+2x1o+2x2e"),
         correlation=[correlation] * 2,
@@ -234,12 +235,9 @@ def test_joint_cartesian_nonlinear_training_efs(monkeypatch):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize(
-    "kind,full",
-    [("cgtp", False), ("nl_cgtp", False), ("tace", False), ("tace", True)],
-)
+@pytest.mark.parametrize("kind", ["cgtp", "asymmetric_contraction"])
 @pytest.mark.parametrize("correlation", [2, 3, 4])
-def test_generalized_product(monkeypatch, device, kind, full, correlation):
+def test_generalized_product(monkeypatch, device, kind, correlation):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
     monkeypatch.setenv("TACE_USE_EQX", str(int(device == "cuda")))
@@ -251,24 +249,28 @@ def test_generalized_product(monkeypatch, device, kind, full, correlation):
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[correlation],
         l1l2=None,
         parity=True,
     )
-    if kind == "tace":
-        monkeypatch.setattr(cls, "fully_connected", full)
+    if correlation == 3:
+        kwargs["num_hidden_channel"] = 3
+        if kind == "asymmetric_contraction":
+            kwargs["num_gate_channel"] = 1
+    elif correlation == 2 and kind == "cgtp":
+        kwargs["num_hidden_channel"] = kwargs["num_channel"]
     models = []
     for enabled in (False, True):
         with monkeypatch.context() as patch:
             patch.setattr(cls, "use_generalized_cg", enabled)
             model = cls(**kwargs).to(device=device, dtype=torch.float64)
-            if enabled and full and correlation == 4:
-                model.coefficient_workspace = 128
         models.append(model)
+    if kind == "cgtp":
+        assert isinstance(model.linear_up, torch.nn.Identity) == (
+            "num_hidden_channel" not in kwargs
+        )
     params = dict(models[0].named_parameters())
     assert params.keys() == dict(models[1].named_parameters()).keys()
     with torch.no_grad():
@@ -306,40 +308,37 @@ def test_product_instruction_selection(monkeypatch):
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=targets[0],
         irreps_in=inp,
         correlation=[2],
         l1l2=None,
     )
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    model = PRODUCT["tace"](**kwargs)
+    model = PRODUCT["asymmetric_contraction"](**kwargs)
     x = torch.randn(3, 8)
     types = torch.zeros(3, dtype=torch.long)
     torch.testing.assert_close(model(x, types, None, None), torch.zeros(3, 6))
-    model = PRODUCT["tace"](**kwargs, instructions=paths)
+    model = PRODUCT["asymmetric_contraction"](**kwargs, instructions=paths)
     assert model(x, types, None, None).abs().max() > 0
 
 
-def test_tace_groups_equal_irreps(monkeypatch):
+def test_asymmetric_contraction_alias_and_equivariance(monkeypatch):
     monkeypatch.setenv("TACE_USE_EQX", "0")
     source = o3.Irreps("2x1o+2x0e+2x1o")
-    model = PRODUCT["tace"](
+    assert PRODUCT["nl_cgtp"] is PRODUCT["tace"] is PRODUCT["asymmetric_contraction"]
+    assert PRODUCT["asymmetric_contraction"] is AsymmetricContraction
+    model = PRODUCT["asymmetric_contraction"](
         layer=0,
         num_layers=1,
         num_elements=2,
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=source,
         correlation=[3],
         l1l2=None,
     )
-    assert model.linear_up.irreps_in == source.sort().irreps.simplify()
     assert (
         model.linear_up.irreps_out
         == model.linear_up.irreps_out.sort().irreps.simplify()
@@ -487,8 +486,6 @@ def test_fused_ace(monkeypatch, correlation, agnostic, matrix_weight, device):
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[correlation],
@@ -734,8 +731,6 @@ def make_product(irreps, correlation, **kwargs):
         Lmax=0,
         lmax=2,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e"),
         irreps_in=o3.Irreps(irreps),
         correlation=[correlation],
@@ -766,6 +761,49 @@ def fused_nonlinear_product(module, features, types, batch, *, programs=1):
     return output
 
 
+def test_nonlinear_gate_uses_invariants_from_each_order(monkeypatch, double_precision):
+    monkeypatch.setenv("TACE_USE_EQX", "0")
+    product = PRODUCT["asymmetric_contraction"](
+        layer=0,
+        num_layers=1,
+        num_elements=1,
+        Lmax=1,
+        lmax=1,
+        num_channel=1,
+        target_irreps=o3.Irreps("0e"),
+        irreps_in=o3.Irreps("0e+1o"),
+        correlation=[3],
+        l1l2=None,
+        bias=False,
+    )
+    x = torch.randn(3, 4)
+    # Make the two chains different without changing any scalar inputs.
+    factors = torch.randn(3, 6, 4)
+    factors[:, :, 0] = 1
+    projected = factors.flatten(1).index_select(-1, product.factor_index.argsort())
+    monkeypatch.setattr(product.linear_up, "forward", lambda _: projected)
+    orders = [factors[:, 3]]
+    for i, tp in enumerate(product.aces):
+        orders.append(tp(orders[-1], factors[:, 4 + i]))
+    irreps = [product.irreps_hidden, *(tp.irreps_out for tp in product.aces)]
+    expected = torch.cat(
+        [
+            value[:, section]
+            for value, order in zip(orders, irreps)
+            for (_, ir), section in zip(order, order.slices())
+            if ir.is_scalar()
+        ],
+        dim=-1,
+    )
+    captured = []
+    with product.gate.register_forward_pre_hook(
+        lambda _, args: captured.append(args[0])
+    ):
+        product(x, None, None, None)
+    torch.testing.assert_close(captured[0], expected)
+    assert expected[:, 1:].std(0).max() > 0
+
+
 def test_nonlinear_product_without_eqx(monkeypatch):
     """Native product setup does not prepare fusion metadata."""
     import tace.models.spherical.prod as prod
@@ -775,16 +813,14 @@ def test_nonlinear_product_without_eqx(monkeypatch):
         pytest.fail("native product setup attempted to prepare a Foundation program")
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    monkeypatch.setattr(prod.NonlinearCgtpACE, "build_eqx", unexpected)
-    module = prod.NonlinearCgtpACE(
+    monkeypatch.setattr(prod.AsymmetricContraction, "build_eqx", unexpected)
+    module = prod.AsymmetricContraction(
         layer=0,
         num_layers=1,
         num_elements=1,
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[2],
@@ -801,7 +837,7 @@ def test_nonlinear_product_without_eqx(monkeypatch):
     assert not any(hasattr(module, name) for name in names)
 
 
-@pytest.mark.parametrize("product", ["cgtp", "nl_cgtp", "tace"])
+@pytest.mark.parametrize("product", ["cgtp", "asymmetric_contraction"])
 @pytest.mark.parametrize("use_reduced_path", [False, True])
 def test_native_full_model_trains_on_cpu(
     tmp_path, monkeypatch, product, use_reduced_path
@@ -820,7 +856,7 @@ def test_native_full_model_trains_on_cpu(
     cfg.update(
         num_layers=2, num_channel=2, Lmax=1, lmax=1, mmax=1, cutoff=3.0, parity=False
     )
-    cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=1, edge_ace_hidden=2)
+    cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=1)
     cfg["product_basis"].update(
         type=product,
         correlation=3 if use_reduced_path else 2,
@@ -887,7 +923,7 @@ def test_nonlinear_product(
     monkeypatch.setattr(graph, "MIN_ROWS", 1)
     monkeypatch.setattr(graph, "ROW_BUCKET", 4)
     torch.set_default_dtype(dtype)
-    cls = PRODUCT["nl_cgtp"]
+    cls = PRODUCT["asymmetric_contraction"]
     monkeypatch.setattr(cls, "asymmetric", asymmetric)
     monkeypatch.setenv("TACE_USE_COMPILE", "1" if compiled_training else "0")
     monkeypatch.setattr(
@@ -902,8 +938,8 @@ def test_nonlinear_product(
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
+        num_hidden_channel=3 if correlation == 3 else None,
+        num_gate_channel=1 if correlation == 3 or compiled_training else None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[correlation, correlation],
@@ -930,10 +966,7 @@ def test_nonlinear_product(
     )
     assert isinstance(module.linear_up, e3nnLinear)
     assert module.linear_up.irreps_out == module.linear_up.irreps_out.regroup()
-    irreps_up = (
-        o3.Irreps([(module.weight_numel, "0e")])
-        + module.irreps_hidden * module.num_inputs
-    )
+    irreps_up = (module.irreps_hidden + module.irreps_gate) * (module.num_inputs // 2)
     assert module.linear_up.irreps_out == irreps_up.regroup()
     for linear, irreps in zip(
         module.coefs, [module.irreps_hidden, *(tp.irreps_out for tp in module.aces)]
@@ -941,10 +974,16 @@ def test_nonlinear_product(
         assert linear.irreps_in == irreps.simplify()
         assert linear.irreps_in.num_irreps == irreps.num_irreps
     assert not any(isinstance(layer, e3nnElementLinear) for layer in module.modules())
-    assert module.num_inputs == (correlation if asymmetric else 1)
-    assert isinstance(module.gate, ScaledSiLU)
+    assert module.num_inputs == 2 * (correlation if asymmetric else 1)
+    assert isinstance(module.gate[1], ScaledSiLU)
     assert not hasattr(module, "embedding")
-    assert not tuple(module.gate.parameters())
+    assert module.gate[0].out_features == module.weight_numel
+    assert module.gate[0].in_features == sum(
+        module.num_gate_channel
+        for irreps in (module.irreps_hidden, *(tp.irreps_out for tp in module.aces))
+        for _, ir in irreps
+        if ir.is_scalar()
+    )
 
     x = (0.2 * torch.randn(3, module.irreps_in.dim, device=device)).requires_grad_()
     types = torch.tensor([0, 1, 0], device=device)
@@ -958,7 +997,7 @@ def test_nonlinear_product(
                 x,
                 types,
                 batch,
-                programs=correlation - 1 if compiled_training else 1,
+                programs=2 * (correlation - 1) if compiled_training else 1,
             )
             if product is module
             else product(x, types, None, batch)
@@ -1005,6 +1044,8 @@ def test_nonlinear_product(
     other.linear.load_state_dict(module.linear.state_dict())
     for left, right in zip(module.aces, other.aces):
         assert left.instructions == right.instructions
+    for main, gate in zip(module.aces, module.gate_aces):
+        assert main.instructions == gate.instructions
     weight = torch.randn(3, module.weight_numel, device=device)
     factor = torch.randn(3, module.irreps_hidden.dim, device=device)
     with monkeypatch.context() as patch:
@@ -1012,12 +1053,9 @@ def test_nonlinear_product(
         outputs = []
         for product in (module, other):
             projected = torch.cat(
-                (
-                    factor.new_zeros(3, product.weight_numel),
-                    factor.repeat(1, product.num_inputs),
-                ),
-                dim=-1,
-            ).index_select(-1, product.factor_index.argsort())
+                [factor[:, :dim] for dim in product.factor_dims], dim=-1
+            )
+            projected = projected.index_select(-1, product.factor_index.argsort())
             patch.setattr(
                 product.linear_up, "forward", lambda _, value=projected: value
             )
@@ -1088,11 +1126,10 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
     from tace.models.cartesian.layers import cartesian_modules
     from tace.models.cartesian.prod import NonlinearIctdACE
     from tace.models.linear import e3nnLinear
-    from tace.models.spherical.prod import NonlinearCgtpACE
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.set_default_dtype(dtype)
-    monkeypatch.setattr(NonlinearCgtpACE, "asymmetric", asymmetric)
+    monkeypatch.setattr(AsymmetricContraction, "asymmetric", asymmetric)
     monkeypatch.setattr(
         prod,
         "e3nnLinear",
@@ -1105,8 +1142,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
         Lmax=2,
         lmax=2,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
+        num_gate_channel=1 if correlation == 3 else None,
         target_irreps=o3.Irreps("0e+1o+2e"),
         irreps_in=o3.Irreps("2x0e+2x1e+2x1o+2x2e"),
         correlation=[correlation, correlation],
@@ -1116,7 +1152,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
         parity=True,
     )
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    reference = NonlinearCgtpACE(**kwargs).to(device=device, dtype=dtype)
+    reference = AsymmetricContraction(**kwargs).to(device=device, dtype=dtype)
     with torch.no_grad():
         for name, parameter in reference.named_parameters():
             if name.endswith("bias"):
@@ -1226,8 +1262,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
 @pytest.mark.parametrize("agnostic", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("backend", ["eqx", "cue", "both"])
-@pytest.mark.parametrize("hidden", [None, 3])
-def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend, hidden):
+def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend):
     from tace.models.spherical.symmetric_contraction import UuuSymmetricContraction
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -1241,8 +1276,7 @@ def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend, hidden
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=hidden,
+        num_hidden_channel=(2 if correlation == 2 else 3) if agnostic else None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[correlation],
@@ -1253,12 +1287,13 @@ def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend, hidden
         parity=True,
     )
     monkeypatch.setenv("TACE_USE_EQX", "0")
+    assert PRODUCT["mace"] is PRODUCT["symmetric_contraction"] is SymmetricContraction
     reference = PRODUCT["mace"](**kwargs).to(device=device, dtype=dtype)
     monkeypatch.setenv("TACE_USE_EQX", "0" if backend == "cue" else "1")
     monkeypatch.setenv("TACE_USE_CUE", "0" if backend == "eqx" else "1")
-    module = MaceACE(**kwargs).to(device=device, dtype=dtype)
+    module = SymmetricContraction(**kwargs).to(device=device, dtype=dtype)
     module.load_state_dict(reference.state_dict(), strict=True)
-    assert isinstance(module.linear_up, torch.nn.Identity) == (hidden is None)
+    assert isinstance(module.linear_up, torch.nn.Identity) == (not agnostic)
     assert module.product.use_eqx == (backend != "cue")
     assert module.product.use_cue == (backend == "cue")
     assert reference.product.backend == "torch"
@@ -1336,15 +1371,13 @@ def test_mace_official_contraction(monkeypatch, degree, correlation, dtype, back
     device = "cuda" if torch.cuda.is_available() else "cpu"
     monkeypatch.setenv("TACE_USE_EQX", "1" if backend == "cuda" else "0")
     irreps = o3.Irreps([(2, ir) for _, ir in o3.Irreps.spherical_harmonics(degree)])
-    module = MaceACE(
+    module = SymmetricContraction(
         layer=0,
         num_layers=1,
         num_elements=2,
         Lmax=degree,
         lmax=degree,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps.spherical_harmonics(degree),
         irreps_in=irreps,
         correlation=[correlation],
@@ -1397,16 +1430,16 @@ def test_mace_official_contraction(monkeypatch, degree, correlation, dtype, back
 
 @pytest.mark.parametrize("l1l2", ["<", "<=", ">", ">=", "==", "!="])
 def test_mace_product_rejects_path_selection(l1l2):
-    with pytest.raises(NotImplementedError, match="MACE symmetric contraction paths"):
-        MaceACE(
+    with pytest.raises(
+        NotImplementedError, match="does not support explicit path selection"
+    ):
+        SymmetricContraction(
             layer=0,
             num_layers=1,
             num_elements=2,
             Lmax=1,
             lmax=1,
             num_channel=2,
-            num_expert=None,
-            num_channel_per_expert=None,
             target_irreps=o3.Irreps("0e+1o"),
             irreps_in=o3.Irreps("2x0e+2x1o"),
             correlation=[3],
@@ -1419,9 +1452,9 @@ def test_mace_product_rejects_path_selection(l1l2):
 
 @pytest.mark.parametrize("correlation", [1, 2, 3])
 @pytest.mark.parametrize("agnostic", [False, True])
-@pytest.mark.parametrize("hidden,num_nodes", [(2, 0), (3, 4)])
+@pytest.mark.parametrize("num_nodes", [0, 4])
 def test_standard_product_matches_extended_path(
-    monkeypatch, correlation, agnostic, hidden, num_nodes
+    monkeypatch, correlation, agnostic, num_nodes
 ):
     monkeypatch.setenv("TACE_USE_EQX", "0")
     kwargs = dict(
@@ -1431,8 +1464,6 @@ def test_standard_product_matches_extended_path(
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=hidden,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[correlation],
@@ -1445,7 +1476,7 @@ def test_standard_product_matches_extended_path(
         use_first_dropout=True,
     )
     actual = CgtpACE(**kwargs)
-    reference = BilinearMoEACE(**kwargs)
+    reference = BilinearACE(**kwargs)
     reference.load_state_dict(actual.state_dict(), strict=True)
     assert actual.state_dict().keys() == reference.state_dict().keys()
     x = torch.randn(num_nodes, 8, requires_grad=True)
@@ -1517,15 +1548,13 @@ def test_product_without_polar_vectors_and_with_empty_paths(monkeypatch, irreps)
 def test_independent_glu_inputs_keep_antisymmetric_paths(monkeypatch):
     # An axial vector output can contain the cross product of two independent
     # vector fields. Do not use the self-product mask for a bilinear gate.
-    model = BilinearMoEACE(
+    model = BilinearACE(
         layer=0,
         num_layers=1,
         num_elements=1,
         Lmax=1,
         lmax=1,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("1e"),
         irreps_in=o3.Irreps("2x1o"),
         correlation=[2],
@@ -2058,12 +2087,29 @@ def test_time_reversal_wigner6j_rejects_scatter_acceleration(
         )
 
 
+def test_tece_expert_policy():
+    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_config
+    from tace.models.spherical.inter import INTERACTION
+
+    for key in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
+        assert key not in DEFAULT_MODEL_CONFIG["product_basis"]
+        with pytest.raises(
+            ValueError, match=f"product_basis.{key} is not configurable"
+        ):
+            check_model_config({"product_basis": {key: getattr(BilinearMoEACE, key)}})
+    for geometric in ("cgtp", "o2_cgtp", "co3"):
+        layers = [INTERACTION[geometric], INTERACTION["attn"]] * 4
+        assert BilinearMoEACE.matches_stack(layers, 64, 4, 4)
+        assert not BilinearMoEACE.matches_stack(layers[:-2], 64, 4, 4)
+    assert not BilinearMoEACE.matches_stack([INTERACTION["cgtp"]] * 8, 64, 4, 4)
+
+
 @pytest.mark.parametrize("matrix", ["0", "1"])
 @pytest.mark.parametrize(
-    "experts,shared,agnostic",
-    [(1, False, False), (2, False, False), (2, True, False), (1, False, True)],
+    "product,agnostic",
+    [(BilinearACE, False), (BilinearMoEACE, False), (BilinearACE, True)],
 )
-def test_bilinear_product_integration(monkeypatch, matrix, experts, shared, agnostic):
+def test_bilinear_product_integration(monkeypatch, matrix, product, agnostic):
     from tace.models.linear import switch_e3nn_weight_layout
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -2071,23 +2117,20 @@ def test_bilinear_product_integration(monkeypatch, matrix, experts, shared, agno
     def build(enabled):
         monkeypatch.setenv("TACE_USE_EQX", str(int(enabled)))
         layer = (
-            BilinearMoEACE(
+            product(
                 layer=0,
                 num_layers=1,
                 num_elements=2,
                 Lmax=1,
                 lmax=1,
                 num_channel=4,
-                num_expert=experts,
-                num_channel_per_expert=2,
                 target_irreps=o3.Irreps("0e+1o"),
                 irreps_in=o3.Irreps("4x0e+4x1o"),
                 correlation=[2],
                 l1l2=None,
                 bias=True,
-                nonlinear="silu_bilineargate",
+                nonlinear="bilinear_gate",
                 parity=True,
-                use_shared_expert=shared,
                 agnostic=agnostic,
             )
             .double()
@@ -2096,6 +2139,11 @@ def test_bilinear_product_integration(monkeypatch, matrix, experts, shared, agno
         return switch_e3nn_weight_layout(layer, "matrix" if matrix == "1" else "flat")
 
     model, reference = build(True), build(False)
+    if product is BilinearMoEACE:
+        assert model.num_expert == 8 and model.num_channel_per_expert == 32
+        assert model.num_hidden_channel == 256 and model.use_shared_expert
+    else:
+        assert model.num_hidden_channel == 4 and not model.use_shared_expert
     with torch.no_grad():
         for name, p in model.named_parameters():
             if "bias" in name:
@@ -2127,7 +2175,7 @@ def test_bilinear_product_integration(monkeypatch, matrix, experts, shared, agno
 
 
 @pytest.mark.parametrize("correlation", [2, 3, 4])
-@pytest.mark.parametrize("kind", ["cgtp", "nl_cgtp"])
+@pytest.mark.parametrize("kind", ["cgtp", "asymmetric_contraction"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_independent_product_paths(monkeypatch, correlation, kind, device):
     if device == "cuda" and not torch.cuda.is_available():
@@ -2139,8 +2187,6 @@ def test_independent_product_paths(monkeypatch, correlation, kind, device):
         Lmax=2,
         lmax=2,
         num_channel=2,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o+2e"),
         irreps_in=o3.Irreps("2x0e+2x1o+2x2e"),
         correlation=[correlation] * 2,

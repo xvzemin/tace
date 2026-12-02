@@ -145,12 +145,10 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "uv_o2_mag_non_soc",
         "w6j_mag",
         "bilinear",
-        "moe",
         "correlation3",
-        "nl_cgtp",
+        "tace",
         "matrix",
         "normalization",
-        "soft_cap_rms_norm",
     ],
 )
 @pytest.mark.parametrize("fused", [False, True])
@@ -178,36 +176,44 @@ def test_native_cartesian_model(
     if interaction in (
         "matrix",
         "normalization",
-        "soft_cap_rms_norm",
-        "nl_cgtp",
+        "tace",
     ):
         config["atomic_basis"]["type"] = "cgtp"
-    if interaction == "nl_cgtp":
-        config["product_basis"].update(type="nl_cgtp", correlation=3)
+    if interaction == "tace":
+        config["product_basis"].update(
+            type="asymmetric_contraction" if fused else ["tace", "nl_cgtp"],
+            correlation=3,
+            num_hidden_channel=[4, 2],
+            num_gate_channel=[1, None],
+        )
         config["resnet"]["type"] = "BAB"
-        config["layer_norm"]["pre_norm_type"] = "const_norm"
+    if interaction in (
+        "tace",
+        "uv_o2",
+        "uu_o2",
+        "uv_o2_mag",
+        "w6j_mag",
+        "so2",
+        "co3",
+        "o2_cgtp",
+        "correlation3",
+    ):
+        config["atomic_basis"]["num_hidden_channel"] = [2, 4]
+    if interaction == "correlation3":
+        config["product_basis"]["num_hidden_channel"] = 2
     if interaction == "normalization":
         config["layer_norm"].update(
             pre_norm_type="merge_layer_norm",
             final_norm_type="merge_rms_norm",
+            eps=0.125,
             use_first_pre_norm=True,
         )
-    if interaction == "soft_cap_rms_norm":
-        config["layer_norm"].update(
-            pre_norm_type="soft_cap_rms_norm",
-            final_norm_type="soft_cap_rms_norm",
-            use_first_pre_norm=True,
-        )
-    if interaction in ("bilinear", "moe", "correlation3"):
+    if interaction in ("bilinear", "correlation3"):
         config["atomic_basis"]["type"] = "cgtp"
         if interaction == "correlation3":
             config["product_basis"]["correlation"] = 3
         else:
             config["product_basis"]["nonlinear"] = "bilinear_gate"
-        if interaction == "moe":
-            config["product_basis"].update(
-                num_expert=2, num_channel_per_expert=2, use_shared_expert=True
-            )
     if "mag" in interaction:
         config["atomic_basis"]["type"] = (
             "w6j_mag" if interaction == "w6j_mag" else "uv_o2_mag"
@@ -256,15 +262,24 @@ def test_native_cartesian_model(
     if fused:
         monkeypatch.setenv("TACE_USE_EQX", "1")
     module = convert_basis(reference)
-    if interaction == "nl_cgtp":
+    if interaction == "tace":
         from tace.models.cartesian.prod import NonlinearIctdACE
 
+        rep = reference.readout_fn.representation
+        for block, width in zip(rep.interactions, (2, 4)):
+            assert all(mul == width for mul, _ in block.linear_up.irreps_out)
+            assert all(mul == width for mul, _ in block.rejector.irreps_out)
+            assert all(mul == 3 for mul, _ in block.irreps_out)
+        assert [(p.num_hidden_channel, p.num_gate_channel) for p in rep.products] == [
+            (4, 1),
+            (2, 2),
+        ]
         assert all(
             isinstance(block, NonlinearIctdACE)
             for block in module.readout_fn.representation.products
         )
-        assert (
-            module.readout_fn.model_config["product_basis"]["type"] == "nonlinear_ictd"
+        assert module.readout_fn.model_config["product_basis"]["type"] == (
+            "nonlinear_ictd" if fused else ["nonlinear_ictd"] * 2
         )
     if fused:
         for block in module.readout_fn.representation.interactions:
@@ -315,6 +330,16 @@ def test_native_cartesian_model(
     export_tace(module, str(path))
     restored = load_tace(str(path), device=DEVICE, dtype="float64")
     spherical = convert_basis(module, "spherical")
+    if interaction == "tace":
+        expected_type = (
+            "asymmetric_contraction" if fused else ["asymmetric_contraction"] * 2
+        )
+        assert (
+            spherical.readout_fn.model_config["product_basis"]["type"] == expected_type
+        )
+        assert (
+            reference.readout_fn.model_config["product_basis"]["type"] == expected_type
+        )
     for model in (restored, spherical):
         output = model({k: v.clone() for k, v in data.items()})
         for key in config["target_property"]:
@@ -410,6 +435,49 @@ def save_checkpoint(model, path):
         },
         path,
     )
+
+
+@pytest.mark.parametrize("suffix", [".pt", ".ckpt"])
+def test_saved_model_options(precision_model, tmp_path, suffix):
+    path = tmp_path / ("model" + suffix)
+    save = save_checkpoint if suffix == ".ckpt" else export_tace
+    cfg = precision_model.readout_fn.model_config
+    cfg["kwargs"] = {"kwargs": {"normalizer": {}}}
+    cfg["atomic_basis"].update(edge_ace_hidden=None, use_asymmetric_contraction=False)
+    cfg["product_basis"]["num_expert"] = None
+    cfg["radial_basis"]["order"] = 0
+    save(precision_model, str(path))
+    restored = load_tace(path, device="cpu").readout_fn.model_config
+    assert "edge_ace_hidden" not in restored["atomic_basis"]
+    assert "use_asymmetric_contraction" not in restored["atomic_basis"]
+    assert "num_expert" not in restored["product_basis"]
+    assert "order" not in restored["radial_basis"]
+    assert "kwargs" not in restored and "normalizer" not in restored
+    cfg["atomic_basis"]["num_hiden_channel"] = 4
+    save(precision_model, str(path))
+    with pytest.raises(RuntimeError, match="atomic_basis.num_hiden_channel"):
+        load_tace(path, device="cpu")
+
+
+def test_expert_product_requires_saved_weights(monkeypatch, tmp_path):
+    from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
+
+    cfg = make_model("so2").readout_fn.model_config
+    args = (cfg, cfg["statistics"], cfg["target_property"], [])
+    shared = {
+        "readout_fn.representation.products.0.shared_coefs.0.weight": torch.empty(0)
+    }
+    with pytest.raises(RuntimeError, match="TECE-OAM-RRA-1.0 architecture"):
+        create_model(*args, state_dict=shared)
+    monkeypatch.setattr(BilinearMoEACE, "matches_stack", lambda *args: True)
+    fresh = create_model(*args)
+    assert type(fresh.readout_fn.representation.products[0]) is BilinearACE
+    expert = create_model(*args, state_dict=shared)
+    path = tmp_path / "renamed.pt"
+    export_tace(expert, str(path))
+    loaded = load_tace(path, device="cpu")
+    assert type(loaded.readout_fn.representation.products[0]) is BilinearMoEACE
+    assert "_tece_oam_rra" not in loaded.readout_fn.model_config
 
 
 @pytest.mark.parametrize("method", ["spline", "sample"])
@@ -1822,7 +1890,7 @@ def make_model(
         target_property=["energy", "forces", "stress"],
     )
     config["atomic_basis"].update(type=["cgtp", interaction], num_head=1)
-    if interaction in ("mace", "nl_cgtp", "nonlinear_ictd"):
+    if interaction in ("mace", "tace", "nonlinear_ictd"):
         config["atomic_basis"]["type"] = "cgtp"
         config["product_basis"].update(type=interaction, correlation=3)
     if interaction == "nonlinear_ictd":
@@ -1847,7 +1915,7 @@ def make_model(
     )
     config["fidelity"] = [{"name": "a"}, {"name": "b"}]
     if interaction == "so2":
-        config["product_basis"].update(num_expert=2, num_channel_per_expert=2)
+        config["product_basis"]["nonlinear"] = "bilinear_gate"
     elif interaction == "uv_o2_mag":
         config["parity"] = True
         config["node_update"]["magnetic_type"] = "element2"
@@ -2171,7 +2239,7 @@ def test_attenuation_requires_cgtp(interaction, double_precision):
     assert f"layer 2 uses '{interaction}'" in str(error.value.__cause__)
 
 
-@pytest.mark.parametrize("product", ["nl_cgtp", "nonlinear_ictd"])
+@pytest.mark.parametrize("product", ["tace", "nonlinear_ictd"])
 def test_nonlinear_product_loading(tmp_path, double_precision, product):
     model = make_model(product).train()
     expected = evaluate(model)
@@ -2194,7 +2262,7 @@ def test_nonlinear_product_loading(tmp_path, double_precision, product):
         "uv_o2",
         "uv_o2_mag",
         "mace",
-        "nl_cgtp",
+        "tace",
         "nonlinear_ictd",
     ],
 )
@@ -2206,6 +2274,15 @@ def test_select_elements(interaction, elements, tmp_path, double_precision):
     path = tmp_path / "selected.pt"
     export_tace(selected, str(path))
     restored = load_tace(path, device=DEVICE).eval()
+    if interaction in ("mace", "tace"):
+        expected_type = (
+            "symmetric_contraction"
+            if interaction == "mace"
+            else "asymmetric_contraction"
+        )
+        assert (
+            restored.readout_fn.model_config["product_basis"]["type"] == expected_type
+        )
     assert restored.get_atomic_numbers() == selected.get_atomic_numbers()
     assert restored.readout_fn.num_fidelities == 2
     for fidelity in range(2):
@@ -2300,7 +2377,7 @@ def test_legacy_model_defaults(tmp_path, double_precision):
 @pytest.mark.parametrize(
     "variant,interaction_bias,product_bias",
     [
-        ("nl_cgtp", False, True),
+        ("tace", False, True),
         ("nonlinear_ictd", True, False),
         ("uv_o2_mag", False, True),
         ("so2", False, False),

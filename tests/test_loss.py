@@ -1055,7 +1055,11 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         ElementNodeUpdate,
         SphericalTensorNodeEmbedding,
     )
-    from tace.models.spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE
+    from tace.models.spherical.prod import (
+        AsymmetricContraction,
+        CgtpACE,
+        SymmetricContraction,
+    )
     from tace.models.spherical.readout import EdgeReadOut, ScalarReadOut
     from tace.models.spherical.scatter_norm import DensityScatterNorm
 
@@ -1131,8 +1135,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         Lmax=1,
         lmax=1,
         num_channel=4,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("4x0e+4x1o"),
         correlation=[2],
@@ -1142,8 +1144,8 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         parity=True,
     )
     model.product = CgtpACE(**product_kwargs)
-    model.mace = MaceACE(**product_kwargs)
-    model.nonlinear_product = NonlinearCgtpACE(**product_kwargs)
+    model.mace = SymmetricContraction(**product_kwargs)
+    model.nonlinear_product = AsymmetricContraction(**product_kwargs)
     model.nonlinear_cartesian = NonlinearIctdACE(**product_kwargs)
     for module in (
         model.product,
@@ -1181,6 +1183,9 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     ):
         expected.update(id(p) for p in module.weight)
     expected.add(id(model.mace.weight))
+    for product in (model.nonlinear_product, model.nonlinear_cartesian):
+        expected.add(id(product.gate[0].weight))
+        assert by_param[id(product.gate[0].bias)]["weight_decay"] == 0.0
     density_weight = model.density.edge_density.mlp[0].weight
     expected.add(id(density_weight))
     assert by_param[id(density_weight)]["weight_decay"] == 0.0

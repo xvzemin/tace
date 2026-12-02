@@ -617,11 +617,11 @@ class O3MagneticWigner6jInteraction(O3CgtpInteraction):
 
     def _build_rejector(self) -> torch.nn.Module:
         return Wigner6jTensorProductConv(
-            self.irreps_in,
+            self.irreps_conv_in,
             self.irreps_sh,
             self.magnetic_node_irreps,
             self.irreps_mid,
-            self.irreps_out,
+            self.irreps_conv_out,
             l1l2=self.l1l2,
         )
 
@@ -686,7 +686,9 @@ class O2MagneticInteraction(UvO2Interaction):
         if self.magnetic_edge_irreps is None:
             raise ValueError("uv_o2_mag requires magnetic_edge_irreps.")
         self.magnetic_edge_irreps_out = (
-            o3.Irreps([(self.num_channel, ir) for _, ir in self.magnetic_edge_irreps])
+            o3.Irreps(
+                [(self.num_hidden_channel, ir) for _, ir in self.magnetic_edge_irreps]
+            )
             .sort()
             .irreps.simplify()
         )
@@ -737,10 +739,10 @@ class O2MagneticInteraction(UvO2Interaction):
 
     def _build_rejector(self) -> torch.nn.Module:
         rejector = MagneticUvO2TensorProductConv(
-            self.irreps_in,
-            self.irreps_out,
+            self.irreps_conv_in,
+            self.irreps_conv_out,
             self.magnetic_edge_irreps_out,
-            num_channel=self.num_channel,
+            num_channel=self.num_hidden_channel,
             mmax=self.mmax,
             use_bias=self.use_bias,
             even_scalar_act=ACTIVATION[

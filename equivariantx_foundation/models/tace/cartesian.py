@@ -674,7 +674,7 @@ def _lower_product(module, *, backend):
 
 
 def _select_ictd_factors(module, programs, *, backend):
-    for factor, program in zip(module.aces, programs, strict=True):
+    for factor, program in zip(module.product_stages, programs, strict=True):
         if program is None:
             continue
         tp = factor.tp
@@ -697,7 +697,10 @@ def _measured_ictd_product(module):
         and memory_first()
         and not acceleration_enabled("eqx", kernel="product")
         and torch.get_float32_matmul_precision() == "highest"
-        and module.num_channel == module.num_hidden_channel == 64
+        and module.num_channel
+        == module.num_hidden_channel
+        == module.num_gate_channel
+        == 64
         and (module.Lmax, module.lmax, module.correlation) == (2, 3, 3)
         and module.num_layers == 2
         and module.layer in (0, 1)
@@ -731,7 +734,7 @@ def _nonlinear_ictd_rule(module, backend, task, automatic, measured_stack):
             type(factor) is not UuuTensorProduct
             or type(factor.tp) is not co3.ictd.TensorProduct
             or not factor.tp.project
-            for factor in module.aces
+            for factor in module.product_stages
         )
     ):
         return None, "retained the host nonlinear ICTD product"
@@ -743,14 +746,14 @@ def _nonlinear_ictd_rule(module, backend, task, automatic, measured_stack):
         return None, "retained the host ICTD factor backends"
     if backend == "cuda" and (
         not next(module.parameters()).is_cuda
-        or any(f.tp.backend != "torch" for f in module.aces)
+        or any(f.tp.backend != "torch" for f in module.product_stages)
     ):
         return None, "requires native Torch ICTD factors on a CUDA model"
     # The same bounded sparse coefficients used by the native CUDA TP. Each factor
     # retains its own projector, so the next order and its gate see STF features.
     programs = tuple(
         f.tp.kernel_metadata or f.tp.channel_metadata(f.tp.couplings)
-        for f in module.aces
+        for f in module.product_stages
     )
     if automatic and tuple(p is not None for p in programs) != (
         True,
@@ -783,7 +786,7 @@ def cartesian_bucket_product(module):
         and f.tp.project
         and f.tp.backend == f.tp.projection.backend == "cuda"
         and f.tp.kernel_metadata is not None
-        for f in module.aces
+        for f in module.product_stages
     )
 
 

@@ -97,13 +97,14 @@ class FrozenBilinearProduct(torch.nn.Module):
     >>> irreps = o3.Irreps("2x0e + 2x1o")
     >>> product = BilinearMoEACE(
     ...     layer=0, num_layers=1, num_elements=3, Lmax=1, lmax=1,
-    ...     num_channel=2, num_expert=2, num_channel_per_expert=1,
+    ...     num_channel=2,
     ...     target_irreps=o3.Irreps("0e + 1o"), irreps_in=irreps,
-    ...     correlation=[2], l1l2=None, nonlinear="bilinear_gate", use_shared_expert=True,
-    ... ).eval().requires_grad_(False)
+    ...     correlation=[2], l1l2=None, nonlinear="bilinear_gate",
+    ... ).double().eval().requires_grad_(False)
     >>> elements = torch.tensor([2, 0])
     >>> folded = FrozenBilinearProduct(product, backend="torch", elements=elements)
-    >>> x, local = irreps.randn(3, -1), torch.tensor([0, 1, 0])
+    >>> x = irreps.randn(3, -1, dtype=torch.float64)
+    >>> local = torch.tensor([0, 1, 0])
     >>> batch = torch.zeros_like(local)
     >>> expected = product(x, elements[local], None, batch)
     >>> torch.testing.assert_close(folded(x, local, None, batch), expected)
@@ -133,7 +134,6 @@ class FrozenBilinearProduct(torch.nn.Module):
             "_double_hidden_slices",
             "_hidden_muls",
             "_hidden_ir_dims",
-            "residual_scale",
         ):
             setattr(self, key, getattr(product, key))
         n = product.coefs[0].num_elements
@@ -176,4 +176,4 @@ class FrozenBilinearProduct(torch.nn.Module):
             + self.second(x, y, gates, self.coefficient1, node_type)
             + self.bias[node_type]
         )
-        return torch.add(sc, out, alpha=self.residual_scale) if sc is not None else out
+        return sc + out if sc is not None else out

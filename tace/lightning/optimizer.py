@@ -29,7 +29,7 @@ from tace.models.radial import (
 )
 from tace.models.spherical.base import ReadOut
 from tace.models.spherical.mtace import MagneticBasis
-from tace.models.spherical.prod import MaceACE
+from tace.models.spherical.prod import SymmetricContraction
 from tace.models.spherical.readout import DirectHessianReadout, EdgeReadOut
 from tace.models.spherical.scatter_norm import ScatterNorm
 from tace.utils.loss.uncertainty import UncertaintyLoss
@@ -202,7 +202,7 @@ PARAMETER_RULES = {
         "alpha": "adam",
         "beta": "adam",
     },
-    MaceACE: {"weight": "batched_matrix"},
+    SymmetricContraction: {"weight": "batched_matrix"},
     "tace.models.spherical.symmetric_contraction.Contraction": {
         "weights_max": "batched_matrix",
         "weights.*": "batched_matrix",

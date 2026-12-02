@@ -11,6 +11,7 @@ from numbers import Real
 from typing import Any
 
 from ...dataset.quantity import PROPERTIES
+from ..layer_norm import NORMALIZATIONS
 from ..mlp import MLP
 from ..radial import RadialBasis
 
@@ -67,17 +68,16 @@ DEFAULT_MODEL_CONFIG = {
     },
     "atomic_basis": {
         "type": "cgtp",
-        "bias": True,
         "l1l2": None,
         "scatter_norm": "avg_num_neighbors",
         "nonlinear": "gate",
         "edge_nonlinear": "gate",
-        "use_asymmetric_contraction": True,
         "num_head": None,
-        "edge_ace_hidden": None,
         "gate_m0": True,
         "scalar_act": None,
         "tensor_act": None,
+        "num_hidden_channel": None,
+        "bias": True,
     },
     "resnet": {
         "type": "BB",
@@ -88,6 +88,7 @@ DEFAULT_MODEL_CONFIG = {
         "pre_norm_type": None,
         "final_norm_type": None,
         "use_first_pre_norm": False,
+        "eps": None,
     },
     "product_basis": {
         "type": "cgtp",
@@ -96,12 +97,11 @@ DEFAULT_MODEL_CONFIG = {
         "correlation": 2,
         "use_reduced_path": False,
         "return_components": None,
-        "num_expert": None,
-        "num_channel_per_expert": None,
-        "use_shared_expert": False,
         "nonlinear": None,
         "scalar_act": None,
         "agnostic": False,
+        "num_hidden_channel": None,
+        "num_gate_channel": None,
     },
     "readout_emlp": {
         "bias": False,
@@ -183,6 +183,23 @@ def recursive_update(
     return result
 
 
+def _check_config_keys(cfg, fields, path="model.config"):
+    for key, value in cfg.items():
+        name = f"{path}.{key}"
+        if key not in fields:
+            raise ValueError(f"Unknown model option: {name}.")
+        if (
+            not isinstance(fields[key], dict)
+            or name == "model.config.long_range.les.les_arguments"
+        ):
+            continue
+        if name == "model.config.fidelity" and isinstance(value, list):
+            for index, entry in enumerate(value):
+                _check_config_keys(entry, fields[key], f"{name}[{index}]")
+        elif isinstance(value, Mapping):
+            _check_config_keys(value, fields[key], name)
+
+
 def get_invariant_property(ue: dict) -> list[str]:
     invariant_property = []
     for p, v in ue.items():
@@ -197,6 +214,48 @@ def get_equivariant_property(ue: dict) -> list[str]:
         if v["enable"] and PROPERTIES[p]["rank"] > 0:
             equivariant_property.append(p)
     return equivariant_property
+
+
+def resolve_layer_options(
+    atomic: dict, product: dict, num_layers: int
+) -> tuple[dict, dict]:
+    """Resolve shared and per-layer interaction and product options."""
+    atomic, product = dict(atomic), dict(product)
+    for name, block, keys in (
+        (
+            "atomic_basis",
+            atomic,
+            ("type", "nonlinear", "edge_nonlinear", "num_hidden_channel"),
+        ),
+        (
+            "product_basis",
+            product,
+            ("type", "correlation", "num_hidden_channel", "num_gate_channel"),
+        ),
+    ):
+        for key in keys:
+            value = block[key]
+            path = f"{name}.{key}"
+            if isinstance(value, (int, str)) or value is None:
+                value = [value] * num_layers
+            if not isinstance(value, list):
+                raise TypeError(
+                    f"{path} must be a scalar or a list of per-layer values."
+                )
+            if len(value) != num_layers:
+                raise ValueError(f"{path} requires one entry per layer.")
+            if key in ("num_hidden_channel", "num_gate_channel") and any(
+                v is not None and (type(v) is not int or v <= 0) for v in value
+            ):
+                raise ValueError(f"{path} must be a positive integer or null.")
+            if key in ("nonlinear", "edge_nonlinear") and any(
+                v not in (None, "gate") for v in value
+            ):
+                raise ValueError(f"{path} must be null or 'gate' per layer.")
+            block[key] = value
+    if product["nonlinear"] not in (None, "bilinear_gate"):
+        raise ValueError("product_basis.nonlinear must be null or 'bilinear_gate'.")
+    return atomic, product
 
 
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -214,20 +273,47 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("use_interpolation requires radial_basis='spb'.")
     atomic_basis = cfg["atomic_basis"]
     product_basis = cfg["product_basis"]
+    for name in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
+        if name in product_basis:
+            raise ValueError(f"product_basis.{name} is not configurable.")
 
     if cfg["mlp_type"] not in MLP:
         raise ValueError("mlp_type must be 'mlp_v1' or 'mlp_v2'.")
-    if cfg["layer_norm"]["final_norm_type"] == "const_norm":
-        raise ValueError(
-            "layer_norm.final_norm_type='const_norm' is not supported. "
-            "Use 'const_norm' only for layer_norm.pre_norm_type."
-        )
+    norm = cfg["layer_norm"]
+    for key in ("pre_norm_type", "final_norm_type"):
+        if norm[key] is not None and norm[key] not in NORMALIZATIONS:
+            raise ValueError(f"Unknown layer_norm.{key}: {norm[key]!r}.")
+    eps = norm["eps"]
+    if eps is not None and (
+        isinstance(eps, bool)
+        or not isinstance(eps, Real)
+        or not math.isfinite(eps)
+        or eps <= 0
+    ):
+        raise ValueError("layer_norm.eps must be finite and positive or null.")
     if "multi_cutoff" in radial:
         raise ValueError(
             "Unsupported option radial_basis.multi_cutoff. Set model.config.cutoff instead."
         )
     if "mlp_type" in radial:
         raise ValueError("Set model.config.mlp_type instead of radial_basis.mlp_type.")
+    _check_config_keys(
+        cfg,
+        {
+            **DEFAULT_MODEL_CONFIG,
+            "_target_": None,
+            "wrapper": {"_target_": None},
+            "compile_backend": None,
+            "cutoff": None,
+            "atomic_numbers": None,
+            "atomic_energies": None,
+            "statistics": None,
+        },
+    )
+    atomic_basis, product_basis = resolve_layer_options(
+        atomic_basis, product_basis, cfg["num_layers"]
+    )
+    cfg["atomic_basis"], cfg["product_basis"] = atomic_basis, product_basis
     if radial["mlp_norm"] not in (None, "identity", "layer_norm", "rms_norm"):
         raise ValueError(
             "radial_basis.mlp_norm must be null, 'identity', 'layer_norm' or 'rms_norm'."
@@ -310,26 +396,9 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         else None
     )
 
-    universal_embedding = {
-        name: cfg["universal_embedding"][name]
-        for name in DEFAULT_MODEL_CONFIG["universal_embedding"]
-    }
-    cfg["universal_embedding"] = universal_embedding
+    universal_embedding = cfg["universal_embedding"]
     cfg["invariant_property"] = get_invariant_property(universal_embedding)
     cfg["equivariant_property"] = get_equivariant_property(universal_embedding)
-
-    for block, keys in (
-        (atomic_basis, ("type", "nonlinear", "edge_nonlinear")),
-        (product_basis, ("type", "correlation")),
-    ):
-        for key in keys:
-            value = block[key]
-            if isinstance(value, (int, str)) or value is None:
-                block[key] = [value] * cfg["num_layers"]
-            elif not isinstance(value, list):
-                raise TypeError(
-                    f"{key} must be a scalar or a list of per-layer values."
-                )
 
     components = product_basis["return_components"]
     if components is not None:

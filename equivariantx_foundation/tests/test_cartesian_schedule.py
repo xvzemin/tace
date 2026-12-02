@@ -156,8 +156,6 @@ def test_ictd_product_live_weights(setup):
             Lmax=2,
             lmax=2,
             num_channel=3,
-            num_expert=None,
-            num_channel_per_expert=None,
             target_irreps=o3.Irreps("0e+1o+2e"),
             irreps_in=irreps,
             correlation=[2, 2],

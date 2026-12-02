@@ -8,7 +8,11 @@ from e3nn import o3
 
 from equivariantx_foundation.models.tace.foundation import shared_parameter_copy
 from equivariantx_foundation.models.tace.products import product_rule
-from tace.models.spherical.prod import CgtpACE, MaceACE, NonlinearCgtpACE
+from tace.models.spherical.prod import (
+    AsymmetricContraction,
+    CgtpACE,
+    SymmetricContraction,
+)
 
 
 def make_product(kind, degree=2, agnostic=False, channels=3):
@@ -19,8 +23,6 @@ def make_product(kind, degree=2, agnostic=False, channels=3):
         Lmax=1,
         lmax=1,
         num_channel=channels,
-        num_expert=None,
-        num_channel_per_expert=None,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps(f"{channels}x0e+{channels}x1o"),
         correlation=[degree, degree],
@@ -34,7 +36,7 @@ def make_product(kind, degree=2, agnostic=False, channels=3):
 
 @pytest.mark.parametrize(
     "kind,degree,agnostic",
-    [(CgtpACE, 2, False), (CgtpACE, 3, True), (NonlinearCgtpACE, 3, False)],
+    [(CgtpACE, 2, False), (CgtpACE, 3, True), (AsymmetricContraction, 3, False)],
 )
 @pytest.mark.parametrize(
     "backend,device", [("torch", "cpu"), ("torch", "cuda"), ("cuda", "cuda")]
@@ -98,21 +100,18 @@ def test_unsupported_products_are_left_native(monkeypatch):
         assert product_rule(module, backend="torch", task="inference")[0] is None
 
 
-def make_bilinear(
-    experts, shared, agnostic, *, matrix=False, elements=4, cartesian=False
-):
+def make_bilinear(grouped, agnostic, *, matrix=False, elements=4, cartesian=False):
     from tace.models.linear import switch_e3nn_weight_layout
-    from tace.models.spherical.tece_oam_rra import BilinearMoEACE
+    from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
 
-    layer = BilinearMoEACE(
+    product_cls = BilinearMoEACE if grouped else BilinearACE
+    layer = product_cls(
         layer=0,
         num_layers=2,
         num_elements=elements,
         Lmax=2 if cartesian else 1,
         lmax=2 if cartesian else 1,
         num_channel=4,
-        num_expert=experts,
-        num_channel_per_expert=4 // experts,
         target_irreps=o3.Irreps("0e+1o+2e" if cartesian else "0e+1o"),
         irreps_in=o3.Irreps("4x0e+4x1o+4x2e" if cartesian else "4x0e+4x1o"),
         correlation=[2, 2],
@@ -121,7 +120,6 @@ def make_bilinear(
         nonlinear="bilinear_gate",
         parity=True,
         agnostic=agnostic,
-        use_shared_expert=shared,
     )
     switch_e3nn_weight_layout(layer, "matrix" if matrix else "flat")
     if cartesian:
@@ -136,7 +134,7 @@ def test_bilinear_host_selection(monkeypatch, existing):
     from equivariantx_foundation.models.tace.products import host_product_provider
 
     monkeypatch.setenv("TACE_USE_EQX", str(int(existing)))
-    p = make_bilinear(2, True, False)
+    p = make_bilinear(True, False)
     assert not hasattr(p, "eqx_ace")
     assert host_product_provider(p) is None
     assert product_rule(p, backend="cuda", task="training")[0] is None
@@ -168,22 +166,20 @@ def test_bilinear_host_selection(monkeypatch, existing):
     not torch.cuda.is_available(), reason="native CUDA bilinear contraction"
 )
 @pytest.mark.parametrize(
-    "experts,shared,agnostic,matrix,elements,cartesian",
+    "grouped,agnostic,matrix,elements,cartesian",
     [
-        (1, False, True, False, 4, False),
-        (1, False, False, True, 4, False),
-        (2, False, False, False, 4, False),
-        (2, True, False, True, 4, False),
-        (2, True, False, True, 32, False),
-        (1, False, True, False, 4, True),
-        (2, True, False, True, 32, True),
+        (False, True, False, 4, False),
+        (False, False, True, 4, False),
+        (True, False, False, 4, False),
+        (True, False, True, 32, False),
+        (False, True, False, 4, True),
+        (True, False, True, 32, True),
     ],
 )
 def test_bilinear_live_second_order(
     monkeypatch,
     double_precision,
-    experts,
-    shared,
+    grouped,
     agnostic,
     matrix,
     elements,
@@ -191,7 +187,7 @@ def test_bilinear_live_second_order(
 ):
     monkeypatch.setenv("TACE_USE_EQX", "0")
     p = make_bilinear(
-        experts, shared, agnostic, matrix=matrix, elements=elements, cartesian=cartesian
+        grouped, agnostic, matrix=matrix, elements=elements, cartesian=cartesian
     ).cuda()
     with torch.no_grad():
         for n, v in p.named_parameters():
@@ -294,7 +290,7 @@ def test_existing_eqx_schedule_is_preserved(monkeypatch):
 
 def test_nonlinear_torch_is_opt_in(monkeypatch):
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    source = make_product(NonlinearCgtpACE)
+    source = make_product(AsymmetricContraction)
     assert (
         product_rule(source, backend="torch", task="training", automatic=True)[0]
         is None
@@ -308,7 +304,7 @@ def test_nonlinear_torch_is_opt_in(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_existing_cuda_nonlinear_schedule_is_preserved(monkeypatch):
     monkeypatch.setenv("TACE_USE_EQX", "1")
-    source = make_product(NonlinearCgtpACE).float().cuda()
+    source = make_product(AsymmetricContraction).float().cuda()
     for backend in ("torch", "cuda"):
         lower, reason = product_rule(source, backend=backend, task="training")
         assert lower is None and "existing" in reason
@@ -319,7 +315,7 @@ def test_mace_selects_existing_program_without_rebuilding(monkeypatch, host, oth
     monkeypatch.setattr("equivariantx.ops.config.DEFAULT_BACKEND", host)
     monkeypatch.setenv("TACE_USE_EQX", "1")
     monkeypatch.setenv("TACE_USE_CUE", "0")
-    source = make_product(MaceACE, degree=3)
+    source = make_product(SymmetricContraction, degree=3)
     native, reason = product_rule(source, backend=host, task="inference")
     assert native is None and "already" in reason
     lower, _ = product_rule(source, backend=other, task="training")
@@ -338,7 +334,7 @@ def test_existing_mace_cue_provider_is_preserved(monkeypatch):
     pytest.importorskip("cuequivariance_torch")
     monkeypatch.setenv("TACE_USE_EQX", "0")
     monkeypatch.setenv("TACE_USE_CUE", "1")
-    source = make_product(MaceACE)
+    source = make_product(SymmetricContraction)
     assert source.product.use_cue and source.product.fused_tp is not None
     for backend in ("torch", "cuda"):
         lower, reason = product_rule(source, backend=backend, task="training")
@@ -472,7 +468,7 @@ def test_mace_plan_retarget_efs_and_live_sgd(monkeypatch, double_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA Graph training")
-@pytest.mark.parametrize("kind", ["mace", "nl_cgtp", "bilinear"])
+@pytest.mark.parametrize("kind", ["mace", "tace", "bilinear"])
 def test_spherical_product_training_bucket(kind, monkeypatch):
     from equivariantx.ops.cuda.o3 import symmetric_contraction
     from equivariantx_foundation import optimize
@@ -492,12 +488,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
         if kind == "bilinear":
             cfg["num_channel"] = 4
             cfg["product_basis"].update(
-                type="cgtp",
-                nonlinear="bilinear_gate",
-                correlation=2,
-                num_expert=2,
-                num_channel_per_expert=2,
-                use_shared_expert=True,
+                type="cgtp", nonlinear="bilinear_gate", correlation=2
             )
         else:
             cfg["product_basis"].update(type=kind, correlation=3)
@@ -522,7 +513,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
     elif kind == "bilinear":
         target, kernel = bilinear, "evaluate"
         with monkeypatch.context() as mp:
-            mp.setattr(first.scheduled_contraction.shared, "backend", "torch")
+            mp.setattr(first.scheduled_contraction, "backend", "torch")
             assert not training.supports_training_buckets(model)
     else:
         target, kernel = products, "channel_product"
@@ -565,7 +556,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
         model, opt, cases[0], max_atoms=6, max_edges=12
     )
     assert len(called) >= sum(
-        len(p.aces) if kind == "nl_cgtp" else 1 for p in rep.products
+        len(p.aces) if kind == "tace" else 1 for p in rep.products
     )
     graph = bucket.step.graph
     for data in cases:
@@ -598,124 +589,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
             if kind == "mace":
                 live = (product.weight,)
             elif kind == "bilinear":
-                live = (product.coefs[1].weight, product.shared_coefs[1].weight)
+                live = (product.coefs[1].weight,)
             else:
                 live = tuple(product.linear_up.parameters())
             assert all(p.grad is not None and p.grad.abs().max() > 0 for p in live)
-
-
-@pytest.mark.parametrize("existing_fusion", [False, True])
-def test_tace_path_gate_portable_and_existing_program(
-    monkeypatch, double_precision, existing_fusion
-):
-    from equivariantx_foundation.models.tace.products import host_product_provider
-    from tace.models.spherical.prod import TaceACE
-
-    monkeypatch.setenv("TACE_USE_EQX", str(int(existing_fusion)))
-    module = make_product(TaceACE, degree=3)
-    assert hasattr(module, "eqx_metadata") == existing_fusion
-    assert (
-        host_product_provider(module) == "eqx_torch"
-    )  # CPU path, even with prepared CUDA metadata
-    for backend in ("torch", "cuda"):
-        assert product_rule(module, backend=backend, task="training")[0] is None
-    x = torch.randn(5, module.irreps_in.dim, requires_grad=True)
-    y = module(x, torch.zeros(5, dtype=torch.long), None, None)
-    (grad,) = torch.autograd.grad(y.square().sum(), x, create_graph=True)
-    mixed = torch.autograd.grad(grad.square().sum(), (x, *module.parameters()))
-    assert all(g.isfinite().all() and g.abs().max() > 0 for g in mixed)
-
-
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="native CUDA path-gate fusion"
-)
-def test_tace_path_gate_regional_live_derivatives_and_retarget(
-    monkeypatch, double_precision
-):
-    from equivariantx_foundation import optimize
-    from equivariantx_foundation.models.tace import nonlinear_ace
-    from equivariantx_foundation.models.tace.products import _ScheduledPathGates
-    from equivariantx_foundation.tests.test_tace_plan import (
-        EFS,
-        efs_loss,
-        graph,
-        make_model,
-    )
-    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
-    from tace.models.spherical.prod import TaceACE
-    from tace.utils.env import ACCELERATION_ENV
-
-    for flag in ACCELERATION_ENV.values():
-        monkeypatch.setenv(flag, "0")
-    monkeypatch.setitem(DEFAULT_MODEL_CONFIG["product_basis"], "type", "tace")
-    monkeypatch.setitem(DEFAULT_MODEL_CONFIG["product_basis"], "correlation", 3)
-    source, reference = (make_model().double().cuda().train() for _ in range(2))
-    with torch.no_grad():
-        for name, p in source.named_parameters():
-            if name.startswith("readout_fn.representation.products.") and name.endswith(
-                "bias"
-            ):
-                p.normal_(std=0.1)
-    reference.load_state_dict(source.state_dict())
-    opt, ref_opt = (
-        torch.optim.SGD(m.parameters(), lr=0.01) for m in (source, reference)
-    )
-    native = source.readout_fn.representation.products[0]
-    assert (
-        product_rule(native, backend="cuda", task="training", automatic=True)[0] is None
-    )
-    with native.generalized.blocks[0].register_forward_hook(lambda *_: None):
-        assert product_rule(native, backend="cuda", task="training")[0] is None
-    with monkeypatch.context() as mp:
-        mp.setitem(
-            native.linear_up._buffers, "_bias_mask", 2 * native.linear_up._bias_mask
-        )
-        assert product_rule(native, backend="cuda", task="training")[0] is None
-    with monkeypatch.context() as mp:
-        mp.setattr(native, "fully_connected", True)
-        assert product_rule(native, backend="cuda", task="training")[0] is None
-    model = optimize(source, family="tace", backend="cuda", task="training")
-    assert all(
-        type(p) is _ScheduledPathGates for p in model.readout_fn.representation.products
-    )
-    assert all(
-        a is b for a, b in zip(model.parameters(), source.parameters(), strict=True)
-    )
-    assert not hasattr(native, "_foundation_path_program")
-    assert model.state_dict().keys() == source.state_dict().keys()
-    assert optimize(model, family="tace", backend="cuda", task="training") is model
-    called = []
-    original = nonlinear_ace.run
-
-    def audited(module, *args, **kwargs):
-        called.append(True)
-        return original(module, *args, **kwargs)
-
-    monkeypatch.setattr(nonlinear_ace, "run", audited)
-
-    data = graph("cuda")
-    for _ in range(2):
-        ref_opt.zero_grad(set_to_none=True)
-        opt.zero_grad(set_to_none=True)
-        expected, actual = reference(data), model(data)
-        for key in EFS:
-            torch.testing.assert_close(actual[key], expected[key], rtol=3e-7, atol=2e-9)
-        efs_loss(expected).backward()
-        efs_loss(actual).backward()
-        for p, q in zip(model.parameters(), reference.parameters(), strict=True):
-            torch.testing.assert_close(p.grad, q.grad, rtol=4e-7, atol=2e-9)
-        opt.step()
-        ref_opt.step()
-        # The adapter enables coordinate differentiation in place. Start a new
-        # physical leaf for the next step, independent of both backward tapes.
-        data["positions"] = data["positions"].detach() * 0.98
-    assert len(called) == 4
-    restored = optimize(model, family="tace", backend="torch", task="training")
-    assert all(
-        type(p) is TaceACE and not hasattr(p, "_foundation_path_program")
-        for p in restored.readout_fn.representation.products
-    )
-    actual, expected = restored(data), reference(data)
-    for key in EFS:
-        torch.testing.assert_close(actual[key], expected[key], rtol=4e-7, atol=2e-9)
-    assert len(called) == 4

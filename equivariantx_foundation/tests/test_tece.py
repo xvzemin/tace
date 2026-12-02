@@ -10,7 +10,7 @@ def _rotary_model():
 
     def build(**cfg):
         cfg.update(parity=False, num_channel=4, mmax=1, lmax=1, Lmax=1)
-        cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=2, edge_ace_hidden=3)
+        cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=2)
         cfg["edge_update"]["type"] = "element2"
         return SphericalTACE(**cfg)
 

@@ -10,7 +10,6 @@ import torch
 from e3nn import o3
 
 from ..lammps import e3nnGhostExchangeMixin
-from ..layer_norm import residual_update_scale
 from ..time_reversal import with_natural_parity
 from .paths import to_possible_tp_irreps
 
@@ -189,7 +188,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         irreps_in: o3.Irreps,
         scalar_act: Union[str, list[str], None],
         tensor_act: str,
-        edge_ace_hidden: Union[int, None],
         l1l2: Union[str, None] = None,
         scatter_norm: Union[str, None] = "avg_num_neighbors",
         bias: bool = True,
@@ -205,7 +203,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         parity: bool | None = None,
         num_head: Union[int, None] = None,
         gate_m0: bool = True,
-        use_asymmetric_contraction: bool = True,
         num_mag_radial_basis: int = 8,
         magnetic_node_info_channel: int = 0,
         magnetic_edge_irreps: o3.Irreps = None,
@@ -214,8 +211,9 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         mlp_type: str = "mlp_v1",
         radial_mlp_norm: str | None = None,
         path_irreps: o3.Irreps | None = None,
-        num_residual_updates: int = 0,
+        norm_eps: float | None = None,
         radial_widths: tuple[int, ...] | None = None,
+        num_hidden_channel: int | None = None,
     ) -> None:
         super().__init__()
 
@@ -232,6 +230,9 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.l1l2 = l1l2
         self.num_elements = num_elements
         self.num_channel = num_channel
+        self.num_hidden_channel = (
+            num_channel if num_hidden_channel is None else num_hidden_channel
+        )
         self.target_irreps = target_irreps
         self.path_irreps = o3.Irreps(
             target_irreps if path_irreps is None else path_irreps
@@ -261,12 +262,10 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
                 "scalar_act and tensor_act must use activation names without "
                 "the 'scaled_' prefix."
             )
-        self.edge_ace_hidden = edge_ace_hidden or num_channel
         self.radial_layer_norm = False
         if self.edge_feats_channel != self.num_radial_basis:
             self.radial_layer_norm = True
         self.gate_m0 = gate_m0
-        self.use_asymmetric_contraction = use_asymmetric_contraction
 
         self.use_first_resnet = use_first_resnet
         self.resnet_type = resnet_type
@@ -274,7 +273,7 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.resnet_linear_type = resnet_linear_type
         self.pre_norm_type = pre_norm_type
         self.use_first_pre_norm = use_first_pre_norm
-        self.residual_scale = residual_update_scale(num_residual_updates)
+        self.norm_eps = norm_eps
         self.nonlinear = nonlinear
         self.edge_nonlinear = edge_nonlinear
         self.stochastic_depth_p = stochastic_depth
@@ -350,6 +349,8 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
 
 
 class Product(torch.nn.Module):
+    num_hidden_channel: int | None = None
+
     def __init__(
         self,
         layer: int,
@@ -358,8 +359,6 @@ class Product(torch.nn.Module):
         Lmax: int,
         lmax: int,
         num_channel: int,
-        num_expert: Union[int, None],
-        num_channel_per_expert: Union[int, None],
         target_irreps: list[str],
         irreps_in: o3.Irreps,
         correlation: list[int],
@@ -370,11 +369,10 @@ class Product(torch.nn.Module):
         stochastic_depth: float = 0.0,
         use_first_dropout: bool = False,
         parity: bool | None = None,
-        use_shared_expert: bool = False,
         agnostic: bool = False,
         use_time_reversal: bool = False,
         path_irreps: o3.Irreps | None = None,
-        num_residual_updates: int = 0,
+        num_hidden_channel: int | None = None,
     ) -> None:
         super().__init__()
 
@@ -385,13 +383,17 @@ class Product(torch.nn.Module):
         self.correlation = correlation[layer]
         self.num_channel = num_channel
         self.agnostic = agnostic
-        self.use_shared_expert = use_shared_expert
-        self.num_expert = num_expert or 1
-        self.num_channel_per_expert = num_channel_per_expert or self.num_channel
-        if self.agnostic:
-            assert self.use_shared_expert == False
-            assert self.num_expert == 1
-        self.num_hidden_channel = self.num_expert * self.num_channel_per_expert
+        self.project_input = num_hidden_channel is not None
+        if self.num_hidden_channel is not None and num_hidden_channel not in (
+            None,
+            self.num_hidden_channel,
+        ):
+            raise ValueError(
+                f"{type(self).__name__} requires num_hidden_channel={self.num_hidden_channel}."
+            )
+        self.num_hidden_channel = (
+            self.num_hidden_channel or num_hidden_channel or num_channel
+        )
         self.target_irreps = target_irreps
         self.path_irreps = o3.Irreps(
             target_irreps if path_irreps is None else path_irreps
@@ -399,7 +401,7 @@ class Product(torch.nn.Module):
         self.num_elements = num_elements
         self.l1l2 = l1l2
         self.use_bias = bias
-        self.nonlinear = None if nonlinear is None else "bilinear_gate"
+        self.nonlinear = nonlinear
         self.use_bilinear_gate = self.nonlinear == "bilinear_gate"
         self.scalar_act = scalar_act or "silu"
         self.stochastic_depth_p = stochastic_depth
@@ -411,7 +413,6 @@ class Product(torch.nn.Module):
         self.irreps_hidden = o3.Irreps(
             [(self.num_hidden_channel, ir) for _, ir in self.irreps_in]
         )
-        self.residual_scale = residual_update_scale(num_residual_updates)
 
         self.irreps_tp_out_list = []
         product_in = self.irreps_hidden

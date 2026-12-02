@@ -3,7 +3,7 @@ TACE-OAM-XL-v2
 
 Joint E/F/S training for the ten-layer, 128-channel OAM-v2 model with
 ``cgtp`` interactions, ``jn`` radial features with ``Attenuation``, and
-``nl_cgtp`` products with ``correlation=3`` and ``use_reduced_path=true``.
+``asymmetric_contraction`` products with ``correlation=3`` and ``use_reduced_path=true``.
 The source parameters, checkpoint names and training objective are preserved.
 
 .. code-block:: bash

@@ -20,6 +20,7 @@ from .basis_change import DirectPolarizability, DirectVirials
 from .default import check_model_config
 from .les import TACELES, required_les_irreps
 from .paths import to_possible_tp_irreps
+from .prod import resolve_product_type
 from .readout import (
     DirectHessianReadout,
     build_element_scalar_readout,
@@ -78,15 +79,20 @@ class SphericalTACE(torch.nn.Module):
         atomic_numbers=None,
         mlp_type: str = "mlp_v1",
         compile_backend: str = "inductor",
+        _tece_oam_rra: bool = False,
         **kwargs,
     ):
+        if "type" in product_basis:
+            product_basis = {
+                **product_basis,
+                "type": resolve_product_type(product_basis["type"]),
+            }
         cfg = {
             k: v
             for k, v in locals().items()
-            if k == "_target_" or (k != "self" and not k.startswith("_"))
+            if k not in ("self", "kwargs") and not k.startswith("_")
         }
-        # self.model_config = locals()
-        # del self.config['self']
+        cfg.update(kwargs)
         self.model_config = cfg
         self.model_config["_target_"] = "tace.models.SphericalTACE"
         cfg = check_model_config(cfg)
@@ -141,6 +147,7 @@ class SphericalTACE(torch.nn.Module):
 
         # === Representation/Descriptor ===
         self.representation = NodeRepresentation(
+            tece_oam_rra=_tece_oam_rra,
             num_layers=cfg["num_layers"],
             atomic_numbers=cfg["atomic_numbers"],
             cutoff=cfg["cutoff"],

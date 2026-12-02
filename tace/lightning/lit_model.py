@@ -449,19 +449,20 @@ class LightningWrapperModel(L.LightningModule):
         target_property = get_target_property(cfg)
         embedding_property = get_embedding_property(cfg)
         statistics = checkpoint["hyper_parameters"]["statistics"]
-        with torch_default_dtype(model_dtype):
-            model = create_model(
-                saved_radial_config(cfg["model"]["config"], checkpoint["state_dict"]),
-                statistics,
-                target_property,
-                embedding_property,
-            )
-            model = to_lora_model(cfg.get("finetune", {}), model)
         state_dict = {
             k[len("model.") :]: v
             for k, v in checkpoint["state_dict"].items()
             if k.startswith("model.")
         }
+        with torch_default_dtype(model_dtype):
+            model = create_model(
+                saved_radial_config(cfg["model"]["config"], state_dict),
+                statistics,
+                target_property,
+                embedding_property,
+                state_dict=state_dict,
+            )
+            model = to_lora_model(cfg.get("finetune", {}), model)
         # === EMA ===
         if bool(use_ema) and "ema_state_dict" in checkpoint:
             ema_params = checkpoint["ema_state_dict"]["shadow_params"]
@@ -667,7 +668,7 @@ def load_tace(
                 statistics=model["statistics"],
                 target_property=model["target_property"],
                 embedding_property=model["embedding_property"],
-                prune_removed_keys=True,
+                state_dict=state_dict,
             )
         _load_model_state_dict(
             model,
@@ -766,6 +767,7 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
     config["atomic_basis"]["type"] = types
     config["target_property"] = model.get_target_property()
     config["embedding_property"] = model.get_embedding_property()
+    source_state = model.state_dict()
     with (
         torch.random.fork_rng(devices=[]),
         torch_default_dtype(model.get_model_dtype()),
@@ -775,7 +777,7 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
             model.readout_fn.statistics,
             config["target_property"],
             config["embedding_property"],
-            prune_removed_keys=True,
+            state_dict=source_state,
         )
     configure_model_precision(
         converted, model.get_model_dtype(), device=model.readout_fn.cutoff.device
@@ -791,7 +793,6 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
         )
 
     # Reuse matching state and retain freshly constructed implementation-specific buffers.
-    source_state = model.state_dict()
     converted_state = converted.state_dict()
     for name, value in source_state.items():
         if name.endswith(".block_weights") or (

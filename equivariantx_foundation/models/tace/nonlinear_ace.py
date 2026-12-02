@@ -130,14 +130,14 @@ def build_product(product):
     return numeric_rows(0, tuple(entries.dim for entries in irreps), rows)
 
 
-def product_program(module, num_inputs):
+def product_program(module):
     program, bindings = Program(), []
 
     def parameter(path, name, width):
         binding = path, name
         if binding not in bindings:
             bindings.append(binding)
-        return program.input(num_inputs + bindings.index(binding), "shared", width)
+        return program.input(1 + bindings.index(binding), "shared", width)
 
     def linear(value, path):
         layer = module.get_submodule(path)
@@ -200,143 +200,88 @@ def generalized_product(program, block, operands, channels, dimensions):
 
 
 def build(module):
-    """Build one expression for the factor projections, gates and product maps."""
-    program, bindings, linear, _ = product_program(module, 1)
+    """Fuse independent product and invariant-gate chains with coefficient maps."""
+    program, bindings, linear, parameter = product_program(module)
     features = program.input(0, "edge", module.irreps_in.dim)
     projected = program.gather(
         linear(features, "linear_up"), module.factor_index.tolist()
     )
-    gates = activate(
-        program, program.slice(projected, 0, module.weight_numel), module.gate
+    factors, offset = [], 0
+    for dim in module.factor_dims:
+        factors.append(program.slice(projected, offset, dim))
+        offset += dim
+
+    def product_orders(parts, gate=False):
+        separate = gate and module.num_gate_channel != module.num_hidden_channel
+        values = [parts[0]]
+        if module.use_generalized_cg:
+            op = module.gate_generalized if separate else module.generalized
+            packed = [angular_layout(program, v, op.irreps_orders[0]) for v in parts]
+            previous = [packed[0]]
+            for degree, block in enumerate(op.blocks, 1):
+                dims = (op.angular_dims[block.start],) + (op.angular_dims[0],) * (
+                    degree - block.start
+                )
+                operands = [previous[block.start]] + [
+                    packed[i if module.asymmetric else 0]
+                    for i in range(block.start + 1, degree + 1)
+                ]
+                result = generalized_product(
+                    program, block, operands, op.channels, dims
+                )
+                previous.append(result)
+                values.append(
+                    angular_layout(
+                        program, result, op.irreps_orders[degree], inverse=True
+                    )
+                )
+        else:
+            for i, product in enumerate(module.gate_aces if separate else module.aces):
+                values.append(
+                    tensor_product(
+                        program,
+                        product.tp,
+                        values[-1],
+                        parts[i + 1 if module.asymmetric else 0],
+                    )
+                )
+        return values
+
+    split = module.num_inputs // 2
+    products = product_orders(factors[:split])
+    invariants = product_orders(factors[split:], gate=True)
+    scalars = program.concatenate(
+        [
+            program.gather(value, getattr(module, f"scalar_index_{degree}").tolist())
+            for degree, value in enumerate(invariants, 1)
+            if getattr(module, f"scalar_index_{degree}").numel()
+        ]
     )
-    factors = [
-        program.slice(
-            projected,
-            module.weight_numel + i * module.factor_dim,
-            module.factor_dim,
+    gate = module.gate[0]
+    weight = parameter("gate.0", "weight", gate.in_features * gate.out_features)
+    weight = program.scale(
+        program.transpose(weight, gate.out_features, gate.in_features), gate.alpha
+    )
+    gates = program.matmul(scalars, weight, 1, gate.in_features, gate.out_features)
+    if gate.bias is not None:
+        gates = program.binary(
+            "add", gates, parameter("gate.0", "bias", gate.out_features)
         )
-        for i in range(module.num_inputs)
-    ]
-    corr, contributions = factors[0], []
-    if module.use_generalized_cg:
-        op = module.generalized
-        packed = [angular_layout(program, x, module.irreps_hidden) for x in factors]
-        previous = [packed[0]]
-    for degree, (start, stop) in enumerate(module.gate_slices):
-        if degree and module.use_generalized_cg:
-            block = op.blocks[degree - 1]
-            dims = (op.angular_dims[block.start],) + (op.angular_dims[0],) * (
-                degree - block.start
-            )
-            args = [previous[block.start]] + [
-                packed[j if module.asymmetric else 0]
-                for j in range(block.start + 1, degree + 1)
-            ]
-            value = generalized_product(program, block, args, op.channels, dims)
-            previous.append(value)
-            corr = angular_layout(
-                program, value, op.irreps_orders[degree], inverse=True
-            )
-        elif degree:
-            corr = tensor_product(
-                program,
-                module.aces[degree - 1].tp,
-                corr,
-                factors[degree if module.asymmetric else 0],
-            )
-        gate = program.gather(
+    gates = activate(program, gates, module.gate[1])
+    contributions = []
+    for degree, (value, (start, stop)) in enumerate(
+        zip(products, module.gate_slices), 1
+    ):
+        weights = program.gather(
             program.slice(gates, start, stop - start),
-            getattr(module, f"gate_index_{degree + 1}").tolist(),
+            getattr(module, f"gate_index_{degree}").tolist(),
         )
         contributions.append(
-            linear(program.binary("mul", corr, gate), f"coefs.{degree}")
+            linear(program.binary("mul", value, weights), f"coefs.{degree - 1}")
         )
     output = linear(program.sum(contributions, module.irreps_coefs_out.dim), "linear")
-    paths = tuple((*path.split("."), name) for path, name in bindings)
-    return repr((tuple(program.nodes), ((output, 0, "edge"),))), paths
-
-
-def build_path_gates(module):
-    """Build the asymmetric product with one invariant coefficient per path."""
-    program, bindings, linear, _ = product_program(module, 1)
-    c, op = module.num_hidden_channel, module.generalized
-    features = program.input(0, "edge", module.irreps_in.dim)
-    projected = linear(features, "linear_up")
-    order = module.factor_index.tolist()
-    factors = [
-        program.gather(projected, order[k : k + module.irreps_hidden.dim])
-        for k in range(0, len(order), module.irreps_hidden.dim)
-    ]
-    gates = activate(
-        program,
-        program.slice(projected, module.gate_start, module.weight_numel),
-        module.activation,
-    )
-    gate = program.gather(
-        gates, [p for p in range(module.weight_numel) for _ in range(c)]
-    )
-    packed = [factors[0]]
-    for degree, block in enumerate(op.blocks, 1):
-        args = [packed[block.start], *factors[block.start + 1 : degree + 1]]
-        dims = [op.angular_dims[block.start]] + [module.angular_dim] * (
-            degree - block.start
-        )
-        if op.gated and degree == len(op.blocks):
-            args.append(
-                program.slice(
-                    gate, (module.weight_numel - op.gate_count) * c, op.gate_count * c
-                )
-            )
-            dims.append(op.gate_count)
-        packed.append(generalized_product(program, block, args, c, dims))
-    out_dim = module.irreps_coefs_out.dim // c
-    rows = [[] for _ in packed]
-    last = []
-    base = 0
-    for j, (dim, blocks, scale) in enumerate(module.groups):
-        for stage, offset, paths, start, _ in blocks:
-            if op.gated and stage == len(op.blocks):
-                continue
-            rows[stage].extend(
-                ((offset + p * dim + m, start + p, base + m), scale)
-                for p in range(paths)
-                for m in range(dim)
-            )
-        if op.gated:
-            offset, tiles = op.gate_slices[j]
-            last.extend(
-                ((offset + t * dim + m, base + m), scale)
-                for t in range(tiles)
-                for m in range(dim)
-            )
-        base += dim
-    zero = program.constant(out_dim * c, 0)
-    terms = [
-        program.product(
-            (value, gate, zero),
-            (c, (op.angular_dims[i], module.weight_numel, out_dim), tuple(entries)),
-            2,
-        )
-        for i, (value, entries) in enumerate(zip(packed, rows))
-        if entries
-    ]
-    if last:
-        terms.append(
-            program.product(
-                (packed[-1], zero), (c, (op.blocks[-1].width, out_dim), tuple(last)), 1
-            )
-        )
-    output = linear(
-        angular_layout(
-            program,
-            program.sum(terms, out_dim * c),
-            module.irreps_coefs_out,
-            inverse=True,
-        ),
-        "linear",
-    )
     return repr((tuple(program.nodes), ((output, 0, "edge"),))), tuple(
-        (path, name) for path, name in bindings
+        (*path.split("."), name) for path, name in bindings
     )
 
 
