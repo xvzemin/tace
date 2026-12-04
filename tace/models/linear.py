@@ -335,6 +335,24 @@ class mlpLinear(torch.nn.Module):
         return f"{self.__class__.__name__}(in_dim={self.in_dim}, out_dim={self.out_dim} bias={self.bias is not None})"
 
 
+def set_scalar_bias_layout(module: torch.nn.Module) -> int:
+    """Register the scalar bias indices and return the number of scalar biases."""
+    indices = torch.zeros(module.irreps_out.dim, dtype=torch.long)
+    mask = torch.zeros_like(indices, dtype=torch.bool)
+    module._0e_muls, module._0e_slices = [], []
+    offset = 0
+    for (mul, ir), section in zip(module.irreps_out, module.irreps_out.slices()):
+        if ir.is_scalar():
+            indices[section] = torch.arange(offset, offset + mul)
+            mask[section] = True
+            module._0e_muls.append(mul)
+            module._0e_slices.append(section)
+            offset += mul
+    module.register_buffer("_bias_index", indices, persistent=False)
+    module.register_buffer("_bias_mask", mask, persistent=False)
+    return offset
+
+
 class e3nnLinear(torch.nn.Module):
     """Map channels independently within each matching irrep.
 
@@ -386,19 +404,7 @@ class e3nnLinear(torch.nn.Module):
         self.weight_numel = self.linear.weight_numel
         self._path_shapes = [tuple(ins.path_shape) for ins in self.linear.instructions]
 
-        self._0e_muls = []
-        self._0e_slices = []
-        self._bias_slices = []
-        acc = 0
-        bias_acc = 0
-        for mul, ir in self.irreps_out:
-            dim = mul * ir.dim
-            if ir.is_scalar():
-                self._0e_muls.append(mul)
-                self._0e_slices.append(slice(acc, acc + dim))
-                self._bias_slices.append(slice(bias_acc, bias_acc + dim))
-                bias_acc += dim
-            acc += dim
+        bias_acc = set_scalar_bias_layout(self)
 
         if self.use_matrix_weight:
             if internal_weights:
@@ -418,13 +424,6 @@ class e3nnLinear(torch.nn.Module):
             self.bias = torch.nn.Parameter(torch.zeros(bias_acc))
         else:
             self.register_parameter("bias", None)
-        bias_index = torch.zeros(self.irreps_out.dim, dtype=torch.long)
-        bias_mask = torch.zeros(self.irreps_out.dim, dtype=torch.float64)
-        for sl, bias_sl in zip(self._0e_slices, self._bias_slices):
-            bias_index[sl] = torch.arange(bias_sl.start, bias_sl.stop)
-            bias_mask[sl] = 1.0
-        self.register_buffer("_bias_index", bias_index, persistent=False)
-        self.register_buffer("_bias_mask", bias_mask, persistent=False)
 
     def forward(
         self,
@@ -559,19 +558,7 @@ class e3nnElementLinear(torch.nn.Module):
         self.torch_linear = ElementLinear(self.linear, backend="torch")
         self._path_shapes = [tuple(ins.path_shape) for ins in self.linear.instructions]
 
-        self._0e_muls = []
-        self._0e_slices = []
-        self._bias_slices = []
-        acc = 0
-        bias_acc = 0
-        for mul, ir in self.irreps_out:
-            dim = mul * ir.dim
-            if ir.is_scalar():
-                self._0e_muls.append(mul)
-                self._0e_slices.append(slice(acc, acc + dim))
-                self._bias_slices.append(slice(bias_acc, bias_acc + dim))
-                bias_acc += dim
-            acc += dim
+        bias_acc = set_scalar_bias_layout(self)
 
         if self.use_matrix_weight:
             self.weight = torch.nn.ParameterList()
@@ -590,13 +577,6 @@ class e3nnElementLinear(torch.nn.Module):
                 self.bias = torch.nn.Parameter(torch.zeros(num_elements, bias_acc))
             else:
                 self.register_parameter("bias", None)
-        bias_index = torch.zeros(self.irreps_out.dim, dtype=torch.long)
-        bias_mask = torch.zeros(self.irreps_out.dim, dtype=torch.float64)
-        for sl, bias_sl in zip(self._0e_slices, self._bias_slices):
-            bias_index[sl] = torch.arange(bias_sl.start, bias_sl.stop)
-            bias_mask[sl] = 1.0
-        self.register_buffer("_bias_index", bias_index, persistent=False)
-        self.register_buffer("_bias_mask", bias_mask, persistent=False)
 
     def forward(
         self,

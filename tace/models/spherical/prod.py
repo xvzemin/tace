@@ -10,7 +10,9 @@ from e3nn import o3
 
 from equivariantx.o3 import (
     ContractionInstruction,
+    GauntTensorProduct,
     GeneralizedContraction,
+    MatrixTensorProduct,
     TransposeIrrepsLayout,
     UuuFullyConnectedSymmetricContraction,
 )
@@ -21,9 +23,20 @@ from tace.utils.env import acceleration_enabled, eqx_backend
 from ..linear import e3nnElementLinear, e3nnLinear, has_lora
 from ..mlp import ACTIVATION
 from .base import Product
-from .dropout import GraphDropPath
 from .fused import UuuSymmetricContraction, UuuTensorProduct
 from .paths import SymmetricProductPaths
+
+
+def _group_projection(irreps, device=None):
+    grouped = irreps.sort()
+    slices = irreps.slices()
+    order = torch.cat(
+        [
+            torch.arange(slices[i].start, slices[i].stop, device=device)
+            for i in grouped.inv
+        ]
+    )
+    return grouped.irreps.simplify(), order.argsort()
 
 
 class PathProduct(Product):
@@ -60,13 +73,13 @@ class PathProduct(Product):
                     f"Instruction output is not an allowed degree-{d} target."
                 )
 
-    def build_generalized(self, shared, irreps=None):
+    def build_generalized(self, shared):
         orders = [
             [(i, j, tp.irreps_out[k].ir) for i, j, k, _, _ in tp.instructions]
             for tp in self.aces
         ]
         return GeneralizedContraction(
-            self.irreps_hidden if irreps is None else irreps,
+            self.irreps_hidden,
             orders,
             shared_inputs=shared,
             backend=eqx_backend("product"),
@@ -146,8 +159,6 @@ class SymmetricContraction(Product):
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
         )
-        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
-            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
 
     def forward(
         self,
@@ -162,11 +173,7 @@ class SymmetricContraction(Product):
             )
         features = self.reshape(self.linear_up(node_feats))
         output = self.linear(self.product(features, self.weight, node_type))
-        if hasattr(self, "stochastic_depth"):
-            output = self.stochastic_depth(output, batch)
-        if sc is not None:
-            output = sc + output
-        return output
+        return self.apply_residual(output, sc, batch)
 
 
 class AsymmetricContraction(Product):
@@ -246,8 +253,6 @@ class AsymmetricContraction(Product):
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
         )
-        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
-            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
 
     def forward(
         self,
@@ -269,9 +274,7 @@ class AsymmetricContraction(Product):
             / self.path_counts[:, None]
         )
         output = self.linear(self.reshape(self.product(factors, weights)))
-        if hasattr(self, "stochastic_depth"):
-            output = self.stochastic_depth(output, batch)
-        return output if sc is None else sc + output
+        return self.apply_residual(output, sc, batch)
 
 
 class FullyConnectedSymmetricContraction(PathProduct):
@@ -367,8 +370,6 @@ class FullyConnectedSymmetricContraction(PathProduct):
             self.irreps_out,
             bias=self.use_bias,
         )
-        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
-            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
 
     def forward(
         self,
@@ -440,11 +441,7 @@ class FullyConnectedSymmetricContraction(PathProduct):
                 outs = outs + self.coefs[index + 1](corr_feats, **for_coefs)
 
         outs = self.linear(outs)
-        if hasattr(self, "stochastic_depth"):
-            outs = self.stochastic_depth(outs, batch)
-        if sc is not None:
-            outs = sc + outs
-        return outs
+        return self.apply_residual(outs, sc, batch)
 
 
 class FullyConnectedAsymmetricContraction(PathProduct):
@@ -524,8 +521,6 @@ class FullyConnectedAsymmetricContraction(PathProduct):
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
         )
-        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
-            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
         if self.use_generalized_cg:
             self.generalized = self.build_generalized(False)
         self._configure_eqx()
@@ -535,15 +530,8 @@ class FullyConnectedAsymmetricContraction(PathProduct):
         irreps_up = type(self.irreps_hidden)(
             [(self.weight_numel, "0e"), *(list(self.irreps_hidden) * self.num_inputs)]
         )
-        slices = irreps_up.slices()
-        grouped = irreps_up.sort()
-        order = torch.cat(
-            [
-                torch.arange(slices[i].start, slices[i].stop, device=device)
-                for i in grouped.inv
-            ]
-        )
-        self.register_buffer("factor_index", order.argsort(), persistent=False)
+        grouped, indices = _group_projection(irreps_up, device)
+        self.register_buffer("factor_index", indices, persistent=False)
         for degree, irreps in enumerate(
             [self.irreps_hidden, *(tp.irreps_out for tp in self.aces)], start=1
         ):
@@ -558,7 +546,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
                 torch.tensor(indices, dtype=torch.long, device=device),
                 persistent=False,
             )
-        return grouped.irreps.simplify()
+        return grouped
 
     def _configure_eqx(self) -> None:
         """Prepare the optional fusion only if selected for this representation."""
@@ -656,11 +644,181 @@ class FullyConnectedAsymmetricContraction(PathProduct):
                 )
                 output = output + linear(corr * gate, *coef_args)
             output = self.linear(output)
-        if hasattr(self, "stochastic_depth"):
-            output = self.stochastic_depth(output, batch)
-        if sc is not None:
-            output = sc + output
-        return output
+        return self.apply_residual(output, sc, batch)
+
+
+class FactorizedContraction(Product):
+    """Recursively contract spherical factors using an EQX tensor product."""
+
+    independent_inputs = False
+
+    def _setup(self):
+        if self.l1l2 is not None or self.nonlinear is not None:
+            raise ValueError(
+                "Matrix and Gaunt products require l1l2=null and nonlinear=null."
+            )
+        if self.correlation < 1:
+            raise ValueError("Product correlation must be positive.")
+        if self.independent_inputs and not any(
+            ir.is_scalar() for _, ir in self.irreps_in
+        ):
+            raise ValueError(
+                "Node-dependent coefficients require invariant scalar inputs."
+            )
+
+        def hidden(irreps):
+            return o3.Irreps(
+                [
+                    (self.num_hidden_channel, ir)
+                    for ir in sorted({ir for _, ir in irreps})
+                ]
+            )
+
+        factors = hidden(self.irreps_in)
+        order = factors
+        readout = factors
+        self.products = torch.nn.ModuleList()
+        for target in self.irreps_tp_out_list:
+            output = hidden(target)
+            self.products.append(
+                self.tensor_product(
+                    order,
+                    factors,
+                    output,
+                    internal_weights=False,
+                    shared_weights=False,
+                    backend=eqx_backend("product"),
+                )
+            )
+            readout = readout + output
+            order = output
+        self.weight_sizes = (
+            factors.num_irreps,
+            *(tp.weight_numel for tp in self.products),
+        )
+        self.factor_dim = factors.dim
+        dims = [ir.dim for mul, ir in factors for _ in range(mul)]
+        self.register_buffer(
+            "first_weight_index",
+            torch.arange(len(dims)).repeat_interleave(
+                torch.tensor(dims), output_size=factors.dim
+            ),
+            persistent=False,
+        )
+        if self.independent_inputs:
+            projection, indices = _group_projection(
+                o3.Irreps([(sum(self.weight_sizes), "0e")]) + factors * self.correlation
+            )
+            self.register_buffer("factor_index", indices, persistent=False)
+            self.gate = ACTIVATION["scaled_silu"]()
+        else:
+            projection = factors
+            self.embedding = torch.nn.Embedding(
+                1 if self.agnostic else self.num_elements, sum(self.weight_sizes)
+            )
+        self.linear_up = e3nnLinear(self.irreps_in, projection, bias=self.use_bias)
+        self.linear = e3nnLinear(readout, self.irreps_out, bias=self.use_bias)
+
+    def forward(
+        self,
+        node_feats: torch.Tensor,
+        node_type: torch.Tensor,
+        sc: torch.Tensor | None,
+        batch: torch.Tensor,
+    ) -> torch.Tensor:
+        projected = self.linear_up(node_feats)
+        if self.independent_inputs:
+            projected = projected.index_select(-1, self.factor_index)
+            gates, features = projected.split(
+                (sum(self.weight_sizes), self.factor_dim * self.correlation), -1
+            )
+            weights = self.gate(gates)
+            factors = features.split(self.factor_dim, -1)
+        else:
+            weights = (
+                self.embedding.weight if self.agnostic else self.embedding(node_type)
+            )
+            factors = (projected,) * self.correlation
+        weights = weights.split(self.weight_sizes, -1)
+        current = factors[0]
+        terms = [current * weights[0].index_select(-1, self.first_weight_index)]
+        for product, factor, weight in zip(self.products, factors[1:], weights[1:]):
+            current = product(current, factor, weight)
+            terms.append(current)
+        output = self.linear(torch.cat(terms, -1))
+        return self.apply_residual(output, sc, batch)
+
+
+class MatrixSymmetricContraction(FactorizedContraction):
+    """Contract a repeated spherical factor using EQX matrix products.
+
+    Parameters
+    ----------
+    **kwargs
+        :class:`~tace.models.spherical.base.Product` options. ``agnostic=True``
+        shares the coefficients across elements.
+
+    Examples
+    --------
+    >>> PRODUCT["mtp"] is MatrixSymmetricContraction
+    True
+    """
+
+    tensor_product = MatrixTensorProduct
+
+
+class MatrixAsymmetricContraction(MatrixSymmetricContraction):
+    """Contract independently projected factors with node-conditioned matrix products.
+
+    Parameters
+    ----------
+    **kwargs
+        :class:`~tace.models.spherical.base.Product` options. ``correlation``
+        sets the number of ordered factors.
+
+    Examples
+    --------
+    >>> PRODUCT["nl_mtp"] is MatrixAsymmetricContraction
+    True
+    """
+
+    independent_inputs = True
+
+
+class GauntSymmetricContraction(FactorizedContraction):
+    """Contract a repeated spherical factor using EQX Gaunt products.
+
+    Parameters
+    ----------
+    **kwargs
+        :class:`~tace.models.spherical.base.Product` options. ``agnostic=True``
+        shares the coefficients across elements.
+
+    Examples
+    --------
+    >>> PRODUCT["gtp"] is GauntSymmetricContraction
+    True
+    """
+
+    tensor_product = GauntTensorProduct
+
+
+class GauntAsymmetricContraction(GauntSymmetricContraction):
+    """Contract independently projected factors with node-conditioned Gaunt products.
+
+    Parameters
+    ----------
+    **kwargs
+        :class:`~tace.models.spherical.base.Product` options. ``correlation``
+        sets the number of ordered factors.
+
+    Examples
+    --------
+    >>> PRODUCT["nl_gtp"] is GauntAsymmetricContraction
+    True
+    """
+
+    independent_inputs = True
 
 
 PRODUCT: dict[str, type[Product]] = {
@@ -668,12 +826,20 @@ PRODUCT: dict[str, type[Product]] = {
     "asymmetric_contraction": AsymmetricContraction,
     "cgtp": FullyConnectedSymmetricContraction,
     "nl_cgtp": FullyConnectedAsymmetricContraction,
+    "matrix_symmetric_contraction": MatrixSymmetricContraction,
+    "matrix_asymmetric_contraction": MatrixAsymmetricContraction,
+    "gaunt_symmetric_contraction": GauntSymmetricContraction,
+    "gaunt_asymmetric_contraction": GauntAsymmetricContraction,
 }
 
 PRODUCT_ALIASES = {
     "coupled": "cgtp",
     "mace": "symmetric_contraction",
     "tace": "asymmetric_contraction",
+    "mtp": "matrix_symmetric_contraction",
+    "nl_mtp": "matrix_asymmetric_contraction",
+    "gtp": "gaunt_symmetric_contraction",
+    "nl_gtp": "gaunt_asymmetric_contraction",
 }
 
 PRODUCT.update({alias: PRODUCT[target] for alias, target in PRODUCT_ALIASES.items()})

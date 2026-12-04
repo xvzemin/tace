@@ -27,6 +27,18 @@ The two MACE-path contractions use the same generalized CG paths and Horner
 recursion. Neither mixes channels inside the contraction. Set ``l1l2: null``
 for both.
 
+The spherical EQX products require ``l1l2: null`` and ``nonlinear: null``:
+
+* ``matrix_symmetric_contraction`` (``mtp``) and ``gaunt_symmetric_contraction``
+  (``gtp``) reuse one projected input. Coefficients are element-dependent
+  unless ``agnostic: true``.
+* ``matrix_asymmetric_contraction`` (``nl_mtp``) and ``gaunt_asymmetric_contraction``
+  (``nl_gtp``) project one input per order and generate the coefficients from
+  invariant node scalars with scaled SiLU.
+
+Matrix and Gaunt products scale irreps channel by channel, not individual CG
+paths. Gaunt couplings vanish when the sum of the three degrees is odd.
+
 ``num_hidden_channel`` sets the factor width per irrep, globally or per layer.
 With ``null``, it defaults to ``model.config.num_channel``. Only ``cgtp``
 skips the input projection when the width is omitted or null; an explicit

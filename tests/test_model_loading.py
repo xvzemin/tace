@@ -28,6 +28,7 @@ from tace.models.adapter import TensorModel
 from tace.models.blocks import ScaleShift
 from tace.models.linear import switch_e3nn_weight_layout
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
+from tace.models.spherical.prod import PRODUCT
 from tace.models.spherical.tace import SphericalTACE
 from tace.scripts.export_elements import select_elements
 from tace.utils.precision import configure_model_precision, torch_default_dtype
@@ -1884,13 +1885,8 @@ def make_model(
         target_property=["energy", "forces", "stress"],
     )
     config["atomic_basis"].update(type=["cgtp", interaction], num_head=1)
-    if interaction in (
-        "mace",
-        "tace",
-        "nonlinear_ictd",
-        "nl_cgtp",
-        "symmetric_contraction",
-        "asymmetric_contraction",
+    if interaction != "cgtp" and (
+        interaction in PRODUCT or interaction == "nonlinear_ictd"
     ):
         config["atomic_basis"]["type"] = "cgtp"
         config["product_basis"].update(type=interaction, correlation=3)
@@ -2242,7 +2238,16 @@ def test_attenuation_requires_cgtp(interaction, double_precision):
 
 @pytest.mark.parametrize(
     "product",
-    ["nl_cgtp", "nonlinear_ictd", "asymmetric_contraction", "symmetric_contraction"],
+    [
+        "nl_cgtp",
+        "nonlinear_ictd",
+        "asymmetric_contraction",
+        "symmetric_contraction",
+        "mtp",
+        "nl_mtp",
+        "gtp",
+        "nl_gtp",
+    ],
 )
 def test_nonlinear_product_loading(tmp_path, double_precision, product):
     model = make_model(product).train()
@@ -2267,6 +2272,7 @@ def test_nonlinear_product_loading(tmp_path, double_precision, product):
         "uv_o2_mag",
         "mace",
         "tace",
+        "mtp",
         "nonlinear_ictd",
     ],
 )

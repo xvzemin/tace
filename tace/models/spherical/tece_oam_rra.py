@@ -29,7 +29,6 @@ from ..linear import (
 )
 from ..mlp import ACTIVATION, convolution_radial, get_scaled_activation
 from .base import Product
-from .dropout import GraphDropPath
 from .fused import UuuTensorProduct
 from .inter import O3CgtpInteraction
 from .paths import SymmetricProductPaths
@@ -897,9 +896,6 @@ class BilinearACE(Product):
             bias=self.use_bias,
         )
 
-        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
-            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
-
     def _merge_shared_expert(
         self,
         grouped: torch.Tensor,
@@ -988,13 +984,7 @@ class BilinearACE(Product):
 
         outs = self.linear(outs)
 
-        if hasattr(self, "stochastic_depth"):
-            outs = self.stochastic_depth(outs, batch)
-
-        if sc is not None:
-            outs = sc + outs
-
-        return outs
+        return self.apply_residual(outs, sc, batch)
 
 
 class BilinearMoEACE(BilinearACE):

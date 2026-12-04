@@ -203,10 +203,6 @@ PARAMETER_RULES = {
         "beta": "adam",
     },
     SymmetricContraction: {"weight": "batched_matrix"},
-    "tace.models.spherical.symmetric_contraction.Contraction": {
-        "weights_max": "batched_matrix",
-        "weights.*": "batched_matrix",
-    },
     "equivariantx.o2.linear.Linear": {"weight": "packed", "bias": "adam"},
     "equivariantx_foundation.models.tace.tece_oam_rra.model.OrderLinear": {
         "weight": "packed",

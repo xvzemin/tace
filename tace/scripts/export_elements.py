@@ -25,8 +25,7 @@ from tace.models.linear import (
 from tace.models.physical_basis import ExpWeightedjnSphericalBesselBasis
 from tace.models.spherical.base import EdgeEmbedding, EdgeUpdate, NodeEmbedding
 from tace.models.spherical.mtace import MagneticBasis
-from tace.models.spherical.prod import SymmetricContraction
-from tace.models.spherical.symmetric_contraction import Contraction
+from tace.models.spherical.prod import FactorizedContraction, SymmetricContraction
 from tace.utils.env import enable_acceleration
 from tace.utils.precision import configure_model_precision, torch_default_dtype
 
@@ -132,7 +131,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
             switch_e3nn_weight_layout(
                 module, "matrix" if original.use_matrix_weight else "flat"
             )
-        if isinstance(module, (e3nnElementLinear, e3nnMoEElementLinear, Contraction)):
+        if isinstance(module, (e3nnElementLinear, e3nnMoEElementLinear)):
             for key, _ in module.named_parameters():
                 element_axes[f"{name}.{key}"] = (0, 1.0)
         elif isinstance(module, SymmetricContraction) and not module.agnostic:
@@ -149,10 +148,11 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
             element_axes[f"{name}.lengthscale"] = (0, 1.0)
         elif isinstance(module, torch.nn.Embedding):
             parent_name, _, field = name.rpartition(".")
-            if isinstance(
-                modules[parent_name],
-                (NodeEmbedding, EdgeEmbedding, EdgeUpdate),
-            ) and field in {"embedding", "source_embedding", "target_embedding"}:
+            parent = modules[parent_name]
+            if (
+                isinstance(parent, (NodeEmbedding, EdgeEmbedding, EdgeUpdate))
+                and field in {"embedding", "source_embedding", "target_embedding"}
+            ) or (isinstance(parent, FactorizedContraction) and not parent.agnostic):
                 element_axes[f"{name}.weight"] = (0, 1.0)
         elif isinstance(module, e3nnLinear):
             parent_name, _, field = name.rpartition(".")

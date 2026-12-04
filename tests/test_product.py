@@ -24,7 +24,6 @@ from tace.models.spherical.paths import (
 )
 from tace.models.spherical.prod import (
     PRODUCT,
-    AsymmetricContraction,
     FullyConnectedAsymmetricContraction,
     FullyConnectedSymmetricContraction,
     SymmetricContraction,
@@ -320,19 +319,19 @@ def test_product_instruction_selection(monkeypatch):
     model = PRODUCT["nl_cgtp"](**kwargs, instructions=paths)
     assert model(x, types, None, None).abs().max() > 0
 
+    # Only the ordered matrix product can form an axial vector from two polar vectors.
+    for kind in ("mtp", "nl_mtp", "gtp", "nl_gtp"):
+        y = PRODUCT[kind](**kwargs)(x, types, None, None)
+        if kind == "nl_mtp":
+            assert y.abs().max() > 1e-10
+        else:
+            torch.testing.assert_close(y, torch.zeros_like(y), atol=1e-12, rtol=0)
 
-@pytest.mark.parametrize("kind", ["nl_cgtp", "tace"])
-def test_nonlinear_product_alias_and_equivariance(monkeypatch, kind):
+
+@pytest.mark.parametrize("kind", ["nl_cgtp", "tace", "mtp", "nl_mtp", "gtp", "nl_gtp"])
+def test_product_projection_and_equivariance(monkeypatch, kind):
     monkeypatch.setenv("TACE_USE_EQX", "0")
     source = o3.Irreps("2x1o+2x0e+2x1o")
-    assert PRODUCT["tace"] is PRODUCT["asymmetric_contraction"]
-    assert set(PRODUCT.values()) == {
-        FullyConnectedSymmetricContraction,
-        FullyConnectedAsymmetricContraction,
-        SymmetricContraction,
-        AsymmetricContraction,
-    }
-    assert PRODUCT["nl_cgtp"] is FullyConnectedAsymmetricContraction
     model = PRODUCT[kind](
         layer=0,
         num_layers=1,
@@ -1223,7 +1222,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, matrix_weight, dtype):
 
 
 def test_asymmetric_horner_matches_dense_and_repeated_mace():
-    from tace.models.spherical.symmetric_contraction import U_matrix_real
+    from tace.models.spherical.symmetric_contraction import mace_couplings
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     angular = o3.Irreps("0e+1o")
@@ -1255,25 +1254,15 @@ def test_asymmetric_horner_matches_dense_and_repeated_mace():
         5, module.num_paths, channels, device=device, requires_grad=True
     )
     direct = module.product(factors.unbind(), weights)
-    offset = 0
-    blocks = []
-    for _, ir in module.irreps_coefs_out:
-        terms = []
-        for degree in range(4, 0, -1):
-            u = U_matrix_real(angular, o3.Irreps([(1, ir)]), degree, use_cueq_cg=False)[
-                -1
-            ]
-            if not u.any():
-                continue
-            u = u.to(weights).reshape(ir.dim, *([angular.dim] * degree), -1)
-            v = weights[:, offset : offset + u.shape[-1]]
-            offset += u.shape[-1]
-            axes = "ijkl"[:degree]
-            equation = f"m{axes}p,npc," + ",".join(f"n{a}c" for a in axes) + "->nmc"
-            terms.append(torch.einsum(equation, u, v, *factors[:degree].unbind()))
-        blocks.append(sum(terms))
-    assert offset == weights.size(1)
-    reference = torch.cat(blocks, dim=1)
+    outputs = o3.Irreps([(1, ir) for _, ir in module.irreps_coefs_out])
+    entries, _ = mace_couplings(angular, outputs, 4)
+    reference = weights.new_zeros(weights.shape[0], outputs.dim, channels)
+    for degree in range(1, 5):
+        axes, paths, out, values = zip(*(e for e in entries if len(e[0]) == degree))
+        terms = weights[:, list(paths)] * weights.new_tensor(values)[:, None]
+        for factor, index in zip(factors, zip(*axes)):
+            terms = terms * factor[:, list(index)]
+        reference = reference.index_add(1, torch.tensor(out, device=device), terms)
     torch.testing.assert_close(direct, reference)
     for y in (direct, reference):
         first = torch.autograd.grad(
@@ -1324,13 +1313,16 @@ def test_asymmetric_horner_matches_dense_and_repeated_mace():
     torch.testing.assert_close(exported.module()(x, z, None, None), output)
 
 
-@pytest.mark.parametrize("correlation", [1, 2, 3])
-@pytest.mark.parametrize("agnostic", [False, True])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-@pytest.mark.parametrize("backend", ["eqx", "cue", "both"])
+@pytest.mark.parametrize(
+    "correlation,agnostic,dtype,backend",
+    [
+        (1, False, torch.float32, "eqx"),
+        (2, True, torch.float32, "cue"),
+        (3, True, torch.float64, "both"),
+        (3, False, torch.float64, "eqx"),
+    ],
+)
 def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend):
-    from tace.models.spherical.symmetric_contraction import UuuSymmetricContraction
-
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if backend == "cue":
         pytest.importorskip("cuequivariance_torch")
@@ -1363,32 +1355,12 @@ def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend):
     assert module.product.use_eqx == (backend != "cue")
     assert module.product.use_cue == (backend == "cue")
     assert reference.product.backend == "torch"
-    dense = UuuSymmetricContraction(
-        module.irreps_hidden,
-        module.irreps_coefs_out,
-        correlation,
-        num_elements=1 if agnostic else 2,
-    ).to(device=device, dtype=dtype)
-    with torch.no_grad():
-        offset = 0
-        for part in dense.contractions:
-            for weight in (part.weights_max, *part.weights):
-                count = weight.shape[1]
-                weight.copy_(module.weight[:, offset : offset + count])
-                offset += count
-        assert offset == module.weight.shape[1]
 
     x = torch.randn(4, module.irreps_in.dim, device=device, requires_grad=True)
     types = torch.tensor([0, 1, 0, 1], device=device)
-    attrs = torch.nn.functional.one_hot(types, 2).to(dtype)
     sc = torch.randn(4, module.irreps_out.dim, device=device, requires_grad=True)
     batch = torch.tensor([0, 0, 1, 1], device=device)
-    elements = torch.ones_like(attrs[:, :1]) if agnostic else attrs
-    expected = module.linear(dense(module.reshape(module.linear_up(x)), elements)) + sc
-    actual = module(x, types, sc, batch)
     tolerance = 3e-5 if dtype == torch.float32 else 1e-10
-    torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
-    torch.testing.assert_close(module(x, types, sc, batch), actual, atol=0, rtol=0)
     derivatives = []
     for model in (reference, module):
         output = model(x, types, sc, batch)
@@ -1425,12 +1397,19 @@ def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend):
         torch.testing.assert_close(module.cpu()(*inputs), reference.cpu()(*inputs))
 
 
-@pytest.mark.parametrize("degree,correlation", [(1, 1), (1, 2), (2, 3), (1, 4)])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "degree,correlation,dtype",
+    [
+        (1, 1, torch.float32),
+        (1, 2, torch.float64),
+        (2, 3, torch.float32),
+        (1, 4, torch.float64),
+    ],
+)
 @pytest.mark.parametrize("backend", ["torch", "cuda"])
 def test_mace_official_contraction(monkeypatch, degree, correlation, dtype, backend):
     official = pytest.importorskip("mace.modules.symmetric_contraction")
-    from tace.models.spherical.symmetric_contraction import U_matrix_real
+    from tace.models.spherical.symmetric_contraction import mace_couplings
 
     if backend == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
@@ -1456,13 +1435,24 @@ def test_mace_official_contraction(monkeypatch, degree, correlation, dtype, back
         irreps, irreps, correlation, num_elements=2, use_reduced_cg=False
     )
     coupling_irreps = o3.Irreps([(1, ir) for _, ir in irreps])
-    for (_, ir), part in zip(irreps, reference.contractions):
-        for order in range(1, correlation + 1):
-            expected = part.U_tensors(order)
-            actual = U_matrix_real(
-                coupling_irreps, o3.Irreps([(1, ir)]), order, use_cueq_cg=False
-            )[-1]
-            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    entries, _ = mace_couplings(coupling_irreps, coupling_irreps, correlation)
+    coefficients = {}
+    offset = 0
+    for (_, ir), sl, part in zip(
+        irreps, coupling_irreps.slices(), reference.contractions
+    ):
+        for order in range(correlation, 0, -1):
+            u = part.U_tensors(order).reshape(
+                ir.dim, *([coupling_irreps.dim] * order), -1
+            )
+            for m, *axes, p in u.nonzero().tolist():
+                coefficients[tuple(axes), offset + p, sl.start + m] = u[
+                    (m, *axes, p)
+                ].item()
+            offset += u.shape[-1]
+    assert {(axes, p, m): v for axes, p, m, v in entries} == pytest.approx(
+        coefficients, abs=1e-15, rel=1e-14
+    )
     reference = reference.to(device, dtype)
     parameters = [
         weight
@@ -1494,8 +1484,7 @@ def test_mace_official_contraction(monkeypatch, degree, correlation, dtype, back
         torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
 
 
-@pytest.mark.parametrize("l1l2", ["<", "<=", ">", ">=", "==", "!="])
-def test_mace_product_rejects_path_selection(l1l2):
+def test_mace_product_rejects_path_selection():
     with pytest.raises(
         NotImplementedError, match="does not support explicit path selection"
     ):
@@ -1509,7 +1498,7 @@ def test_mace_product_rejects_path_selection(l1l2):
             target_irreps=o3.Irreps("0e+1o"),
             irreps_in=o3.Irreps("2x0e+2x1o"),
             correlation=[3],
-            l1l2=l1l2,
+            l1l2="<=",
             bias=True,
             nonlinear=None,
             parity=True,

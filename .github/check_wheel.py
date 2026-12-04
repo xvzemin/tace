@@ -37,7 +37,7 @@ def check_model(
         cfg["product_basis"].update(type="nonlinear_ictd", correlation=2)
     elif rotary:
         cfg.update(num_layers=2, parity=False)
-        cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=1, edge_ace_hidden=2)
+        cfg["atomic_basis"].update(type=["cgtp", "so2"], num_head=1)
         cfg["edge_update"]["type"] = "element2"
     if radial:
         cfg["radial_basis"].update(radial_basis=radial, num_radial_basis=[3, 2])

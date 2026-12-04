@@ -1642,6 +1642,7 @@ def test_tace_indexed_linear(
         ):
             output = module(x, types)
             use_cuda = device == "cuda" and env != "0" and enabled
+            assert output.dtype == dtype
             assert cuda_forward.call_count == int(use_cuda)
             assert torch_forward.call_count == int(not use_cuda)
         first = torch.autograd.grad(output.square().mean(), x, create_graph=True)[0]

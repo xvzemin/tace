@@ -1896,8 +1896,6 @@ for key, expected in case["expected"].items():
 
 
 def test_constant_construction_precision():
-    from e3nn import o3
-
     from equivariantx.nn import MergeLayerNorm
     from tace.models.angular import CartesianHarmonics
     from tace.models.blocks import AtomicEnergy, ScaleShift
@@ -1916,11 +1914,12 @@ def test_constant_construction_precision():
     )
     from tace.models.spherical.basis_change import DirectVirials
     from tace.models.spherical.mtace import MagneticBasis
-    from tace.models.spherical.symmetric_contraction import Contraction
 
     constants = []
     for dtype in (torch.float32, torch.float64):
         torch.set_default_dtype(dtype)
+        linear = e3nnLinear("2x0e + 2x1o", "2x0e + 2x1o")
+        assert linear(torch.zeros(2, linear.irreps_in.dim)).dtype == dtype
         modules = torch.nn.ModuleList(
             [
                 j0SphericalBesselBasis(cutoff=4.123456789),
@@ -1939,10 +1938,7 @@ def test_constant_construction_precision():
                 CartesianHarmonics(3),
                 DirectVirials(),
                 MergeLayerNorm("2x0e + 2x1o + 2x2e"),
-                e3nnLinear("2x0e + 2x1o", "2x0e + 2x1o"),
-                Contraction(
-                    o3.Irreps("2x0e + 2x1o"), o3.Irreps("0e"), 2, num_elements=1
-                ),
+                linear,
             ]
         )
         buffers = {

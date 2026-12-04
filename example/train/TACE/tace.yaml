@@ -443,7 +443,7 @@ model:
       gate_m0: false # always use false, legacy option for whether gating m=0 
 
     product_basis:
-      type: cgtp # str or per-layer list: cgtp, nl_cgtp, symmetric_contraction (mace), asymmetric_contraction (tace)
+      type: cgtp # str or per-layer list: cgtp, nl_cgtp, mace, tace, mtp, nl_mtp, gtp, nl_gtp
       num_hidden_channel: null # null uses num_channel; only cgtp skips linear_up when null
       bias: true
       l1l2: null  # [null, <=]

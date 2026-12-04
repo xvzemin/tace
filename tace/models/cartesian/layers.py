@@ -25,6 +25,7 @@ from ..linear import (
     e3nnElementLinear,
     e3nnLinear,
     e3nnMoEElementLinear,
+    set_scalar_bias_layout,
 )
 from ..spherical.basis_change import SymmetricRankTwoBasisChange
 from ..spherical.edge_inter import RowwisePairProduct
@@ -42,6 +43,7 @@ from ..spherical.node import SphericalTensorNodeEmbedding
 from ..spherical.o2 import UvO2TensorProductConv
 from ..spherical.prod import (
     AsymmetricContraction,
+    FactorizedContraction,
     FullyConnectedAsymmetricContraction,
     FullyConnectedSymmetricContraction,
     SymmetricContraction,
@@ -236,16 +238,7 @@ def linear_layout(module):
     if isinstance(module, e3nnElementLinear):
         module.eqx_linear = ElementLinear(module.linear)
         module.torch_linear = ElementLinear(module.linear, backend="torch")
-    indices = torch.zeros(module.irreps_out.dim, dtype=torch.long)
-    mask = torch.zeros(module.irreps_out.dim, dtype=torch.float64)
-    offset = 0
-    for (mul, ir), section in zip(module.irreps_out, module.irreps_out.slices()):
-        if ir.is_scalar():
-            indices[section] = torch.arange(offset, offset + mul)
-            mask[section] = 1
-            offset += mul
-    module._bias_index = indices
-    module._bias_mask = mask
+    set_scalar_bias_layout(module)
     return module
 
 
@@ -255,6 +248,10 @@ def cartesian_modules(module):
         return module
     if isinstance(module, (SymmetricContraction, AsymmetricContraction)):
         raise NotImplementedError("MACE contractions require spherical storage.")
+    if isinstance(module, FactorizedContraction):
+        raise NotImplementedError(
+            "Matrix and Gaunt contractions require spherical storage."
+        )
     if isinstance(module, UuO2TensorProductConv):
         return UuConvolution(module)
     if isinstance(module, UvO2TensorProductConv):

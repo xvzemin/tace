@@ -11,6 +11,7 @@ from e3nn import o3
 
 from ..lammps import e3nnGhostExchangeMixin
 from ..time_reversal import with_natural_parity
+from .dropout import GraphDropPath
 from .paths import to_possible_tp_irreps
 
 
@@ -479,14 +480,20 @@ class Product(torch.nn.Module):
             self.irreps_coefs_out = (
                 (self.target_irreps * self.num_hidden_channel).sort().irreps.simplify()
             )
-        else:
-            self.irreps_coefs_out = self.irreps_coefs_out
-
         self.irreps_out = o3.Irreps(
             [(self.num_channel, ir) for _, ir in self.irreps_coefs_out]
         )
 
         self._setup()
+        if (layer > 0 or use_first_dropout) and stochastic_depth > 0:
+            self.stochastic_depth = GraphDropPath(stochastic_depth)
+
+    def apply_residual(
+        self, update: torch.Tensor, sc: torch.Tensor | None, batch: torch.Tensor
+    ) -> torch.Tensor:
+        if hasattr(self, "stochastic_depth"):
+            update = self.stochastic_depth(update, batch)
+        return update if sc is None else sc + update
 
     @abc.abstractmethod
     def _setup(self) -> None:
