@@ -131,7 +131,7 @@ def measured_aligned_stack(model):
     from equivariantx.ops import config
     from tace.models.adapter import TensorModel
     from tace.models.spherical.paths import generate_paths
-    from tace.models.spherical.prod import CgtpACE
+    from tace.models.spherical.prod import FullyConnectedSymmetricContraction
     from tace.models.spherical.representation import NodeRepresentation
     from tace.models.spherical.tace import SphericalTACE
 
@@ -149,7 +149,10 @@ def measured_aligned_stack(model):
         and not custom_forward(rep)
         and set(host.target_property) == {"energy", "forces"}
         and len(rep.interactions) == len(rep.products) == 2
-        and all(type(p) is CgtpACE and p.correlation == 3 for p in rep.products)
+        and all(
+            type(p) is FullyConnectedSymmetricContraction and p.correlation == 3
+            for p in rep.products
+        )
         and all(type(i) is O2CgtpInteraction for i in rep.interactions)
         and not rep.use_local_frame
         and torch.get_float32_matmul_precision() == "highest"

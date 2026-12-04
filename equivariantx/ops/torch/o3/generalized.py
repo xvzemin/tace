@@ -6,8 +6,34 @@ from ....utils.autograd import forward_ad_active
 from ... import config
 
 
+def horner(operands, offsets, dst, idx, weights):
+    """Fold matching prefixes from the leaves to the output components."""
+    x = operands[0]
+    width = offsets[1]
+    rows = max(
+        1,
+        config.ACE_POLYNOMIAL_WORKSPACE
+        // max(1, weights.numel() * x.shape[2] * x.element_size()),
+    )
+    outputs = []
+    for tile in zip(*(v.split(rows) for v in operands)):
+        state = weights.reshape(1, -1, 1)
+        for i in range(len(tile) - 1, -1, -1):
+            left, start, stop = offsets[i : i + 3]
+            sl = slice(start - width, stop - width)
+            terms = tile[i].index_select(1, idx[sl]) * state
+            state = terms.new_zeros((terms.shape[0], start - left, terms.shape[2]))
+            state = state.index_add(1, dst[sl], terms)
+        outputs.append(state)
+    return outputs[0] if len(outputs) == 1 else torch.cat(outputs)
+
+
 def evaluate(role, sizes, operands, tables, functional=False):
     dst, idx, weights = tables[3 * role : 3 * role + 3]
+    if isinstance(sizes[role], tuple):
+        if role < len(operands) - 1:
+            operands = (*operands[:-2], operands[-1], operands[-2])
+        return horner(operands, sizes[role], dst, idx, weights)
     x = operands[0]
     rows = max(
         1,

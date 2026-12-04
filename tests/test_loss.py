@@ -1057,7 +1057,8 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     )
     from tace.models.spherical.prod import (
         AsymmetricContraction,
-        CgtpACE,
+        FullyConnectedAsymmetricContraction,
+        FullyConnectedSymmetricContraction,
         SymmetricContraction,
     )
     from tace.models.spherical.readout import EdgeReadOut, ScalarReadOut
@@ -1143,13 +1144,15 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         nonlinear=None,
         parity=True,
     )
-    model.product = CgtpACE(**product_kwargs)
+    model.product = FullyConnectedSymmetricContraction(**product_kwargs)
     model.mace = SymmetricContraction(**product_kwargs)
-    model.nonlinear_product = AsymmetricContraction(**product_kwargs)
+    model.tace = AsymmetricContraction(**product_kwargs)
+    model.nonlinear_product = FullyConnectedAsymmetricContraction(**product_kwargs)
     model.nonlinear_cartesian = NonlinearIctdACE(**product_kwargs)
     for module in (
         model.product,
         model.mace,
+        model.tace,
         model.nonlinear_product,
         model.nonlinear_cartesian,
     ):
@@ -1183,14 +1186,25 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     ):
         expected.update(id(p) for p in module.weight)
     expected.add(id(model.mace.weight))
-    for product in (model.nonlinear_product, model.nonlinear_cartesian):
-        expected.add(id(product.gate[0].weight))
-        assert by_param[id(product.gate[0].bias)]["weight_decay"] == 0.0
+    for product in (
+        model.mace,
+        model.tace,
+        model.nonlinear_product,
+        model.nonlinear_cartesian,
+    ):
+        assert by_param[id(product.linear_up.bias)]["weight_decay"] == 0.0
     density_weight = model.density.edge_density.mlp[0].weight
     expected.add(id(density_weight))
     assert by_param[id(density_weight)]["weight_decay"] == 0.0
     if matrix_weight == "1":
-        for module in (model.equivariant, model.product.linear, model.mace.linear):
+        for module in (
+            model.equivariant,
+            model.product.linear,
+            model.mace.linear_up,
+            model.mace.linear,
+            model.tace.linear_up,
+            model.tace.linear,
+        ):
             expected.update(id(p) for p in module.weight)
         for module in (model.element, model.experts, *model.product.coefs):
             expected.update(id(p) for p in module.weight)

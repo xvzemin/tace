@@ -705,7 +705,7 @@ class OnlineTrainingLoss:
     @staticmethod
     def _regional_recipe(model, *, scheduled):
         from tace.models.spherical.inter import O3CgtpInteraction
-        from tace.models.spherical.prod import CgtpACE
+        from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 
         from .interactions import StreamedInteraction
         from .products import _ScheduledCgtpACE
@@ -713,7 +713,7 @@ class OnlineTrainingLoss:
         host = model.readout_fn
         rep = getattr(host, "representation", None)
         interaction = StreamedInteraction if scheduled else O3CgtpInteraction
-        product = _ScheduledCgtpACE if scheduled else CgtpACE
+        product = _ScheduledCgtpACE if scheduled else FullyConnectedSymmetricContraction
         if (
             len(getattr(rep, "interactions", ())) != 2
             or len(getattr(rep, "products", ())) != 2

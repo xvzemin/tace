@@ -120,6 +120,28 @@ def test_generalized_ordered_factors(device):
     torch.testing.assert_close(tangent, torch.zeros_like(z))
 
 
+def test_horner_missing_order(device, double_precision):
+    from equivariantx.o3.generalized import HornerContraction
+
+    rows = [((1,), 0, 0, 1.0), ((1, 0, 1), 1, 0, -0.5)]
+    op = HornerContraction(rows, 2, 1, 2).to(device)
+    x = torch.randn(3, 4, 35, 2, device=device).transpose(-1, -2)
+    w = torch.randn(4, 2, device=device)
+
+    def actual(x, w):
+        return op(x.unbind(), w)[:, 0]
+
+    def expected(x, w):
+        return x[0, :, 1] * (w[:, :1] - 0.5 * w[:, 1:] * x[1, :, 0] * x[2, :, 1])
+
+    torch.testing.assert_close(actual(x, w), expected(x, w))
+    tangent = torch.randn_like(x), torch.randn_like(w)
+    torch.testing.assert_close(
+        torch.func.jvp(actual, (x, w), tangent),
+        torch.func.jvp(expected, (x, w), tangent),
+    )
+
+
 def test_generalized_explicit_empty_order():
     op = GeneralizedContraction("2x1o", [[], []], backend="torch").double()
     x = torch.randn(3, 6, requires_grad=True, dtype=torch.float64)

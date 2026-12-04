@@ -379,6 +379,7 @@ def test_model_config_defaults():
         }
     )
     assert config["mlp_type"] == "mlp_v1"
+    assert config["product_basis"]["num_hidden_channel"] == [None, None]
     assert config["max_neighbors"] is None
     assert config["fidelity"] == [DEFAULT_MODEL_CONFIG["fidelity"]]
     assert config["radial_basis"]["apply_cutoff"] is True
@@ -387,10 +388,13 @@ def test_model_config_defaults():
         {
             "statistics": config["statistics"],
             "num_layers": 3,
-            "product_basis": {"return_components": components},
+            "product_basis": {
+                "return_components": components,
+            },
         }
     )
     assert deeper["product_basis"]["correlation"] == [2, 2, 2]
+    assert deeper["product_basis"]["num_hidden_channel"] == [None, None, None]
     assert deeper["product_basis"]["return_components"] == ["0e", "1o", "2e"]
     assert components == [0, "1o", 2]
     assert DEFAULT_MODEL_CONFIG["product_basis"]["correlation"] == 2

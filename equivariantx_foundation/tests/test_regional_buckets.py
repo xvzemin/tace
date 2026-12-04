@@ -262,7 +262,7 @@ def test_online_replay_regional_family_matches_scheduled_cgtp(stress, monkeypatc
     from equivariantx_foundation.models.tace.interactions import StreamedInteraction
     from equivariantx_foundation.models.tace.products import _ScheduledCgtpACE
     from tace.models.spherical.inter import O3CgtpInteraction
-    from tace.models.spherical.prod import CgtpACE
+    from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 
     def stage(cls):
         module = cls.__new__(cls)
@@ -303,7 +303,11 @@ def test_online_replay_regional_family_matches_scheduled_cgtp(stress, monkeypatc
         native.setattr(
             rep, "interactions", [stage(O3CgtpInteraction) for _ in range(2)]
         )
-        native.setattr(rep, "products", [stage(CgtpACE) for _ in range(2)])
+        native.setattr(
+            rep,
+            "products",
+            [stage(FullyConnectedSymmetricContraction) for _ in range(2)],
+        )
         assert candidate(model) is stress
         assert family(model) is None
         native.setattr(torch, "get_float32_matmul_precision", lambda: "high")

@@ -9,8 +9,8 @@ from e3nn import o3
 from equivariantx_foundation.models.tace.foundation import shared_parameter_copy
 from equivariantx_foundation.models.tace.products import product_rule
 from tace.models.spherical.prod import (
-    AsymmetricContraction,
-    CgtpACE,
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
     SymmetricContraction,
 )
 
@@ -36,7 +36,11 @@ def make_product(kind, degree=2, agnostic=False, channels=3):
 
 @pytest.mark.parametrize(
     "kind,degree,agnostic",
-    [(CgtpACE, 2, False), (CgtpACE, 3, True), (AsymmetricContraction, 3, False)],
+    [
+        (FullyConnectedSymmetricContraction, 2, False),
+        (FullyConnectedSymmetricContraction, 3, True),
+        (FullyConnectedAsymmetricContraction, 3, False),
+    ],
 )
 @pytest.mark.parametrize(
     "backend,device", [("torch", "cpu"), ("torch", "cuda"), ("cuda", "cuda")]
@@ -87,14 +91,14 @@ def test_local_product_execution(
 def test_unsupported_products_are_left_native(monkeypatch):
     monkeypatch.setenv("TACE_USE_EQX", "0")
 
-    class DifferentForward(CgtpACE):
+    class DifferentForward(FullyConnectedSymmetricContraction):
         pass
 
-    hooked = make_product(CgtpACE)
+    hooked = make_product(FullyConnectedSymmetricContraction)
     hooked.coefs[0].register_forward_hook(lambda module, inputs, output: output * 2)
     for module in (
         make_product(DifferentForward),
-        make_product(CgtpACE, degree=1),
+        make_product(FullyConnectedSymmetricContraction, degree=1),
         hooked,
     ):
         assert product_rule(module, backend="torch", task="inference")[0] is None
@@ -280,7 +284,7 @@ def test_existing_eqx_schedule_is_preserved(monkeypatch):
     from equivariantx_foundation.models.tace.products import host_product_provider
 
     monkeypatch.delenv("TACE_USE_EQX", raising=False)
-    source = make_product(CgtpACE).float()
+    source = make_product(FullyConnectedSymmetricContraction).float()
     lower, reason = product_rule(source, backend="cuda", task="inference")
     assert lower is None and "existing" in reason
     assert host_product_provider(source) == "eqx_torch"
@@ -290,7 +294,7 @@ def test_existing_eqx_schedule_is_preserved(monkeypatch):
 
 def test_nonlinear_torch_is_opt_in(monkeypatch):
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    source = make_product(AsymmetricContraction)
+    source = make_product(FullyConnectedAsymmetricContraction)
     assert (
         product_rule(source, backend="torch", task="training", automatic=True)[0]
         is None
@@ -304,7 +308,7 @@ def test_nonlinear_torch_is_opt_in(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_existing_cuda_nonlinear_schedule_is_preserved(monkeypatch):
     monkeypatch.setenv("TACE_USE_EQX", "1")
-    source = make_product(AsymmetricContraction).float().cuda()
+    source = make_product(FullyConnectedAsymmetricContraction).float().cuda()
     for backend in ("torch", "cuda"):
         lower, reason = product_rule(source, backend=backend, task="training")
         assert lower is None and "existing" in reason
@@ -468,7 +472,7 @@ def test_mace_plan_retarget_efs_and_live_sgd(monkeypatch, double_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA Graph training")
-@pytest.mark.parametrize("kind", ["mace", "tace", "bilinear"])
+@pytest.mark.parametrize("kind", ["mace", "nl_cgtp", "bilinear"])
 def test_spherical_product_training_bucket(kind, monkeypatch):
     from equivariantx.ops.cuda.o3 import symmetric_contraction
     from equivariantx_foundation import optimize
@@ -556,7 +560,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
         model, opt, cases[0], max_atoms=6, max_edges=12
     )
     assert len(called) >= sum(
-        len(p.aces) if kind == "tace" else 1 for p in rep.products
+        len(p.aces) if kind == "nl_cgtp" else 1 for p in rep.products
     )
     graph = bucket.step.graph
     for data in cases:

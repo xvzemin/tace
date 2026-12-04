@@ -1,0 +1,8 @@
+defaults:
+  - o3
+  - _self_
+
+model:
+  config:
+    product_basis:
+      type: symmetric_contraction

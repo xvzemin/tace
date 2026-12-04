@@ -24,7 +24,7 @@ from tace.models.spherical.inter import (
     UuO2Interaction,
     UvO2Interaction,
 )
-from tace.models.spherical.prod import CgtpACE
+from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 from tace.utils.env import acceleration_enabled, memory_first
 
 from .matching import (
@@ -412,7 +412,8 @@ def paired_cartesian_stack(model):
         and len(rep.interactions) == len(rep.products) == len(rep.edge_updates) == 2
         and (
             all(
-                type(p) in (CgtpACE, _ScheduledIctdACE) and p.correlation == 3
+                type(p) in (FullyConnectedSymmetricContraction, _ScheduledIctdACE)
+                and p.correlation == 3
                 for p in rep.products
             )
             or all(
@@ -674,7 +675,7 @@ def _lower_product(module, *, backend):
 
 
 def _select_ictd_factors(module, programs, *, backend):
-    for factor, program in zip(module.product_stages, programs, strict=True):
+    for factor, program in zip(module.aces, programs, strict=True):
         if program is None:
             continue
         tp = factor.tp
@@ -697,21 +698,17 @@ def _measured_ictd_product(module):
         and memory_first()
         and not acceleration_enabled("eqx", kernel="product")
         and torch.get_float32_matmul_precision() == "highest"
-        and module.num_channel
-        == module.num_hidden_channel
-        == module.num_gate_channel
-        == 64
+        and module.num_channel == module.num_hidden_channel == 64
         and (module.Lmax, module.lmax, module.correlation) == (2, 3, 3)
         and module.num_layers == 2
         and module.layer in (0, 1)
-        and module.asymmetric
         and module.instructions is None
         and module.l1l2 is None
         and module.stochastic_depth_p == 0
         and module.irreps_in == co3.Irreps("64x0e+64x1o+64x2e+64x3o")
         and module.irreps_out
         == co3.Irreps("64x0e" if module.layer == 1 else "64x0e+64x1o+64x2e")
-        and node_local_path_gates(module, _cartesian_linear)
+        and node_local_path_gates(module, _cartesian_linear, co3.ElementLinear)
         and all(
             type(f.tp.projection) is co3.Projector
             and f.tp.projection.backend == "torch"
@@ -734,7 +731,7 @@ def _nonlinear_ictd_rule(module, backend, task, automatic, measured_stack):
             type(factor) is not UuuTensorProduct
             or type(factor.tp) is not co3.ictd.TensorProduct
             or not factor.tp.project
-            for factor in module.product_stages
+            for factor in module.aces
         )
     ):
         return None, "retained the host nonlinear ICTD product"
@@ -746,14 +743,14 @@ def _nonlinear_ictd_rule(module, backend, task, automatic, measured_stack):
         return None, "retained the host ICTD factor backends"
     if backend == "cuda" and (
         not next(module.parameters()).is_cuda
-        or any(f.tp.backend != "torch" for f in module.product_stages)
+        or any(f.tp.backend != "torch" for f in module.aces)
     ):
         return None, "requires native Torch ICTD factors on a CUDA model"
     # The same bounded sparse coefficients used by the native CUDA TP. Each factor
     # retains its own projector, so the next order and its gate see STF features.
     programs = tuple(
         f.tp.kernel_metadata or f.tp.channel_metadata(f.tp.couplings)
-        for f in module.product_stages
+        for f in module.aces
     )
     if automatic and tuple(p is not None for p in programs) != (
         True,
@@ -780,13 +777,13 @@ def cartesian_bucket_product(module):
     if type(module) is not NonlinearIctdACE:
         return False
 
-    return node_local_path_gates(module, _cartesian_linear) and all(
+    return node_local_path_gates(module, _cartesian_linear, co3.ElementLinear) and all(
         type(f) is UuuTensorProduct
         and type(f.tp) is co3.ictd.TensorProduct
         and f.tp.project
         and f.tp.backend == f.tp.projection.backend == "cuda"
         and f.tp.kernel_metadata is not None
-        for f in module.product_stages
+        for f in module.aces
     )
 
 
@@ -797,7 +794,7 @@ def cartesian_product_rule(
     if type(module) is NonlinearIctdACE:
         return _nonlinear_ictd_rule(module, backend, task, automatic, measured_stack)
     if (
-        type(module) is not CgtpACE
+        type(module) is not FullyConnectedSymmetricContraction
         or type(getattr(module, "eqx_ace", None))
         is not IctdUuuFullyConnectedSymmetricContraction
     ):

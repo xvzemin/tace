@@ -21,7 +21,7 @@ from equivariantx_foundation.models.tace.matching import (
 )
 from equivariantx_foundation.models.tace.nonlinear_ace import product_metadata
 from tace.models.linear import e3nnElementLinear, has_lora
-from tace.models.spherical.prod import CgtpACE
+from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 from tace.models.spherical.representation import NodeRepresentation
 
 
@@ -34,7 +34,7 @@ def _column_order(irreps):
     )
 
 
-class _QuadraticACE(CgtpACE):
+class _QuadraticACE(FullyConnectedSymmetricContraction):
     """One sparse angular contraction per channel, then indexed matrix maps."""
 
     native_square = None
@@ -318,7 +318,7 @@ def _validate(rep):
     for i, (inter, product) in enumerate(zip(rep.interactions, rep.products)):
         require(
             type(inter).__name__ == "O3CgtpInteraction"
-            and type(product) is CgtpACE
+            and type(product) is FullyConnectedSymmetricContraction
             and inter.num_hidden_channel == product.num_hidden_channel == 64
             and type(product.linear_up) is torch.nn.Identity
             and product.correlation == 2

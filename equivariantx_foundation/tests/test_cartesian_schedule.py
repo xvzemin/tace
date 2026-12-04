@@ -17,7 +17,7 @@ from tace.models.adapter import TensorModel
 from tace.models.cartesian.layers import cartesian_modules
 from tace.models.cartesian.tace import CartesianTACE
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
-from tace.models.spherical.prod import CgtpACE
+from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 
 
 def converted(source, rule, backend):
@@ -149,7 +149,7 @@ def test_ictd_product_live_weights(setup):
     backend, device = setup
     irreps = o3.Irreps("3x0e+3x1o+3x2e")
     host = cartesian_modules(
-        CgtpACE(
+        FullyConnectedSymmetricContraction(
             layer=0,
             num_layers=2,
             num_elements=3,

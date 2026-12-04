@@ -97,7 +97,7 @@ The Foundation TACE adapter fuses compatible spherical and ICTD second-order
 bilinear products with their coefficient maps on CUDA. Ordinary TACE evaluates
 the product and coefficient maps separately. Expert, shared and gate weights
 remain trainable. Small training batches gather only the species rows used by
-the bilinear contraction. Products of type `asymmetric_contraction` retain their
+the bilinear contraction. Products of type `nl_cgtp` retain their
 invariant gates when their channel-wise products are lowered to CUDA.
 Explicit CUDA also supports eligible FP32 multi-block spherical
 interaction RMS norms. With `TACE_MEMORY_FIRST=1`, regional CUDA

@@ -459,6 +459,9 @@ def prefix_enabled(module, features, program):
 
 def uuu(module, features, weight, node_type):
     """Evaluate the scheduled polynomial without materialized tensor powers."""
+    if hasattr(module, "horner"):
+        output = module.horner.indexed(features, weight, node_type, "torch")
+        return symmetric_result(output, module.layout, module.output_dims)
     if config.TORCH_REFERENCE:
         return reference(module, features, weight, node_type)
     if (

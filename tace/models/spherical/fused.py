@@ -15,6 +15,7 @@ from equivariantx import co3, o2
 from equivariantx.o3 import TransposeIrrepsLayout
 from equivariantx.o3 import UuuSymmetricContraction as EqxUuuSymmetricContraction
 from equivariantx.o3.cgtp import TensorProduct as EqxTensorProduct
+from equivariantx.o3.generalized import HornerContraction
 from tace.utils.env import (
     acceleration_enabled,
     eqx_backend,
@@ -896,9 +897,10 @@ class UuuSymmetricContraction(EqxUuuSymmetricContraction):
     ----------
     irreps_in, irreps_out : o3.Irreps
         Input and output representations with equal multiplicities.
-    coupling_tensors : sequence of tuple
-        ``(output_index, degree, tensor)`` entries accepted by
-        :class:`equivariantx.o3.UuuSymmetricContraction`.
+    entries : sequence of tuple
+        Sparse ``(input_indices, path, output, coefficient)`` entries.
+    num_paths : int
+        Number of independent weight vectors.
 
     Notes
     -----
@@ -907,13 +909,19 @@ class UuuSymmetricContraction(EqxUuuSymmetricContraction):
     All backends retain the same external weights and coupling paths.
     """
 
-    def __init__(self, irreps_in, irreps_out, coupling_tensors):
+    def __init__(self, irreps_in, irreps_out, entries, num_paths):
         backend = select_acceleration("eqx", "cue", kernel="product")
-        super().__init__(
+        torch.nn.Module.__init__(self)
+        self.initialize(
             irreps_in,
             irreps_out,
-            coupling_tensors,
+            entries,
+            num_paths,
             backend=eqx_backend("product") if backend == "eqx" else "torch",
+            layout="mul_ir",
+        )
+        self.horner = HornerContraction(
+            entries, self.input_dim, self.output_dim, num_paths, self.backend
         )
         self.use_eqx = backend == "eqx"
         self.use_cue = backend == "cue"

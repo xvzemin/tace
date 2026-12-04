@@ -27,6 +27,7 @@ except ImportError:
 
 _TP = collections.namedtuple("_TP", "op, args")
 _INPUT = collections.namedtuple("_INPUT", "tensor, start, stop")
+MACE_FOURTH_ORDER_IRREPS = tuple((l, (-1) ** l) for l in range(12))
 
 
 def _wigner_nj(
@@ -34,6 +35,9 @@ def _wigner_nj(
     normalization: str = "component",
     filter_ir_mid=None,
     dtype=torch.float64,
+    *,
+    compact=False,
+    outputs=None,
 ):
     irrepss = [o3.Irreps(irreps) for irreps in irrepss]
     if filter_ir_mid is not None:
@@ -47,7 +51,10 @@ def _wigner_nj(
         for mul, ir in irreps:
             for _ in range(mul):
                 sl = slice(i, i + ir.dim)
-                ret += [(ir, _INPUT(0, sl.start, sl.stop), e[sl])]
+                if compact:
+                    ret.append((ir, (i,), e[sl, sl]))
+                else:
+                    ret += [(ir, _INPUT(0, sl.start, sl.stop), e[sl])]
                 i += ir.dim
         return ret
 
@@ -58,10 +65,13 @@ def _wigner_nj(
         normalization=normalization,
         filter_ir_mid=filter_ir_mid,
         dtype=dtype,
+        compact=compact,
     ):
         i = 0
         for mul, ir in irreps_right:
             for ir_out in ir_left * ir:
+                if outputs is not None and ir_out not in outputs:
+                    continue
                 if filter_ir_mid is not None and ir_out not in filter_ir_mid:
                     continue
 
@@ -72,10 +82,11 @@ def _wigner_nj(
                     C *= ir_left.dim**0.5 * ir.dim**0.5
 
                 C = torch.einsum("jk,ijl->ikl", C_left.flatten(1), C)
-                C = C.reshape(
-                    ir_out.dim, *(irreps.dim for irreps in irrepss_left), ir.dim
-                )
+                C = C.reshape(ir_out.dim, *C_left.shape[1:], ir.dim)
                 for u in range(mul):
+                    if compact:
+                        ret.append((ir_out, (*path_left, i + u * ir.dim), C))
+                        continue
                     E = torch.zeros(
                         ir_out.dim,
                         *(irreps.dim for irreps in irrepss_left),
@@ -101,6 +112,73 @@ def _wigner_nj(
     return sorted(ret, key=lambda x: x[0])
 
 
+def mace_couplings(
+    irreps_in: o3.Irreps,
+    irreps_out: o3.Irreps,
+    correlation: int,
+    *,
+    identical_inputs: bool = False,
+) -> tuple[list[tuple[tuple[int, ...], int, int, float]], list[int]]:
+    """Build sparse generalized CG coefficients for all MACE orders.
+
+    Parameters
+    ----------
+    irreps_in, irreps_out : o3.Irreps
+        Angular representations with unit multiplicities.
+    correlation : int
+        Maximum number of input factors.
+    identical_inputs : bool, optional
+        Combine monomials with identical factors. Weight blocks are ordered
+        by output and descending degree for either choice.
+
+    Returns
+    -------
+    entries : list of tuple
+        Input components, path index, output component and coefficient.
+    counts : list of int
+        Number of paths per weight block.
+
+    Examples
+    --------
+    >>> scalar = o3.Irreps("0e")
+    >>> mace_couplings(scalar, scalar, 2)
+    ([((0, 0), 0, 0, 1.0), ((0,), 1, 0, 1.0)], [1, 1])
+    """
+    groups = {}
+    for degree in range(1, correlation + 1):
+        paths = _wigner_nj(
+            [irreps_in] * degree,
+            filter_ir_mid=MACE_FOURTH_ORDER_IRREPS if degree == 4 else None,
+            compact=True,
+            outputs=irreps_out,
+        )
+        for (_, ir), sl in zip(irreps_out, irreps_out.slices()):
+            blocks = [(offsets, cg) for out, offsets, cg in paths if out == ir]
+            if blocks:
+                groups[sl.start, -degree] = blocks
+
+    entries, counts = [], []
+    path = 0
+    for start, order in sorted(groups):
+        blocks = groups[start, order]
+        counts.append(len(blocks))
+        for offsets, cg in blocks:
+            indices = cg.nonzero(as_tuple=True)
+            terms = collections.defaultdict(float)
+            for m, *axes, value in zip(
+                *(i.tolist() for i in indices), cg[indices].tolist()
+            ):
+                key = tuple(i + j for i, j in zip(axes, offsets))
+                if identical_inputs:
+                    key = tuple(sorted(key))
+                terms[m, key] += value
+            for (m, key), value in terms.items():
+                if value:
+                    entries.append((key, path, start + m, value))
+            path += 1
+    return entries, counts
+
+
 def U_matrix_real(
     irreps_in: Union[str, o3.Irreps],
     irreps_out: Union[str, o3.Irreps],
@@ -114,7 +192,7 @@ def U_matrix_real(
     irrepss = [o3.Irreps(irreps_in)] * correlation
 
     if correlation == 4 and not use_cueq_cg:
-        filter_ir_mid = [(i, 1 if i % 2 == 0 else -1) for i in range(12)]
+        filter_ir_mid = MACE_FOURTH_ORDER_IRREPS
     if use_cueq_cg and CUET_AVAILABLE:
         return compute_U_cueq(  # pylint: disable=possibly-used-before-assignment
             irreps_in, irreps_out=irreps_out, correlation=correlation, dtype=dtype

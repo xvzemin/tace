@@ -5,4 +5,4 @@ defaults:
 model:
   config:
     product_basis:
-      type: asymmetric_contraction
+      type: nl_cgtp

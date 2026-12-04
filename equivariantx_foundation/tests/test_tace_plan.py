@@ -7,7 +7,7 @@ import torch
 
 from tace.models.adapter import TensorModel
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
-from tace.models.spherical.prod import CgtpACE
+from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 from tace.models.spherical.tace import SphericalTACE
 from tace.utils.env import ACCELERATION_ENV
 
@@ -349,7 +349,7 @@ def test_unnamed_model_plan_and_live_optimizer(device, backend, task):
         torch.testing.assert_close(p, reference_params[name], rtol=2e-7, atol=1e-9)
 
 
-class CustomProduct(CgtpACE):
+class CustomProduct(FullyConnectedSymmetricContraction):
     """A future user subclass whose forward is not algebraically equivalent."""
 
     def forward(self, *args, **kwargs):

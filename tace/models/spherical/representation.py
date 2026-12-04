@@ -43,7 +43,7 @@ from .node import (
     SphericalTensorNodeEmbedding,
     WignerTensorNodeEmbedding,
 )
-from .prod import PRODUCT, AsymmetricContraction, CgtpACE, PathProduct
+from .prod import PRODUCT, FullyConnectedSymmetricContraction, PathProduct
 from .scatter_norm import CutoffScatterNorm
 from .tece_oam_rra import BilinearACE, BilinearMoEACE, UvSO2Interaction
 from .ue import UniversalEquivariantEmbedding, UniversalInvariantEmbedding
@@ -125,7 +125,10 @@ class NodeRepresentation(torch.nn.Module):
         if tece_oam_rra and (
             product_basis["agnostic"]
             or product_basis["nonlinear"] != "bilinear_gate"
-            or any(PRODUCT[name] is not CgtpACE for name in product_basis["type"])
+            or any(
+                PRODUCT[name] is not FullyConnectedSymmetricContraction
+                for name in product_basis["type"]
+            )
             or not BilinearMoEACE.matches_stack(
                 interaction_classes, num_channel, lmax, mmax
             )
@@ -493,21 +496,15 @@ class NodeRepresentation(torch.nn.Module):
 
             # === Product ===
             product_cls = PRODUCT[product_basis["type"][layer]]
-            if product_cls is CgtpACE and product_basis["nonlinear"] is not None:
+            if (
+                product_cls is FullyConnectedSymmetricContraction
+                and product_basis["nonlinear"] is not None
+            ):
                 product_cls = BilinearMoEACE if tece_oam_rra else BilinearACE
             product_options = {}
-            num_gate_channel = product_basis["num_gate_channel"][layer]
-            if num_gate_channel is not None:
-                if not issubclass(product_cls, AsymmetricContraction):
-                    raise ValueError(
-                        f"product_basis.num_gate_channel requires asymmetric_contraction at layer {layer + 1}."
-                    )
-                product_options["num_gate_channel"] = num_gate_channel
             if product_basis.get("use_reduced_path", False):
                 if not issubclass(product_cls, PathProduct):
-                    raise ValueError(
-                        "use_reduced_path requires cgtp or asymmetric_contraction."
-                    )
+                    raise ValueError("use_reduced_path requires cgtp or nl_cgtp.")
                 product_options["use_reduced_path"] = True
             self.products.append(
                 product_cls(

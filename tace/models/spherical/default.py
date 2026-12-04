@@ -101,7 +101,6 @@ DEFAULT_MODEL_CONFIG = {
         "scalar_act": None,
         "agnostic": False,
         "num_hidden_channel": None,
-        "num_gate_channel": None,
     },
     "readout_emlp": {
         "bias": False,
@@ -230,7 +229,7 @@ def resolve_layer_options(
         (
             "product_basis",
             product,
-            ("type", "correlation", "num_hidden_channel", "num_gate_channel"),
+            ("type", "correlation", "num_hidden_channel"),
         ),
     ):
         for key in keys:
@@ -244,7 +243,7 @@ def resolve_layer_options(
                 )
             if len(value) != num_layers:
                 raise ValueError(f"{path} requires one entry per layer.")
-            if key in ("num_hidden_channel", "num_gate_channel") and any(
+            if key == "num_hidden_channel" and any(
                 v is not None and (type(v) is not int or v <= 0) for v in value
             ):
                 raise ValueError(f"{path} must be a positive integer or null.")

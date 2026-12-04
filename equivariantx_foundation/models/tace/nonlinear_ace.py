@@ -137,7 +137,10 @@ def product_program(module):
         binding = path, name
         if binding not in bindings:
             bindings.append(binding)
-        return program.input(1 + bindings.index(binding), "shared", width)
+        kind = (
+            "source" if path.startswith("coefs.") and not module.agnostic else "shared"
+        )
+        return program.input(1 + bindings.index(binding), kind, width)
 
     def linear(value, path):
         layer = module.get_submodule(path)
@@ -164,7 +167,7 @@ def product_program(module):
             )
             offset += ci * co
         bias = (
-            parameter(path, "bias", layer.bias.numel())
+            parameter(path, "bias", sum(layer._0e_muls))
             if layer.bias is not None
             else None
         )
@@ -189,7 +192,7 @@ def product_program(module):
             blocks.append(block)
         return program.concatenate(blocks)
 
-    return program, bindings, linear, parameter
+    return program, bindings, linear
 
 
 def generalized_product(program, block, operands, channels, dimensions):
@@ -200,101 +203,75 @@ def generalized_product(program, block, operands, channels, dimensions):
 
 
 def build(module):
-    """Fuse independent product and invariant-gate chains with coefficient maps."""
-    program, bindings, linear, parameter = product_program(module)
+    """Build one expression for the factor projections, gates and product maps."""
+    program, bindings, linear = product_program(module)
     features = program.input(0, "edge", module.irreps_in.dim)
     projected = program.gather(
         linear(features, "linear_up"), module.factor_index.tolist()
     )
-    factors, offset = [], 0
-    for dim in module.factor_dims:
-        factors.append(program.slice(projected, offset, dim))
-        offset += dim
-
-    def product_orders(parts, gate=False):
-        separate = gate and module.num_gate_channel != module.num_hidden_channel
-        values = [parts[0]]
-        if module.use_generalized_cg:
-            op = module.gate_generalized if separate else module.generalized
-            packed = [angular_layout(program, v, op.irreps_orders[0]) for v in parts]
-            previous = [packed[0]]
-            for degree, block in enumerate(op.blocks, 1):
-                dims = (op.angular_dims[block.start],) + (op.angular_dims[0],) * (
-                    degree - block.start
-                )
-                operands = [previous[block.start]] + [
-                    packed[i if module.asymmetric else 0]
-                    for i in range(block.start + 1, degree + 1)
-                ]
-                result = generalized_product(
-                    program, block, operands, op.channels, dims
-                )
-                previous.append(result)
-                values.append(
-                    angular_layout(
-                        program, result, op.irreps_orders[degree], inverse=True
-                    )
-                )
-        else:
-            for i, product in enumerate(module.gate_aces if separate else module.aces):
-                values.append(
-                    tensor_product(
-                        program,
-                        product.tp,
-                        values[-1],
-                        parts[i + 1 if module.asymmetric else 0],
-                    )
-                )
-        return values
-
-    split = module.num_inputs // 2
-    products = product_orders(factors[:split])
-    invariants = product_orders(factors[split:], gate=True)
-    scalars = program.concatenate(
-        [
-            program.gather(value, getattr(module, f"scalar_index_{degree}").tolist())
-            for degree, value in enumerate(invariants, 1)
-            if getattr(module, f"scalar_index_{degree}").numel()
-        ]
+    gates = activate(
+        program, program.slice(projected, 0, module.weight_numel), module.gate
     )
-    gate = module.gate[0]
-    weight = parameter("gate.0", "weight", gate.in_features * gate.out_features)
-    weight = program.scale(
-        program.transpose(weight, gate.out_features, gate.in_features), gate.alpha
-    )
-    gates = program.matmul(scalars, weight, 1, gate.in_features, gate.out_features)
-    if gate.bias is not None:
-        gates = program.binary(
-            "add", gates, parameter("gate.0", "bias", gate.out_features)
+    factors = [
+        program.slice(
+            projected,
+            module.weight_numel + i * module.factor_dim,
+            module.factor_dim,
         )
-    gates = activate(program, gates, module.gate[1])
-    contributions = []
-    for degree, (value, (start, stop)) in enumerate(
-        zip(products, module.gate_slices), 1
-    ):
-        weights = program.gather(
+        for i in range(module.num_inputs)
+    ]
+    corr, contributions = factors[0], []
+    if module.use_generalized_cg:
+        op = module.generalized
+        packed = [angular_layout(program, x, module.irreps_hidden) for x in factors]
+        previous = [packed[0]]
+    for degree, (start, stop) in enumerate(module.gate_slices):
+        if degree and module.use_generalized_cg:
+            block = op.blocks[degree - 1]
+            dims = (op.angular_dims[block.start],) + (op.angular_dims[0],) * (
+                degree - block.start
+            )
+            args = [previous[block.start], *packed[block.start + 1 : degree + 1]]
+            value = generalized_product(program, block, args, op.channels, dims)
+            previous.append(value)
+            corr = angular_layout(
+                program, value, op.irreps_orders[degree], inverse=True
+            )
+        elif degree:
+            corr = tensor_product(
+                program,
+                module.aces[degree - 1].tp,
+                corr,
+                factors[degree],
+            )
+        gate = program.gather(
             program.slice(gates, start, stop - start),
-            getattr(module, f"gate_index_{degree}").tolist(),
+            getattr(module, f"gate_index_{degree + 1}").tolist(),
         )
         contributions.append(
-            linear(program.binary("mul", value, weights), f"coefs.{degree - 1}")
+            linear(program.binary("mul", corr, gate), f"coefs.{degree}")
         )
     output = linear(program.sum(contributions, module.irreps_coefs_out.dim), "linear")
-    return repr((tuple(program.nodes), ((output, 0, "edge"),))), tuple(
-        (*path.split("."), name) for path, name in bindings
-    )
+    paths = tuple((*path.split("."), name) for path, name in bindings)
+    return repr((tuple(program.nodes), ((output, 0, "edge"),))), paths
 
 
-def run(module, features):
+def run(module, features, node_type):
     """Execute the cached expression without registering duplicate parameters."""
     inputs = [features]
     for path in module.eqx_bindings:
         value = module
         for name in path:
             value = getattr(value, name)
+        rows = module.num_elements if path[0] == "coefs" and not module.agnostic else 1
         if isinstance(value, torch.nn.ParameterList):
-            value = torch.cat([part.reshape(-1) for part in value])
-        inputs.append(value.reshape(1, -1))
-    nodes = features.shape[0]
-    indices = torch.arange(nodes, device=features.device, dtype=torch.long)
-    return evaluate(module.eqx_metadata, inputs, indices, indices, nodes)[0]
+            value = torch.cat([part.reshape(rows, -1) for part in value], dim=-1)
+        inputs.append(value.reshape(rows, -1))
+    if module.agnostic:
+        indices = torch.arange(features.shape[0], device=features.device)
+        return evaluate(
+            module.eqx_metadata, inputs, indices, indices, features.shape[0]
+        )[0]
+    return evaluate(
+        module.eqx_metadata, inputs, node_type, node_type, module.num_elements
+    )[0]

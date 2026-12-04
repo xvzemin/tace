@@ -25,13 +25,12 @@ from tace.models.linear import (
     e3nnLinear,
     e3nnMoEElementLinear,
     has_lora,
-    torchLinear,
 )
 from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
 from tace.models.spherical.prod import (
-    AsymmetricContraction,
-    CgtpACE,
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
     SymmetricContraction,
 )
 from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
@@ -52,7 +51,7 @@ def _supported_precision(x):
     )
 
 
-class _ScheduledCgtpACE(CgtpACE):
+class _ScheduledCgtpACE(FullyConnectedSymmetricContraction):
     """Run all correlation orders with their original, external coefficient maps."""
 
     def forward(self, node_feats, node_type, sc, batch):
@@ -136,7 +135,7 @@ def spherical_bucket_product(module):
             and len(op.weight_numels) == module.correlation
         )
     if (
-        type(module) not in (SymmetricContraction, AsymmetricContraction)
+        type(module) not in (SymmetricContraction, FullyConnectedAsymmetricContraction)
         or module.use_time_reversal
     ):
         return False
@@ -160,23 +159,32 @@ def spherical_bucket_product(module):
             and op.has_terms
             and op.layout == "mul_ir"
             and type(module.reshape) is TransposeIrrepsLayout
-            and (
-                type(module.linear_up) is torch.nn.Identity
-                or local_linear(module.linear_up)
-            )
+            and local_linear(module.linear_up)
             and module.weight.is_cuda
             and module.weight.dtype == torch.float32
         )
-    return node_local_path_gates(module, local_linear) and all(
+    return node_local_path_gates(module, local_linear, ElementLinear) and all(
         type(ace) is _ScheduledUuu
         and ace.schedule_backend == "cuda"
         and type(ace.tp) in (o3.TensorProduct, EqxTensorProduct)
-        for ace in module.product_stages
+        for ace in module.aces
     )
 
 
-def node_local_path_gates(module, local_linear):
+def node_local_path_gates(module, local_linear, element_linear):
     """Whether the nonlinear ACE coefficients and channel maps act per node."""
+
+    def local_coefficient(coef):
+        if module.agnostic:
+            return local_linear(coef)
+        return (
+            type(coef) is e3nnElementLinear
+            and type(coef.linear) is type(module.linear.linear)
+            and type(coef.eqx_linear) is element_linear
+            and type(coef.torch_linear) is element_linear
+            and not has_lora(coef)
+        )
+
     return (
         not module.use_generalized_cg
         and not module.use_time_reversal
@@ -184,20 +192,16 @@ def node_local_path_gates(module, local_linear):
         and not hasattr(module, "eqx_products")
         and local_linear(module.linear)
         and local_linear(module.linear_up)
-        and type(module.gate) is torch.nn.Sequential
-        and len(module.gate) == 2
-        and type(module.gate[0]) is torchLinear
-        and not has_lora(module.gate[0])
-        and type(module.gate[1]) is ScaledSiLU
+        and type(module.gate) is ScaledSiLU
         and len(module.coefs) == module.correlation == len(module.aces) + 1
-        and all(local_linear(c) for c in module.coefs)
+        and all(local_coefficient(c) for c in module.coefs)
         and bool(module.aces)
     )
 
 
 def _lower_product(candidate, *, backend):
     ref = next(candidate.parameters())
-    if type(candidate) in (CgtpACE, _ScheduledCgtpACE):
+    if type(candidate) in (FullyConnectedSymmetricContraction, _ScheduledCgtpACE):
         schedule = UuuFullyConnectedSymmetricContraction(
             [ace.tp for ace in candidate.aces],
             [coef.linear for coef in candidate.coefs],
@@ -215,7 +219,7 @@ def _lower_product(candidate, *, backend):
         for name in ("eqx_metadata", "eqx_products"):
             if hasattr(candidate, name):
                 delattr(candidate, name)
-        for ace in candidate.product_stages:
+        for ace in candidate.aces:
             tp = ace.tp
             if backend == "torch":
                 ace.scheduled_coupling = (
@@ -456,9 +460,10 @@ def _bilinear_rule(module, *, backend, automatic):
 
 def host_product_provider(module):
     """Identify the unchanged host contraction, not all operations in the block."""
-    if type(module) not in (SymmetricContraction, CgtpACE) or custom_forward(
-        module, recursive=True
-    ):
+    if type(module) not in (
+        SymmetricContraction,
+        FullyConnectedSymmetricContraction,
+    ) or custom_forward(module, recursive=True):
         return None
     if next(module.parameters()).dtype not in (torch.float32, torch.float64):
         return None
@@ -542,7 +547,10 @@ def product_rule(module, *, backend, task, automatic=False):
         return partial(
             _lower_product, backend=backend
         ), f"retarget live symmetric contraction to {backend}"
-    if type(module) not in (CgtpACE, AsymmetricContraction):
+    if type(module) not in (
+        FullyConnectedSymmetricContraction,
+        FullyConnectedAsymmetricContraction,
+    ):
         return None, "no local rule for this product type"
     ref = next(module.parameters())
     if ref.dtype not in (torch.float32, torch.float64):
@@ -559,14 +567,18 @@ def product_rule(module, *, backend, task, automatic=False):
         and acceleration_enabled("eqx", kernel="product")
     ):
         return None, "preserved the host's existing product schedule"
-    if automatic and backend == "torch" and type(module) is AsymmetricContraction:
+    if (
+        automatic
+        and backend == "torch"
+        and type(module) is FullyConnectedAsymmetricContraction
+    ):
         return (
             None,
             "prefer the native nonlinear Torch schedule; explicit torch enables local CG lowering",
         )
     if custom_forward(module, recursive=True):
         return None, "preserved customized or hooked product execution"
-    for ace in module.product_stages:
+    for ace in module.aces:
         if type(ace) is not UuuTensorProduct or type(ace.tp) not in (
             o3.TensorProduct,
             EqxTensorProduct,
@@ -584,8 +596,8 @@ def product_rule(module, *, backend, task, automatic=False):
         }
         if len(widths) != 1:
             return None, "product channel multiplicities must agree"
-    standard = type(module) is CgtpACE
-    coef_type = e3nnElementLinear if standard and not module.agnostic else e3nnLinear
+    standard = type(module) is FullyConnectedSymmetricContraction
+    coef_type = e3nnLinear if module.agnostic else e3nnElementLinear
     if any(
         type(coef) is not coef_type or type(coef.linear) is not o3.Linear
         for coef in module.coefs

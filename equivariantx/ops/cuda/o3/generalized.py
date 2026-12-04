@@ -8,6 +8,53 @@ import torch
 from ...common.cuda.pointwise import launch, scalar_type
 
 
+@lru_cache(maxsize=64)
+def horner_source(dtype, arity):
+    """Fold a sparse prefix tree, splitting the outer sum across warps."""
+    args = ", ".join(f"const T* x{k}" for k in range(arity))
+    strides = ", ".join(f"I n{k}, I d{k}, I c{k}" for k in range(arity))
+    body = f"T v{arity} = w[j{arity} - leaves];"
+    for k in reversed(range(arity)):
+        child = f"j{k + 1}"
+        start = f"ptr[j{k}]" + ("+warp" if k == 0 else "")
+        body = f"""
+            T v{k}=0;
+            for(int {child}={start}; {child}<ptr[j{k}+1]; {child}+={4 if k == 0 else 1}) {{
+                {body}
+                v{k} += x{k}[node*n{k} + I(idx[{child}-width])*d{k} + c*c{k}]*v{k + 1};
+            }}
+        """
+    return f"""
+        using T={scalar_type(dtype)}; using I=long long;
+        extern "C" __global__ void run({args}, const int* ptr, const int* idx,
+            const T* w, T* out, I tasks, I width, I channels, I leaves, {strides}) {{
+            __shared__ T partial[128];
+            int t=threadIdx.x, warp=t/32;
+            I tiles=(channels+31)/32;
+            for(I i=blockIdx.x; i<tasks; i+=gridDim.x) {{
+                I c=(i%tiles)*32+t%32, row=i/tiles, node=row/width;
+                int j0=row%width;
+                if(c<channels) {{
+                    {body}
+                    partial[t]=v0;
+                }}
+                __syncthreads();
+                if(warp==0 && c<channels)
+                    out[row*channels+c]=(partial[t]+partial[t+32])+(partial[t+64]+partial[t+96]);
+                __syncthreads();
+            }}
+        }}
+    """
+
+
+def output_width(ptr, indices, weights):
+    # A tree stores child indices for every non-root vertex, pointers for
+    # internal vertices, and coefficients for leaves.
+    if indices.ndim == 1:
+        return ptr.numel() - 1 + weights.numel() - indices.numel()
+    return ptr.numel() - 1
+
+
 @torch.library.custom_op("eqx::generalized_cg", mutates_args=(), device_types="cuda")
 def contract(
     inputs: list[torch.Tensor], tables: list[torch.Tensor], role: int
@@ -15,9 +62,27 @@ def contract(
     """Contract the input slots into the selected output slot."""
     ptr, indices, weights = tables[3 * role : 3 * role + 3]
     n, _, channels = inputs[0].shape
-    width = ptr.numel() - 1
+    width = output_width(ptr, indices, weights)
     result = inputs[0].new_empty((n, width, channels))
     if not result.numel():
+        return result
+    if indices.ndim == 1:
+        if role < len(inputs) - 1:
+            inputs = [*inputs[:-2], inputs[-1], inputs[-2]]
+        tasks = n * width * ((channels + 31) // 32)
+        launch(
+            horner_source(result.dtype, len(inputs)),
+            (*inputs, ptr, indices, weights, result),
+            (
+                tasks,
+                width,
+                channels,
+                ptr.numel() - 1,
+                *(s for x in inputs for s in x.stride()),
+            ),
+            tasks * 128,
+            threads=128,
+        )
         return result
     scalar = scalar_type(result.dtype)
     arity = len(inputs)
@@ -52,7 +117,8 @@ def contract(
 @contract.register_fake
 def fake(inputs, tables, role):
     x = inputs[0]
-    return x.new_empty((x.shape[0], tables[3 * role].shape[0] - 1, x.shape[2]))
+    width = output_width(*tables[3 * role : 3 * role + 3])
+    return x.new_empty((x.shape[0], width, x.shape[2]))
 
 
 def setup_context(ctx, inputs, output):

@@ -443,9 +443,8 @@ model:
       gate_m0: false # always use false, legacy option for whether gating m=0 
 
     product_basis:
-      type: cgtp # str or per-layer list: cgtp, symmetric_contraction (mace), asymmetric_contraction (tace, nl_cgtp)
-      num_hidden_channel: null # explicit width enables linear_up for cgtp and mace
-      num_gate_channel: null # asymmetric gate branch only; null uses the product width
+      type: cgtp # str or per-layer list: cgtp, nl_cgtp, symmetric_contraction (mace), asymmetric_contraction (tace)
+      num_hidden_channel: null # null uses num_channel; only cgtp skips linear_up when null
       bias: true
       l1l2: null  # [null, <=]
       correlation: 2 # (int) 3 is recommended for 2 layer, 2 is  is recommended for > 2 layer

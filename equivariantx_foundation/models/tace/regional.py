@@ -19,8 +19,8 @@ from tace.models.spherical.mtace import (
     O3MagneticWigner6jInteraction,
 )
 from tace.models.spherical.prod import (
-    AsymmetricContraction,
-    CgtpACE,
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
     SymmetricContraction,
 )
 from tace.models.spherical.tece_oam_rra import (
@@ -130,7 +130,7 @@ def block_rules(model, *, backend, task, automatic=False, rank_local=False):
                     rank_local=True,
                 ),
                 BlockRule(
-                    (NonlinearIctdACE, CgtpACE),
+                    (NonlinearIctdACE, FullyConnectedSymmetricContraction),
                     partial(
                         cartesian_product_rule,
                         automatic=automatic,
@@ -236,8 +236,8 @@ def block_rules(model, *, backend, task, automatic=False, rank_local=False):
         bind(
             BlockRule(
                 (
-                    CgtpACE,
-                    AsymmetricContraction,
+                    FullyConnectedSymmetricContraction,
+                    FullyConnectedAsymmetricContraction,
                     SymmetricContraction,
                     BilinearACE,
                     BilinearMoEACE,

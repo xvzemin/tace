@@ -5,45 +5,53 @@ Under ``model.config.product_basis``, ``type`` selects the contraction and
 ``correlation`` the maximum order. ``bias`` controls optional scalar biases
 in the product independently of the interaction and readout.
 
-* ``cgtp``: channelwise tensor products with channel mixing between orders.
+* ``cgtp`` (fully connected symmetric): recursively couple a repeated input.
+  Each order has a linear map that mixes retained paths and channels.
+* ``nl_cgtp`` (fully connected asymmetric): a single input projection produces
+  one factor per order and one invariant scalar per path and hidden channel.
+  Scaled SiLU gates the ordered products before their linear maps.
+  For both CGTP types, ``agnostic: false`` selects element-dependent coefficient
+  maps at each order; the input and output projections are element-independent.
+  The Cartesian counterpart of ``nl_cgtp`` is ``nonlinear_ictd``;
+  see :doc:`/guide/conversion`.
 * ``symmetric_contraction`` (alias ``mace``): the
-  `MACE <https://github.com/ACEsuit/mace>`__ symmetric contraction with
-  element-dependent coefficients. Set ``l1l2: null``;
-  explicit MACE path selection is not supported.
-* ``asymmetric_contraction`` (aliases ``tace``, ``nl_cgtp``): two independently
-  projected CG product chains using the same paths.
-  The invariant scalars from all orders of the second chain pass through a linear
-  map and scaled SiLU to gate the first chain per path and channel. The matching
-  Cartesian block is ``nonlinear_ictd``; see :doc:`/guide/conversion`.
+  `MACE <https://github.com/ACEsuit/mace>`__ contraction reuses one projected
+  factor at every order. Its coefficient table has shape
+  ``(elements, paths, hidden_channels)``; ``agnostic: true`` uses one row.
+* ``asymmetric_contraction`` (alias ``tace``): a single input projection
+  produces independent ordered factors and invariant coefficients of shape
+  ``(nodes, paths, hidden_channels)``. The coefficients pass through scaled
+  SiLU and are divided by the path count for their output irrep and order.
 
-``num_hidden_channel`` sets the contraction width per irrep. For ``cgtp`` and
-``symmetric_contraction``, ``null`` skips the input linear map. An explicit
-width enables it even when equal to ``model.config.num_channel``. The output
-linear map restores the model width.
+The two MACE-path contractions use the same generalized CG paths and Horner
+recursion. Neither mixes channels inside the contraction. Set ``l1l2: null``
+for both.
 
-For ``asymmetric_contraction`` and ``nonlinear_ictd``, the input linear map
-always projects both branches. ``num_gate_channel`` sets the width of the
-invariant-producing branch, not the number of output gates. It defaults to
-the contraction width. Both options accept a positive integer, ``null``, or
-one value per layer.
+``num_hidden_channel`` sets the factor width per irrep, globally or per layer.
+With ``null``, it defaults to ``model.config.num_channel``. Only ``cgtp``
+skips the input projection when the width is omitted or null; an explicit
+width enables it even when it equals the model width.
 
 .. code-block:: yaml
 
    product_basis:
      type: asymmetric_contraction
+     correlation: 3
      num_hidden_channel: 64
-     num_gate_channel: 8
 
 The `3BPA examples <https://github.com/xvzemin/tace/tree/main/example/train/benchmark/3BPA>`__
 include spherical and Cartesian nonlinear products.
 
-.. autoclass:: tace.models.spherical.prod.CgtpACE
+.. autoclass:: tace.models.spherical.prod.FullyConnectedSymmetricContraction
    :no-members:
 
 .. autoclass:: tace.models.spherical.prod.SymmetricContraction
    :no-members:
 
 .. autoclass:: tace.models.spherical.prod.AsymmetricContraction
+   :no-members:
+
+.. autoclass:: tace.models.spherical.prod.FullyConnectedAsymmetricContraction
    :no-members:
 
 .. autoclass:: tace.models.cartesian.prod.NonlinearIctdACE

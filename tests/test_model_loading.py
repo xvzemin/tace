@@ -146,7 +146,7 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "w6j_mag",
         "bilinear",
         "correlation3",
-        "tace",
+        "nl_cgtp",
         "matrix",
         "normalization",
     ],
@@ -176,19 +176,18 @@ def test_native_cartesian_model(
     if interaction in (
         "matrix",
         "normalization",
-        "tace",
+        "nl_cgtp",
     ):
         config["atomic_basis"]["type"] = "cgtp"
-    if interaction == "tace":
+    if interaction == "nl_cgtp":
         config["product_basis"].update(
-            type="asymmetric_contraction" if fused else ["tace", "nl_cgtp"],
+            type="nl_cgtp" if fused else ["nl_cgtp"] * 2,
             correlation=3,
             num_hidden_channel=[4, 2],
-            num_gate_channel=[1, None],
         )
         config["resnet"]["type"] = "BAB"
     if interaction in (
-        "tace",
+        "nl_cgtp",
         "uv_o2",
         "uu_o2",
         "uv_o2_mag",
@@ -262,7 +261,7 @@ def test_native_cartesian_model(
     if fused:
         monkeypatch.setenv("TACE_USE_EQX", "1")
     module = convert_basis(reference)
-    if interaction == "tace":
+    if interaction == "nl_cgtp":
         from tace.models.cartesian.prod import NonlinearIctdACE
 
         rep = reference.readout_fn.representation
@@ -270,10 +269,7 @@ def test_native_cartesian_model(
             assert all(mul == width for mul, _ in block.linear_up.irreps_out)
             assert all(mul == width for mul, _ in block.rejector.irreps_out)
             assert all(mul == 3 for mul, _ in block.irreps_out)
-        assert [(p.num_hidden_channel, p.num_gate_channel) for p in rep.products] == [
-            (4, 1),
-            (2, 2),
-        ]
+        assert [p.num_hidden_channel for p in rep.products] == [4, 2]
         assert all(
             isinstance(block, NonlinearIctdACE)
             for block in module.readout_fn.representation.products
@@ -330,10 +326,8 @@ def test_native_cartesian_model(
     export_tace(module, str(path))
     restored = load_tace(str(path), device=DEVICE, dtype="float64")
     spherical = convert_basis(module, "spherical")
-    if interaction == "tace":
-        expected_type = (
-            "asymmetric_contraction" if fused else ["asymmetric_contraction"] * 2
-        )
+    if interaction == "nl_cgtp":
+        expected_type = "nl_cgtp" if fused else ["nl_cgtp"] * 2
         assert (
             spherical.readout_fn.model_config["product_basis"]["type"] == expected_type
         )
@@ -1890,7 +1884,14 @@ def make_model(
         target_property=["energy", "forces", "stress"],
     )
     config["atomic_basis"].update(type=["cgtp", interaction], num_head=1)
-    if interaction in ("mace", "tace", "nonlinear_ictd"):
+    if interaction in (
+        "mace",
+        "tace",
+        "nonlinear_ictd",
+        "nl_cgtp",
+        "symmetric_contraction",
+        "asymmetric_contraction",
+    ):
         config["atomic_basis"]["type"] = "cgtp"
         config["product_basis"].update(type=interaction, correlation=3)
     if interaction == "nonlinear_ictd":
@@ -2239,7 +2240,10 @@ def test_attenuation_requires_cgtp(interaction, double_precision):
     assert f"layer 2 uses '{interaction}'" in str(error.value.__cause__)
 
 
-@pytest.mark.parametrize("product", ["tace", "nonlinear_ictd"])
+@pytest.mark.parametrize(
+    "product",
+    ["nl_cgtp", "nonlinear_ictd", "asymmetric_contraction", "symmetric_contraction"],
+)
 def test_nonlinear_product_loading(tmp_path, double_precision, product):
     model = make_model(product).train()
     expected = evaluate(model)

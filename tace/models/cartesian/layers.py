@@ -40,7 +40,12 @@ from ..spherical.les import TACELES
 from ..spherical.mtace import MagneticUvO2TensorProductConv
 from ..spherical.node import SphericalTensorNodeEmbedding
 from ..spherical.o2 import UvO2TensorProductConv
-from ..spherical.prod import AsymmetricContraction, CgtpACE, SymmetricContraction
+from ..spherical.prod import (
+    AsymmetricContraction,
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
+    SymmetricContraction,
+)
 from ..spherical.readout import DirectHessianReadout
 from ..spherical.residual import ProjectDown, ProjectUp
 from ..spherical.tece_oam_rra import BilinearACE, Convolution
@@ -248,8 +253,8 @@ def cartesian_modules(module):
     """Construct Cartesian operators while retaining the model's parameters."""
     if isinstance(module, ElementEmbedding):
         return module
-    if isinstance(module, SymmetricContraction):
-        raise NotImplementedError("symmetric_contraction requires spherical storage.")
+    if isinstance(module, (SymmetricContraction, AsymmetricContraction)):
+        raise NotImplementedError("MACE contractions require spherical storage.")
     if isinstance(module, UuO2TensorProductConv):
         return UuConvolution(module)
     if isinstance(module, UvO2TensorProductConv):
@@ -353,14 +358,16 @@ def cartesian_modules(module):
             flat_out=module.flat_out,
             backend=module.backend,
         )
-    if isinstance(module, CgtpACE) and hasattr(module, "eqx_ace"):
+    if isinstance(module, FullyConnectedSymmetricContraction) and hasattr(
+        module, "eqx_ace"
+    ):
         del module.eqx_ace
     for name, child in list(module.named_children()):
         setattr(module, name, cartesian_modules(child))
     if isinstance(module, Convolution):
         module.__class__ = RadialRotaryConvolution
         module.setup_cartesian()
-    if isinstance(module, CgtpACE) and module.aces:
+    if isinstance(module, FullyConnectedSymmetricContraction) and module.aces:
         module.eqx_ace = IctdUuuFullyConnectedSymmetricContraction(
             [ace.tp for ace in module.aces],
             [coef.linear for coef in module.coefs],
@@ -381,7 +388,7 @@ def cartesian_modules(module):
     for name, value in list(vars(module).items()):
         if isinstance(value, o3.Irreps):
             setattr(module, name, co3.Irreps(value))
-    if isinstance(module, AsymmetricContraction):
+    if isinstance(module, FullyConnectedAsymmetricContraction):
         module.__class__ = NonlinearIctdACE
         module._set_product_indices(module.factor_index.device)
         module._configure_eqx()

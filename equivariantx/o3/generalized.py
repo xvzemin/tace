@@ -149,6 +149,145 @@ class CouplingBlock(torch.nn.Module):
         return contract(inputs, tables, self.sizes)
 
 
+class HornerContraction(torch.nn.Module):
+    """Contract weighted generalized CG tensors in descending degree.
+
+    Parameters
+    ----------
+    entries : sequence of tuple
+        Sparse ``(input_indices, path, output, coefficient)`` entries.
+    input_dim, output_dim : int
+        Angular dimensions excluding channels.
+    num_paths : int
+        Number of independent coefficient slots.
+    backend : {None, "torch", "cuda"}, optional
+        Execution backend.
+
+    Examples
+    --------
+    >>> h = HornerContraction([((0,), 0, 0, 1.), ((0, 0), 1, 0, 1.)], 1, 1, 2)
+    >>> x = torch.ones(4, 1, 2)
+    >>> h((x, x), torch.ones(4, 2)).shape
+    torch.Size([4, 1, 2])
+    """
+
+    def __init__(self, entries, input_dim, output_dim, num_paths, backend=None):
+        super().__init__()
+        self.backend = resolve_backend(backend)
+        self.degree = max((len(axes) for axes, _, _, _ in entries), default=1)
+        for axes, path, out, _ in entries:
+            if not axes or not all(0 <= i < input_dim for i in axes):
+                raise ValueError("Input component out of range.")
+            if not (0 <= path < num_paths and 0 <= out < output_dim):
+                raise ValueError("Path or output component out of range.")
+        # The constant final component embeds lower degrees in the same tree.
+        rows = [
+            ((*axes, *((input_dim,) * (self.degree - len(axes))), path, out), value)
+            for axes, path, out, value in entries
+            if value
+        ]
+        self.sizes = (
+            input_dim,
+            *((input_dim + 1,) * (self.degree - 1)),
+            num_paths,
+            output_dim,
+        )
+        self.levels = []
+        self.masters = []
+        for role, width in enumerate(self.sizes):
+            # In feature adjoints, combine path weights before the output cotangent.
+            slots = [i for i in range(len(self.sizes)) if i != role]
+            if role < self.degree:
+                slots[-1], slots[-2] = slots[-2], slots[-1]
+            terms = sorted(
+                ((key[role], *(key[i] for i in slots)), value) for key, value in rows
+            )
+            parents = {(i,): i for i in range(width)}
+            offsets = [0, width]
+            indices, destinations, pointers = [], [], []
+            for depth in range(2, len(self.sizes) + 1):
+                keys = [key[:depth] for key, _ in terms]
+                if depth < len(self.sizes):
+                    keys = list(dict.fromkeys(keys))
+                counts = [0] * len(parents)
+                for key in keys:
+                    parent = parents[key[:-1]]
+                    counts[parent] += 1
+                    indices.append(key[-1])
+                    destinations.append(parent)
+                pointers.extend(accumulate(counts, initial=offsets[-1]))
+                pointers.pop()
+                offsets.append(offsets[-1] + len(keys))
+                parents = {key: i for i, key in enumerate(keys)}
+            pointers.append(offsets[-1])
+            self.levels.append(tuple(offsets))
+            master = torch.tensor(
+                [v for _, v in terms], dtype=torch.float64, device="cpu"
+            )
+            self.masters.append(master)
+            for key, data in (
+                ("ptr", pointers),
+                ("idx", indices),
+                ("dst", destinations),
+            ):
+                self.register_buffer(
+                    f"{key}_{role}",
+                    torch.tensor(data, dtype=torch.int32),
+                    persistent=False,
+                )
+            self.register_buffer(
+                f"w_{role}", master.to(torch.get_default_dtype()), persistent=False
+            )
+
+    def _apply(self, fn, recurse=True):
+        super()._apply(fn, recurse=recurse)
+        for i, master in enumerate(self.masters):
+            setattr(self, f"w_{i}", master.to(getattr(self, f"w_{i}")))
+        return self
+
+    def forward(self, factors, weight, backend=None):
+        """Contract ``(N, D, C)`` factors with ``(N, P)`` or ``(N, P, C)`` weights."""
+        if len(factors) < self.degree:
+            raise ValueError("One factor per correlation order is required.")
+        x = factors[0]
+        if (
+            x.ndim != 3
+            or x.size(1) != self.sizes[0]
+            or any(f.shape != x.shape for f in factors[1:])
+        ):
+            raise ValueError("Factors must have shape (nodes, input_dim, channels).")
+        validate_uniform((factors, weight, self.w_0))
+        if weight.ndim == 2:
+            weight = weight.unsqueeze(-1).expand(-1, -1, x.shape[-1])
+        if weight.shape != (x.size(0), self.sizes[-2], x.size(2)):
+            raise ValueError(
+                "Expected one weight per node and path, optionally per channel."
+            )
+        inputs = [x]
+        for factor in factors[1 : self.degree]:
+            inputs.append(torch.nn.functional.pad(factor, (0, 0, 0, 1), value=1.0))
+        inputs.append(weight)
+        backend = self.backend if backend is None else backend
+        cuda = backend == "cuda" and x.is_cuda and not forward_ad_active()
+        tables = [
+            getattr(self, f"{key}_{i}")
+            for i in range(len(self.sizes))
+            for key in ("ptr" if cuda else "dst", "idx", "w")
+        ]
+        if cuda:
+            from ..ops.cuda.o3.generalized import contract
+
+            return contract(inputs, tables, len(inputs))
+        from ..ops.torch.o3.generalized import contract
+
+        return contract(inputs, tables, tuple(self.levels))
+
+    def indexed(self, features, weight, node_type, backend):
+        """Reuse one feature tensor and index the weight table by element."""
+        factors = (features.transpose(1, 2),) * self.degree
+        return self(factors, weight.index_select(0, node_type), backend)
+
+
 class GeneralizedContraction(torch.nn.Module):
     """Channel-wise generalized CG products in the supplied path order.
 

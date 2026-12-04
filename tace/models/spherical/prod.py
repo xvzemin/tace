@@ -14,10 +14,11 @@ from equivariantx.o3 import (
     TransposeIrrepsLayout,
     UuuFullyConnectedSymmetricContraction,
 )
+from equivariantx.o3.generalized import HornerContraction
 from equivariantx.ops import config as eqx_config
 from tace.utils.env import acceleration_enabled, eqx_backend
 
-from ..linear import e3nnElementLinear, e3nnLinear, has_lora, torchLinear
+from ..linear import e3nnElementLinear, e3nnLinear, has_lora
 from ..mlp import ACTIVATION
 from .base import Product
 from .dropout import GraphDropPath
@@ -59,11 +60,6 @@ class PathProduct(Product):
                     f"Instruction output is not an allowed degree-{d} target."
                 )
 
-    @property
-    def product_stages(self):
-        """Distinct binary products in the value and gate branches."""
-        return (*self.aces, *getattr(self, "gate_aces", ()))
-
     def build_generalized(self, shared, irreps=None):
         orders = [
             [(i, j, tp.irreps_out[k].ir) for i, j, k, _, _ in tp.instructions]
@@ -77,8 +73,209 @@ class PathProduct(Product):
         )
 
 
-class CgtpACE(PathProduct):
-    """Channel-wise ACE with element-dependent or element-independent coefficients.
+class SymmetricContraction(Product):
+    """Contract repeated projected features with one coefficient per path and channel.
+
+    Parameters
+    ----------
+    **kwargs
+        Parameters of :class:`~tace.models.spherical.base.Product`. ``correlation``
+        selects the maximum polynomial degree. ``num_hidden_channel`` selects
+        the width and defaults to ``num_channel``.
+        ``agnostic=True`` shares contraction coefficients across elements.
+        ``l1l2`` must be ``None``; explicit path selection is not supported.
+
+    Notes
+    -----
+    The contraction backend follows ``TACE_USE_EQX`` and ``TACE_USE_CUE``,
+    in that priority order.
+    Bilinear gates are not supported.
+
+    Examples
+    --------
+    >>> PRODUCT["symmetric_contraction"] is SymmetricContraction
+    True
+    """
+
+    def _setup(self):
+        from .symmetric_contraction import mace_couplings
+
+        if self.l1l2 is not None:
+            raise NotImplementedError(
+                "symmetric_contraction does not support explicit path selection. "
+                "Set product_basis.l1l2 to null."
+            )
+        if self.correlation < 1:
+            raise ValueError("symmetric_contraction requires a positive correlation.")
+        if self.nonlinear is not None:
+            raise ValueError("symmetric_contraction requires nonlinear=None.")
+
+        self.linear_up = e3nnLinear(
+            self.irreps_in, self.irreps_hidden, bias=self.use_bias
+        )
+        self.reshape = TransposeIrrepsLayout(
+            self.irreps_hidden,
+            source="mul_ir",
+            target="mul_ir",
+            flat_out=False,
+            backend=eqx_backend("product"),
+        )
+        coupling_irreps = o3.Irreps([(1, ir) for _, ir in self.irreps_hidden])
+        entries, counts = mace_couplings(
+            coupling_irreps,
+            o3.Irreps([(1, ir) for _, ir in self.irreps_coefs_out]),
+            self.correlation,
+            identical_inputs=True,
+        )
+        num_elements = 1 if self.agnostic else self.num_elements
+        weights = [
+            torch.randn(num_elements, count, self.num_hidden_channel) / count
+            for count in counts
+        ]
+        self.product = UuuSymmetricContraction(
+            self.irreps_hidden,
+            self.irreps_coefs_out,
+            entries,
+            sum(counts),
+        )
+        self.weight = torch.nn.Parameter(
+            torch.cat(weights, dim=1)
+            if weights
+            else torch.empty(num_elements, 0, self.num_hidden_channel)
+        )
+        self.linear = e3nnLinear(
+            self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
+        )
+        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
+            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
+
+    def forward(
+        self,
+        node_feats: torch.Tensor,
+        node_type: torch.Tensor,
+        sc: torch.Tensor | None,
+        batch: torch.Tensor,
+    ) -> torch.Tensor:
+        if self.agnostic:
+            node_type = torch.zeros(
+                node_feats.shape[0], dtype=torch.long, device=node_feats.device
+            )
+        features = self.reshape(self.linear_up(node_feats))
+        output = self.linear(self.product(features, self.weight, node_type))
+        if hasattr(self, "stochastic_depth"):
+            output = self.stochastic_depth(output, batch)
+        if sc is not None:
+            output = sc + output
+        return output
+
+
+class AsymmetricContraction(Product):
+    """Contract ordered factors with node-dependent MACE path and channel weights.
+
+    Parameters
+    ----------
+    **kwargs
+        Parameters of :class:`~tace.models.spherical.base.Product`.
+        ``correlation`` sets the number of factors and ``num_hidden_channel``
+        their width. Degree ``d`` uses the first ``d`` factors.
+        Each path has one invariant coefficient per node and channel.
+
+    Examples
+    --------
+    >>> PRODUCT["tace"] is PRODUCT["asymmetric_contraction"] is AsymmetricContraction
+    True
+    """
+
+    def _setup(self):
+        from .symmetric_contraction import mace_couplings
+
+        if self.l1l2 is not None:
+            raise NotImplementedError(
+                "MACE contractions require product_basis.l1l2=null."
+            )
+        if self.correlation < 1 or self.nonlinear is not None:
+            raise ValueError(
+                "MACE contractions require positive correlation and nonlinear=None."
+            )
+        if o3.Irrep("0e") not in self.irreps_in:
+            raise ValueError(
+                "Node-dependent MACE weights require invariant scalar inputs."
+            )
+
+        backend = eqx_backend("product")
+        inputs = o3.Irreps([(1, ir) for _, ir in self.irreps_hidden])
+        outputs = o3.Irreps([(1, ir) for _, ir in self.irreps_coefs_out])
+        entries, counts = mace_couplings(inputs, outputs, self.correlation)
+        if not counts:
+            raise ValueError("No MACE paths reach the requested output irreps.")
+        self.num_paths = sum(counts)
+        self.product = HornerContraction(
+            entries, inputs.dim, outputs.dim, self.num_paths, backend
+        )
+        self.register_buffer(
+            "path_counts",
+            torch.tensor([n for n in counts for _ in range(n)]),
+            persistent=False,
+        )
+
+        channels = self.num_hidden_channel
+        factors = self.irreps_hidden * self.correlation
+        projected = factors + o3.Irreps([(self.num_paths * channels, "0e")])
+        grouped = projected.sort()
+        slices = grouped.irreps.slices()
+        self.gate_slice = slices[grouped.p[-1]]
+        indices = [
+            torch.arange(slices[i].start, slices[i].stop).view(channels, ir.dim).T
+            for (_, ir), i in zip(factors, grouped.p)
+        ]
+        self.register_buffer(
+            "factor_index", torch.cat(indices).flatten(), persistent=False
+        )
+        self.factor_shape = (self.correlation, inputs.dim, channels)
+        self.linear_up = e3nnLinear(
+            self.irreps_in.simplify(), grouped.irreps.simplify(), bias=self.use_bias
+        )
+        self.gate = ACTIVATION["scaled_silu"]()
+        self.reshape = TransposeIrrepsLayout(
+            self.irreps_coefs_out,
+            source="ir_mul",
+            target="mul_ir",
+            flat_in=False,
+            backend=backend,
+        )
+        self.linear = e3nnLinear(
+            self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
+        )
+        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
+            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
+
+    def forward(
+        self,
+        node_feats: torch.Tensor,
+        node_type: torch.Tensor,
+        sc: torch.Tensor | None,
+        batch: torch.Tensor,
+    ) -> torch.Tensor:
+        projected = self.linear_up(node_feats)
+        factors = (
+            projected.index_select(-1, self.factor_index)
+            .unflatten(-1, self.factor_shape)
+            .unbind(1)
+        )
+        weights = (
+            self.gate(projected[:, self.gate_slice]).unflatten(
+                -1, (self.num_paths, self.num_hidden_channel)
+            )
+            / self.path_counts[:, None]
+        )
+        output = self.linear(self.reshape(self.product(factors, weights)))
+        if hasattr(self, "stochastic_depth"):
+            output = self.stochastic_depth(output, batch)
+        return output if sc is None else sc + output
+
+
+class FullyConnectedSymmetricContraction(PathProduct):
+    """Couple repeated factors and linearly mix paths and channels at each order.
 
     Parameters
     ----------
@@ -89,6 +286,11 @@ class CgtpACE(PathProduct):
     use_reduced_path : bool, optional
         Keep a linearly independent basis of repeated-input CG paths at each
         order. Defaults to False.
+
+    Examples
+    --------
+    >>> PRODUCT["cgtp"] is FullyConnectedSymmetricContraction
+    True
     """
 
     use_generalized_cg = False
@@ -245,119 +447,13 @@ class CgtpACE(PathProduct):
         return outs
 
 
-class SymmetricContraction(Product):
-    """Channel-wise symmetric contraction with optional input projection.
-
-    Parameters
-    ----------
-    **kwargs
-        Parameters of :class:`~tace.models.spherical.base.Product`. ``correlation``
-        selects the maximum polynomial degree. ``num_channel`` sets the width.
-        ``agnostic=True`` shares contraction coefficients across elements.
-        ``l1l2`` must be ``None``; explicit path selection is not supported.
-
-    Notes
-    -----
-    The contraction backend follows ``TACE_USE_EQX`` and ``TACE_USE_CUE``,
-    in that priority order.
-    Bilinear gates are not supported.
-
-    Examples
-    --------
-    >>> PRODUCT["symmetric_contraction"] is SymmetricContraction
-    True
-    """
-
-    def _setup(self):
-        from .symmetric_contraction import U_matrix_real
-
-        if self.l1l2 is not None:
-            raise NotImplementedError(
-                "symmetric_contraction does not support explicit path selection. "
-                "Set product_basis.l1l2 to null."
-            )
-        if self.correlation < 1:
-            raise ValueError("symmetric_contraction requires a positive correlation.")
-        if self.nonlinear is not None:
-            raise ValueError("symmetric_contraction requires nonlinear=None.")
-
-        self.linear_up = (
-            e3nnLinear(self.irreps_in, self.irreps_hidden, bias=self.use_bias)
-            if self.project_input
-            else torch.nn.Identity()
-        )
-        self.reshape = TransposeIrrepsLayout(
-            self.irreps_hidden,
-            source="mul_ir",
-            target="mul_ir",
-            flat_out=False,
-            backend=eqx_backend("product"),
-        )
-        coupling_irreps = o3.Irreps([(1, ir) for _, ir in self.irreps_hidden])
-        tensors, weights = [], []
-        num_elements = 1 if self.agnostic else self.num_elements
-        for output, (_, ir) in enumerate(self.irreps_coefs_out):
-            for degree in range(self.correlation, 0, -1):
-                tensor = U_matrix_real(
-                    coupling_irreps,
-                    o3.Irreps([(1, ir)]),
-                    degree,
-                    dtype=torch.float64,
-                    use_cueq_cg=False,
-                )[-1]
-                if not tensor.any():
-                    continue
-                num_paths = tensor.shape[-1]
-                tensors.append((output, degree, tensor))
-                weights.append(
-                    torch.randn(num_elements, num_paths, self.num_hidden_channel)
-                    / num_paths
-                )
-        self.product = UuuSymmetricContraction(
-            self.irreps_hidden,
-            self.irreps_coefs_out,
-            tensors,
-        )
-        self.weight = torch.nn.Parameter(
-            torch.cat(weights, dim=1)
-            if weights
-            else torch.empty(num_elements, 0, self.num_hidden_channel)
-        )
-        self.linear = e3nnLinear(
-            self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
-        )
-        if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
-            self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
-
-    def forward(
-        self,
-        node_feats: torch.Tensor,
-        node_type: torch.Tensor,
-        sc: torch.Tensor | None,
-        batch: torch.Tensor,
-    ) -> torch.Tensor:
-        if self.agnostic:
-            node_type = torch.zeros(
-                node_feats.shape[0], dtype=torch.long, device=node_feats.device
-            )
-        features = self.reshape(self.linear_up(node_feats))
-        output = self.linear(self.product(features, self.weight, node_type))
-        if hasattr(self, "stochastic_depth"):
-            output = self.stochastic_depth(output, batch)
-        if sc is not None:
-            output = sc + output
-        return output
-
-
-class AsymmetricContraction(PathProduct):
-    """Contract independent CG factors with path and channel gates from a second chain.
+class FullyConnectedAsymmetricContraction(PathProduct):
+    """Mix recursively coupled factors using one invariant gate per path and channel.
 
     Parameters
     ----------
     **kwargs
         Parameters of :class:`~tace.models.spherical.base.Product`.
-    num_gate_channel : int, optional
-        Multiplicity of each gate input irrep. Defaults to the product hidden width.
     instructions : sequence of sequences, optional
         Ordered coupling paths for degrees two and above.
     use_reduced_path : bool, optional
@@ -367,21 +463,15 @@ class AsymmetricContraction(PathProduct):
 
     Examples
     --------
-    >>> PRODUCT["asymmetric_contraction"] is AsymmetricContraction
+    >>> PRODUCT["nl_cgtp"] is FullyConnectedAsymmetricContraction
     True
     """
 
-    asymmetric = True
     use_generalized_cg = False
     _compiled_cg_rows = True
 
-    def __init__(self, *args, num_gate_channel: int | None = None, **kwargs):
-        self.num_gate_channel = num_gate_channel
-        super().__init__(*args, **kwargs)
-
     def _setup(self) -> None:
         self.validate_instructions()
-        self.asymmetric = bool(self.asymmetric)
         if self.correlation < 1:
             raise ValueError("Nonlinear products require a positive correlation.")
         if self.nonlinear is not None:
@@ -389,19 +479,11 @@ class AsymmetricContraction(PathProduct):
         if not any(ir.is_scalar() for _, ir in self.irreps_in):
             raise ValueError("Nonlinear products require invariant scalar inputs.")
 
-        if self.num_gate_channel is None:
-            self.num_gate_channel = self.num_hidden_channel
-        self.irreps_gate = o3.Irreps(
-            [(self.num_gate_channel, ir) for _, ir in self.irreps_hidden]
-        )
-        self.num_inputs = 2 * (self.correlation if self.asymmetric else 1)
+        self.num_inputs = self.correlation
         self.aces = torch.nn.ModuleList()
-        self.gate_aces = (
-            torch.nn.ModuleList()
-            if self.num_gate_channel != self.num_hidden_channel
-            else ()
-        )
         self.coefs = torch.nn.ModuleList()
+        coef = e3nnLinear if self.agnostic else e3nnElementLinear
+        options = {} if self.agnostic else {"num_elements": self.num_elements}
         irreps = self.irreps_hidden
         paths = SymmetricProductPaths(irreps, use_reduced_path=self.use_reduced_path)
         self.gate_slices = []
@@ -420,22 +502,13 @@ class AsymmetricContraction(PathProduct):
                 )
                 self.aces.append(product)
                 irreps = product.irreps_out
-                if self.num_gate_channel != self.num_hidden_channel:
-                    self.gate_aces.append(
-                        UuuTensorProduct(
-                            self.gate_aces[-1].irreps_out
-                            if self.gate_aces
-                            else self.irreps_gate,
-                            self.irreps_gate,
-                            self.irreps_tp_out_list[degree - 2],
-                            instructions=[
-                                (i, j, irreps[k].ir)
-                                for i, j, k, _, _ in product.instructions
-                            ],
-                        )
-                    )
             self.coefs.append(
-                e3nnLinear(irreps.simplify(), self.irreps_coefs_out, bias=self.use_bias)
+                coef(
+                    irreps.simplify(),
+                    self.irreps_coefs_out,
+                    bias=self.use_bias,
+                    **options,
+                )
             )
             offset = sum(mul for mul, _ in irreps)
             self.gate_slices.append((self.weight_numel, self.weight_numel + offset))
@@ -443,69 +516,49 @@ class AsymmetricContraction(PathProduct):
 
         irreps_up = self._set_product_indices()
         self.linear_up = e3nnLinear(
-            self.irreps_in.simplify(), irreps_up, bias=self.use_bias
+            self.irreps_in.simplify(),
+            irreps_up,
+            bias=self.use_bias,
         )
-        self.gate = torch.nn.Sequential(
-            torchLinear(
-                sum(
-                    getattr(self, f"scalar_index_{d}").numel()
-                    for d in range(1, self.correlation + 1)
-                ),
-                self.weight_numel,
-                bias=self.use_bias,
-            ),
-            ACTIVATION["scaled_silu"](),
-        )
+        self.gate = ACTIVATION["scaled_silu"]()
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
         )
         if (self.layer > 0 or self.use_first_dropout) and self.stochastic_depth_p > 0.0:
             self.stochastic_depth = GraphDropPath(self.stochastic_depth_p)
         if self.use_generalized_cg:
-            self.generalized = self.build_generalized(not self.asymmetric)
-            if self.num_gate_channel != self.num_hidden_channel:
-                self.gate_generalized = self.build_generalized(
-                    not self.asymmetric, self.irreps_gate
-                )
+            self.generalized = self.build_generalized(False)
         self._configure_eqx()
 
     def _set_product_indices(self, device=None):
         self.factor_dim = self.irreps_hidden.dim
-        count = self.num_inputs // 2
-        self.factor_dims = (self.factor_dim,) * count + (self.irreps_gate.dim,) * count
-        factors = type(self.irreps_hidden)(
-            list(self.irreps_hidden) * count + list(self.irreps_gate) * count
+        irreps_up = type(self.irreps_hidden)(
+            [(self.weight_numel, "0e"), *(list(self.irreps_hidden) * self.num_inputs)]
         )
-        slices = factors.slices()
-        sorted_factors = factors.sort()
+        slices = irreps_up.slices()
+        grouped = irreps_up.sort()
         order = torch.cat(
             [
                 torch.arange(slices[i].start, slices[i].stop, device=device)
-                for i in sorted_factors.inv
+                for i in grouped.inv
             ]
         )
         self.register_buffer("factor_index", order.argsort(), persistent=False)
         for degree, irreps in enumerate(
-            (self.irreps_hidden, *(tp.irreps_out for tp in self.aces)), 1
+            [self.irreps_hidden, *(tp.irreps_out for tp in self.aces)], start=1
         ):
-            gates, scalars, offset, gate_offset = [], [], 0, 0
+            indices, offset = [], 0
             for mul, ir in irreps:
-                gates.extend(
-                    i for i in range(offset, offset + mul) for _ in range(ir.dim)
+                indices.extend(
+                    offset + channel for channel in range(mul) for _ in range(ir.dim)
                 )
-                if ir.is_scalar():
-                    scalars.extend(
-                        range(gate_offset, gate_offset + self.num_gate_channel)
-                    )
-                gate_offset += self.num_gate_channel * ir.dim
                 offset += mul
-            for name, indices in (("gate", gates), ("scalar", scalars)):
-                self.register_buffer(
-                    f"{name}_index_{degree}",
-                    torch.tensor(indices, dtype=torch.long, device=device),
-                    persistent=False,
-                )
-        return sorted_factors.irreps.simplify()
+            self.register_buffer(
+                f"gate_index_{degree}",
+                torch.tensor(indices, dtype=torch.long, device=device),
+                persistent=False,
+            )
+        return grouped.irreps.simplify()
 
     def _configure_eqx(self) -> None:
         """Prepare the optional fusion only if selected for this representation."""
@@ -532,7 +585,7 @@ class AsymmetricContraction(PathProduct):
         if not self.use_generalized_cg:
             self.eqx_products = tuple(
                 (build_product(product.tp), product.irreps_out.dim)
-                for product in self.product_stages
+                for product in self.aces
             )
 
     def forward(
@@ -551,37 +604,57 @@ class AsymmetricContraction(PathProduct):
             # Inductor reuses the native factors across force derivatives.
             and not (self.training and acceleration_enabled("compile"))
             and not any(
-                has_lora(layer)
-                for layer in (self.linear_up, self.gate[0], *self.coefs, self.linear)
+                has_lora(layer) for layer in (self.linear_up, *self.coefs, self.linear)
             )
         ):
             from equivariantx_foundation.models.tace.nonlinear_ace import run
 
-            output = run(self, node_feats)
+            output = run(self, node_feats, node_type)
         else:
             projected = self.linear_up(node_feats).index_select(-1, self.factor_index)
-            factors = projected.split(self.factor_dims, dim=-1)
-            split = self.num_inputs // 2
-            values = self._product_orders(factors[:split])
-            invariants = self._product_orders(factors[split:], gate=True)
-            weight = self.gate(
-                torch.cat(
-                    [
-                        value.index_select(-1, getattr(self, f"scalar_index_{degree}"))
-                        for degree, value in enumerate(invariants, 1)
-                    ],
-                    dim=-1,
-                )
+            weight = self.gate(projected[:, : self.weight_numel])
+            factors = projected[:, self.weight_numel :].reshape(
+                node_feats.shape[0], self.num_inputs, self.factor_dim
             )
-            output = None
-            for degree, (value, linear, (start, stop)) in enumerate(
-                zip(values, self.coefs, self.gate_slices), 1
-            ):
+            corr = factors[:, 0]
+            start, stop = self.gate_slices[0]
+            coef_args = () if self.agnostic else (node_type,)
+            output = self.coefs[0](
+                corr * weight[:, start:stop][:, self.gate_index_1], *coef_args
+            )
+            fused_products = (
+                self._compiled_cg_rows
+                and hasattr(self, "eqx_products")
+                and not self.use_generalized_cg
+                and node_feats.is_cuda
+                and node_feats.dtype in (torch.float32, torch.float64)
+                and acceleration_enabled("eqx", kernel="product")
+                and self.training
+                and acceleration_enabled("compile")
+            )
+            if fused_products:
+                from equivariantx.ops.common.channel_product import channel_product
+            expanded = (
+                self.generalized(*factors.unbind(1)) if self.use_generalized_cg else ()
+            )
+            for index, (product, linear) in enumerate(zip(self.aces, self.coefs[1:])):
+                factor = factors[:, index + 1]
+                if self.use_generalized_cg:
+                    corr = expanded[index + 1]
+                elif fused_products:
+                    metadata, output_dim = self.eqx_products[index]
+                    corr = channel_product(
+                        metadata,
+                        repr((((0, 1, 2), 2, 0, 0),)),
+                        [corr, factor, corr.new_empty((0, output_dim))],
+                    )[0]
+                else:
+                    corr = product(corr, factor)
+                start, stop = self.gate_slices[index + 1]
                 gate = weight[:, start:stop].index_select(
-                    -1, getattr(self, f"gate_index_{degree}")
+                    -1, getattr(self, f"gate_index_{index + 2}")
                 )
-                term = linear(value * gate)
-                output = term if output is None else output + term
+                output = output + linear(corr * gate, *coef_args)
             output = self.linear(output)
         if hasattr(self, "stochastic_depth"):
             output = self.stochastic_depth(output, batch)
@@ -589,48 +662,18 @@ class AsymmetricContraction(PathProduct):
             output = sc + output
         return output
 
-    def _product_orders(self, factors, gate=False):
-        separate = gate and self.num_gate_channel != self.num_hidden_channel
-        if self.use_generalized_cg:
-            return (self.gate_generalized if separate else self.generalized)(*factors)
-        fused = (
-            self._compiled_cg_rows
-            and hasattr(self, "eqx_products")
-            and factors[0].is_cuda
-            and factors[0].dtype in (torch.float32, torch.float64)
-            and self.training
-            and acceleration_enabled("eqx", kernel="product")
-            and acceleration_enabled("compile")
-        )
-        values = [factors[0]]
-        for i, product in enumerate(self.gate_aces if separate else self.aces):
-            right = factors[i + 1 if self.asymmetric else 0]
-            if fused:
-                from equivariantx.ops.common.channel_product import channel_product
-
-                metadata, dim = self.eqx_products[len(self.aces) + i if separate else i]
-                value = channel_product(
-                    metadata,
-                    repr((((0, 1, 2), 2, 0, 0),)),
-                    [values[-1], right, right.new_empty((0, dim))],
-                )[0]
-            else:
-                value = product(values[-1], right)
-            values.append(value)
-        return values
-
 
 PRODUCT: dict[str, type[Product]] = {
-    "cgtp": CgtpACE,
     "symmetric_contraction": SymmetricContraction,
     "asymmetric_contraction": AsymmetricContraction,
+    "cgtp": FullyConnectedSymmetricContraction,
+    "nl_cgtp": FullyConnectedAsymmetricContraction,
 }
 
 PRODUCT_ALIASES = {
     "coupled": "cgtp",
     "mace": "symmetric_contraction",
     "tace": "asymmetric_contraction",
-    "nl_cgtp": "asymmetric_contraction",
 }
 
 PRODUCT.update({alias: PRODUCT[target] for alias, target in PRODUCT_ALIASES.items()})

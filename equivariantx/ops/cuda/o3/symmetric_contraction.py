@@ -9,6 +9,9 @@ from ...common.symmetric import symmetric_contract, symmetric_inputs, symmetric_
 
 def uuu(module, features, weight, node_type):
     """Contract directly into the declared angular/channel output layout."""
+    if hasattr(module, "horner"):
+        output = module.horner.indexed(features, weight, node_type, "cuda")
+        return symmetric_result(output, module.layout, module.output_dims)
     program, operands = symmetric_inputs(
         features, weight, module.correlation, module.output_dim
     )

@@ -26,9 +26,8 @@ ARCHITECTURE = {
     "atomic_basis.nonlinear": "gate",
     "atomic_basis.l1l2": None,
     "atomic_basis.gate_m0": False,
-    "product_basis.type": "asymmetric_contraction",
+    "product_basis.type": "nl_cgtp",
     "product_basis.num_hidden_channel": None,
-    "product_basis.num_gate_channel": None,
     "product_basis.correlation": 3,
     "product_basis.use_reduced_path": True,
     "product_basis.l1l2": None,
@@ -45,7 +44,7 @@ ARCHITECTURE = {
     "readout_emlp.use_alllayer": False,
 }
 
-# Defaults whose omission is equivalent to the supported model configuration.
+# Model defaults for omitted options.
 DEFAULTS = {
     "node_embedding.type": "linear",
     "edge_update.type": "identity",
@@ -85,13 +84,11 @@ def architecture_mismatches(config):
                 value = DEFAULTS.get(path)
                 break
             value = value[part]
-        if path == "product_basis.type" or path.endswith(
-            (".num_hidden_channel", ".num_gate_channel")
-        ):
+        if path == "product_basis.type" or path.endswith(".num_hidden_channel"):
             names = (
-                (expected, "tace", "nl_cgtp")
+                (expected,)
                 if path == "product_basis.type"
-                else (None, ARCHITECTURE["num_channel"])
+                else (expected, ARCHITECTURE["num_channel"])
             )
             if value in names or (
                 isinstance(value, Sequence)

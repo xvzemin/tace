@@ -25,7 +25,8 @@ from tace.models.spherical.paths import (
 from tace.models.spherical.prod import (
     PRODUCT,
     AsymmetricContraction,
-    CgtpACE,
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
     SymmetricContraction,
 )
 from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
@@ -235,7 +236,7 @@ def test_joint_cartesian_nonlinear_training_efs(monkeypatch):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("kind", ["cgtp", "asymmetric_contraction"])
+@pytest.mark.parametrize("kind", ["cgtp", "nl_cgtp"])
 @pytest.mark.parametrize("correlation", [2, 3, 4])
 def test_generalized_product(monkeypatch, device, kind, correlation):
     if device == "cuda" and not torch.cuda.is_available():
@@ -257,8 +258,6 @@ def test_generalized_product(monkeypatch, device, kind, correlation):
     )
     if correlation == 3:
         kwargs["num_hidden_channel"] = 3
-        if kind == "asymmetric_contraction":
-            kwargs["num_gate_channel"] = 1
     elif correlation == 2 and kind == "cgtp":
         kwargs["num_hidden_channel"] = kwargs["num_channel"]
     models = []
@@ -314,20 +313,27 @@ def test_product_instruction_selection(monkeypatch):
         l1l2=None,
     )
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    model = PRODUCT["asymmetric_contraction"](**kwargs)
+    model = PRODUCT["nl_cgtp"](**kwargs)
     x = torch.randn(3, 8)
     types = torch.zeros(3, dtype=torch.long)
     torch.testing.assert_close(model(x, types, None, None), torch.zeros(3, 6))
-    model = PRODUCT["asymmetric_contraction"](**kwargs, instructions=paths)
+    model = PRODUCT["nl_cgtp"](**kwargs, instructions=paths)
     assert model(x, types, None, None).abs().max() > 0
 
 
-def test_asymmetric_contraction_alias_and_equivariance(monkeypatch):
+@pytest.mark.parametrize("kind", ["nl_cgtp", "tace"])
+def test_nonlinear_product_alias_and_equivariance(monkeypatch, kind):
     monkeypatch.setenv("TACE_USE_EQX", "0")
     source = o3.Irreps("2x1o+2x0e+2x1o")
-    assert PRODUCT["nl_cgtp"] is PRODUCT["tace"] is PRODUCT["asymmetric_contraction"]
-    assert PRODUCT["asymmetric_contraction"] is AsymmetricContraction
-    model = PRODUCT["asymmetric_contraction"](
+    assert PRODUCT["tace"] is PRODUCT["asymmetric_contraction"]
+    assert set(PRODUCT.values()) == {
+        FullyConnectedSymmetricContraction,
+        FullyConnectedAsymmetricContraction,
+        SymmetricContraction,
+        AsymmetricContraction,
+    }
+    assert PRODUCT["nl_cgtp"] is FullyConnectedAsymmetricContraction
+    model = PRODUCT[kind](
         layer=0,
         num_layers=1,
         num_elements=2,
@@ -496,9 +502,13 @@ def test_fused_ace(monkeypatch, correlation, agnostic, matrix_weight, device):
         parity=True,
     )
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    reference = CgtpACE(**kwargs).to(device=device, dtype=torch.float64)
+    reference = FullyConnectedSymmetricContraction(**kwargs).to(
+        device=device, dtype=torch.float64
+    )
     monkeypatch.delenv("TACE_USE_EQX", raising=False)
-    actual = CgtpACE(**kwargs).to(device=device, dtype=torch.float64)
+    actual = FullyConnectedSymmetricContraction(**kwargs).to(
+        device=device, dtype=torch.float64
+    )
     from equivariantx.o3.cgtp import TensorProduct
     from equivariantx.ops.config import DEFAULT_BACKEND
 
@@ -724,7 +734,7 @@ def test_filtered_products_preserve_values_and_derivatives(
 
 
 def make_product(irreps, correlation, **kwargs):
-    return CgtpACE(
+    return FullyConnectedSymmetricContraction(
         layer=0,
         num_layers=1,
         num_elements=1,
@@ -761,9 +771,9 @@ def fused_nonlinear_product(module, features, types, batch, *, programs=1):
     return output
 
 
-def test_nonlinear_gate_uses_invariants_from_each_order(monkeypatch, double_precision):
+def test_nonlinear_projection_supplies_all_gates(monkeypatch, double_precision):
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    product = PRODUCT["asymmetric_contraction"](
+    product = PRODUCT["nl_cgtp"](
         layer=0,
         num_layers=1,
         num_elements=1,
@@ -777,31 +787,19 @@ def test_nonlinear_gate_uses_invariants_from_each_order(monkeypatch, double_prec
         bias=False,
     )
     x = torch.randn(3, 4)
-    # Make the two chains different without changing any scalar inputs.
-    factors = torch.randn(3, 6, 4)
-    factors[:, :, 0] = 1
-    projected = factors.flatten(1).index_select(-1, product.factor_index.argsort())
+    packed = torch.randn(3, product.weight_numel + 3 * product.factor_dim)
+    projected = packed.index_select(-1, product.factor_index.argsort())
     monkeypatch.setattr(product.linear_up, "forward", lambda _: projected)
-    orders = [factors[:, 3]]
-    for i, tp in enumerate(product.aces):
-        orders.append(tp(orders[-1], factors[:, 4 + i]))
-    irreps = [product.irreps_hidden, *(tp.irreps_out for tp in product.aces)]
-    expected = torch.cat(
-        [
-            value[:, section]
-            for value, order in zip(orders, irreps)
-            for (_, ir), section in zip(order, order.slices())
-            if ir.is_scalar()
-        ],
-        dim=-1,
-    )
     captured = []
     with product.gate.register_forward_pre_hook(
         lambda _, args: captured.append(args[0])
     ):
-        product(x, None, None, None)
-    torch.testing.assert_close(captured[0], expected)
-    assert expected[:, 1:].std(0).max() > 0
+        product(x, torch.zeros(3, dtype=torch.long), None, None)
+    torch.testing.assert_close(captured[0], packed[:, : product.weight_numel])
+    assert product.weight_numel == sum(
+        order.num_irreps
+        for order in (product.irreps_hidden, *(tp.irreps_out for tp in product.aces))
+    )
 
 
 def test_nonlinear_product_without_eqx(monkeypatch):
@@ -813,8 +811,10 @@ def test_nonlinear_product_without_eqx(monkeypatch):
         pytest.fail("native product setup attempted to prepare a Foundation program")
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    monkeypatch.setattr(prod.AsymmetricContraction, "build_eqx", unexpected)
-    module = prod.AsymmetricContraction(
+    monkeypatch.setattr(
+        prod.FullyConnectedAsymmetricContraction, "build_eqx", unexpected
+    )
+    module = prod.FullyConnectedAsymmetricContraction(
         layer=0,
         num_layers=1,
         num_elements=1,
@@ -837,7 +837,7 @@ def test_nonlinear_product_without_eqx(monkeypatch):
     assert not any(hasattr(module, name) for name in names)
 
 
-@pytest.mark.parametrize("product", ["cgtp", "asymmetric_contraction"])
+@pytest.mark.parametrize("product", ["cgtp", "nl_cgtp"])
 @pytest.mark.parametrize("use_reduced_path", [False, True])
 def test_native_full_model_trains_on_cpu(
     tmp_path, monkeypatch, product, use_reduced_path
@@ -907,14 +907,13 @@ def test_native_full_model_trains_on_cpu(
     torch.testing.assert_close(step(True), expected, rtol=1e-6, atol=1e-8)
 
 
-@pytest.mark.parametrize("asymmetric", [False, True])
+@pytest.mark.parametrize("matrix_weight", [False, True])
 @pytest.mark.parametrize("correlation", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("compiled_training", [False, True])
 def test_nonlinear_product(
-    monkeypatch, asymmetric, correlation, dtype, compiled_training
+    monkeypatch, matrix_weight, correlation, dtype, compiled_training
 ):
-    import tace.models.spherical.prod as prod
     from equivariantx.ops.common.cuda import graph
     from tace.models.linear import e3nnLinear
 
@@ -923,14 +922,9 @@ def test_nonlinear_product(
     monkeypatch.setattr(graph, "MIN_ROWS", 1)
     monkeypatch.setattr(graph, "ROW_BUCKET", 4)
     torch.set_default_dtype(dtype)
-    cls = PRODUCT["asymmetric_contraction"]
-    monkeypatch.setattr(cls, "asymmetric", asymmetric)
+    cls = PRODUCT["nl_cgtp"]
     monkeypatch.setenv("TACE_USE_COMPILE", "1" if compiled_training else "0")
-    monkeypatch.setattr(
-        prod,
-        "e3nnLinear",
-        partial(e3nnLinear, use_matrix_weight="1" if asymmetric else "0"),
-    )
+    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1" if matrix_weight else "0")
     kwargs = dict(
         layer=0,
         num_layers=2,
@@ -939,7 +933,7 @@ def test_nonlinear_product(
         lmax=1,
         num_channel=2,
         num_hidden_channel=3 if correlation == 3 else None,
-        num_gate_channel=1 if correlation == 3 or compiled_training else None,
+        agnostic=correlation != 3,
         target_irreps=o3.Irreps("0e+1o"),
         irreps_in=o3.Irreps("2x0e+2x1o"),
         correlation=[correlation, correlation],
@@ -966,24 +960,23 @@ def test_nonlinear_product(
     )
     assert isinstance(module.linear_up, e3nnLinear)
     assert module.linear_up.irreps_out == module.linear_up.irreps_out.regroup()
-    irreps_up = (module.irreps_hidden + module.irreps_gate) * (module.num_inputs // 2)
+    irreps_up = (
+        o3.Irreps([(module.weight_numel, "0e")])
+        + module.irreps_hidden * module.num_inputs
+    )
     assert module.linear_up.irreps_out == irreps_up.regroup()
     for linear, irreps in zip(
         module.coefs, [module.irreps_hidden, *(tp.irreps_out for tp in module.aces)]
     ):
         assert linear.irreps_in == irreps.simplify()
         assert linear.irreps_in.num_irreps == irreps.num_irreps
-    assert not any(isinstance(layer, e3nnElementLinear) for layer in module.modules())
-    assert module.num_inputs == 2 * (correlation if asymmetric else 1)
-    assert isinstance(module.gate[1], ScaledSiLU)
-    assert not hasattr(module, "embedding")
-    assert module.gate[0].out_features == module.weight_numel
-    assert module.gate[0].in_features == sum(
-        module.num_gate_channel
-        for irreps in (module.irreps_hidden, *(tp.irreps_out for tp in module.aces))
-        for _, ir in irreps
-        if ir.is_scalar()
+    assert all(
+        isinstance(layer, e3nnLinear if module.agnostic else e3nnElementLinear)
+        for layer in module.coefs
     )
+    assert isinstance(module.linear, e3nnLinear)
+    assert module.num_inputs == correlation
+    assert isinstance(module.gate, ScaledSiLU)
 
     x = (0.2 * torch.randn(3, module.irreps_in.dim, device=device)).requires_grad_()
     types = torch.tensor([0, 1, 0], device=device)
@@ -997,7 +990,7 @@ def test_nonlinear_product(
                 x,
                 types,
                 batch,
-                programs=2 * (correlation - 1) if compiled_training else 1,
+                programs=correlation - 1 if compiled_training else 1,
             )
             if product is module
             else product(x, types, None, batch)
@@ -1019,9 +1012,13 @@ def test_nonlinear_product(
             assert torch.isfinite(actual).all()
             torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
 
-    torch.testing.assert_close(
-        module(x, 1 - types, None, batch), values[1], atol=tolerance, rtol=tolerance
-    )
+    alternative = module(x, 1 - types, None, batch)
+    if module.agnostic:
+        torch.testing.assert_close(
+            alternative, values[1], atol=tolerance, rtol=tolerance
+        )
+    else:
+        assert not torch.allclose(alternative, values[1])
     rotation = -o3.rand_matrix()
     transformed = module(
         x @ module.irreps_in.D_from_matrix(rotation).to(x).T, types, None, batch
@@ -1035,33 +1032,6 @@ def test_nonlinear_product(
     residual = torch.randn_like(values[1])
     torch.testing.assert_close(module(x, types, residual, batch), values[1] + residual)
 
-    # Switching input symmetry does not add paths; identical factors agree.
-    monkeypatch.setattr(cls, "asymmetric", not asymmetric)
-    other = cls(**kwargs).to(device=device, dtype=dtype)
-    assert other.weight_numel == module.weight_numel
-    for left, right in zip(module.coefs, other.coefs):
-        right.load_state_dict(left.state_dict())
-    other.linear.load_state_dict(module.linear.state_dict())
-    for left, right in zip(module.aces, other.aces):
-        assert left.instructions == right.instructions
-    for main, gate in zip(module.aces, module.gate_aces):
-        assert main.instructions == gate.instructions
-    weight = torch.randn(3, module.weight_numel, device=device)
-    factor = torch.randn(3, module.irreps_hidden.dim, device=device)
-    with monkeypatch.context() as patch:
-        patch.setenv("TACE_USE_EQX", "0")
-        outputs = []
-        for product in (module, other):
-            projected = torch.cat(
-                [factor[:, :dim] for dim in product.factor_dims], dim=-1
-            )
-            projected = projected.index_select(-1, product.factor_index.argsort())
-            patch.setattr(
-                product.linear_up, "forward", lambda _, value=projected: value
-            )
-            patch.setattr(product.gate, "forward", lambda _: weight)
-            outputs.append(product(x, types, None, batch))
-        torch.testing.assert_close(*outputs, atol=tolerance, rtol=tolerance)
     empty_x = x.detach()[:0].requires_grad_()
     empty = module(empty_x, types[:0], None, batch[:0])
     assert empty.shape == (0, module.irreps_out.dim)
@@ -1072,7 +1042,7 @@ def test_nonlinear_product(
     assert all(
         gradient is None or not gradient.count_nonzero() for gradient in empty_gradients
     )
-    if correlation == 2 and asymmetric:
+    if correlation == 2 and matrix_weight:
         compiled = torch.compile(module, backend="aot_eager", fullgraph=True)
         actual = compiled(x, types, None, batch)
         torch.testing.assert_close(actual, values[0], atol=tolerance, rtol=tolerance)
@@ -1092,7 +1062,7 @@ def test_nonlinear_product(
             atol=tolerance,
             rtol=tolerance,
         )
-    if correlation == 3 and asymmetric and dtype == torch.float64 and x.is_cuda:
+    if correlation == 3 and matrix_weight and dtype == torch.float64 and x.is_cuda:
         import equivariantx.ops.common.cuda.execution as execution
 
         with monkeypatch.context() as patch:
@@ -1118,23 +1088,16 @@ def test_nonlinear_product(
 
 
 @pytest.mark.parametrize("correlation", [1, 2, 3])
-@pytest.mark.parametrize("asymmetric", [False, True])
+@pytest.mark.parametrize("matrix_weight", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
-    import tace.models.spherical.prod as prod
+def test_nonlinear_ictd_product(monkeypatch, correlation, matrix_weight, dtype):
     from equivariantx import co3
     from tace.models.cartesian.layers import cartesian_modules
     from tace.models.cartesian.prod import NonlinearIctdACE
-    from tace.models.linear import e3nnLinear
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.set_default_dtype(dtype)
-    monkeypatch.setattr(AsymmetricContraction, "asymmetric", asymmetric)
-    monkeypatch.setattr(
-        prod,
-        "e3nnLinear",
-        partial(e3nnLinear, use_matrix_weight="1" if asymmetric else "0"),
-    )
+    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1" if matrix_weight else "0")
     kwargs = dict(
         layer=0,
         num_layers=2,
@@ -1142,7 +1105,6 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
         Lmax=2,
         lmax=2,
         num_channel=2,
-        num_gate_channel=1 if correlation == 3 else None,
         target_irreps=o3.Irreps("0e+1o+2e"),
         irreps_in=o3.Irreps("2x0e+2x1e+2x1o+2x2e"),
         correlation=[correlation, correlation],
@@ -1152,7 +1114,9 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
         parity=True,
     )
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    reference = AsymmetricContraction(**kwargs).to(device=device, dtype=dtype)
+    reference = FullyConnectedAsymmetricContraction(**kwargs).to(
+        device=device, dtype=dtype
+    )
     with torch.no_grad():
         for name, parameter in reference.named_parameters():
             if name.endswith("bias"):
@@ -1164,7 +1128,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
     with torch.no_grad():
         for name, parameter in module.named_parameters():
             parameter.copy_(parameters[name])
-    if correlation == 2 and asymmetric and dtype == torch.float64:
+    if correlation == 2 and matrix_weight and dtype == torch.float64:
         converted = deepcopy(reference).cpu()
         original = dict(converted.named_parameters(remove_duplicate=False))
         converted.eqx_products = ("stale spherical channel rows",)
@@ -1230,7 +1194,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
     assert all(
         gradient is None or not gradient.count_nonzero() for gradient in empty_gradients
     )
-    if correlation == 2 and asymmetric:
+    if correlation == 2 and matrix_weight:
         compiled = torch.compile(module, backend="aot_eager", fullgraph=True)
         output = to_spherical(compiled(to_cartesian(x), types, None, batch))
         torch.testing.assert_close(
@@ -1256,6 +1220,108 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, asymmetric, dtype):
             atol=tolerance,
             rtol=tolerance,
         )
+
+
+def test_asymmetric_horner_matches_dense_and_repeated_mace():
+    from tace.models.spherical.symmetric_contraction import U_matrix_real
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    angular = o3.Irreps("0e+1o")
+    kwargs = dict(
+        layer=0,
+        num_layers=1,
+        num_elements=3,
+        Lmax=1,
+        lmax=1,
+        num_channel=3,
+        num_hidden_channel=2,
+        target_irreps=o3.Irreps("0e+1o+1e"),
+        irreps_in=o3.Irreps("3x0e+3x1o"),
+        correlation=[4],
+        l1l2=None,
+        bias=False,
+    )
+    module = PRODUCT["tace"](**kwargs).to(device)
+    channels = module.num_hidden_channel
+    assert (
+        module.gate_slice.stop - module.gate_slice.start == module.num_paths * channels
+    )
+    assert (
+        module.linear_up.irreps_out.dim
+        == 4 * 2 * angular.dim + module.num_paths * channels
+    )
+    factors = torch.randn(4, 5, angular.dim, 2, device=device, requires_grad=True)
+    weights = torch.randn(
+        5, module.num_paths, channels, device=device, requires_grad=True
+    )
+    direct = module.product(factors.unbind(), weights)
+    offset = 0
+    blocks = []
+    for _, ir in module.irreps_coefs_out:
+        terms = []
+        for degree in range(4, 0, -1):
+            u = U_matrix_real(angular, o3.Irreps([(1, ir)]), degree, use_cueq_cg=False)[
+                -1
+            ]
+            if not u.any():
+                continue
+            u = u.to(weights).reshape(ir.dim, *([angular.dim] * degree), -1)
+            v = weights[:, offset : offset + u.shape[-1]]
+            offset += u.shape[-1]
+            axes = "ijkl"[:degree]
+            equation = f"m{axes}p,npc," + ",".join(f"n{a}c" for a in axes) + "->nmc"
+            terms.append(torch.einsum(equation, u, v, *factors[:degree].unbind()))
+        blocks.append(sum(terms))
+    assert offset == weights.size(1)
+    reference = torch.cat(blocks, dim=1)
+    torch.testing.assert_close(direct, reference)
+    for y in (direct, reference):
+        first = torch.autograd.grad(
+            y.square().sum(), (factors, weights), create_graph=True
+        )
+        second = torch.autograd.grad(first[0].sum(), (factors, weights))
+        if y is direct:
+            derivatives = first, second
+        else:
+            torch.testing.assert_close(derivatives, (first, second))
+
+    # MACE packs weights by output and descending degree.
+    kwargs.update(
+        num_channel=2, num_hidden_channel=None, irreps_in=o3.Irreps("2x0e+2x1o")
+    )
+    mace = PRODUCT["mace"](**kwargs).to(device)
+    assert not isinstance(mace.linear_up, torch.nn.Identity)
+    types = torch.tensor([0, 2, 1, 0, 1], device=device)
+    with torch.no_grad():
+        by_element = weights[:3]
+        mace.weight.copy_(by_element)
+        shared = module.product((factors[0],) * 4, by_element[types])
+        expected = mace.product(factors[0].transpose(1, 2), mace.weight, types)
+        torch.testing.assert_close(module.reshape(shared), expected)
+        # Independent channel weights cannot affect another channel.
+        one_channel = weights.detach().clone()
+        one_channel[:, :, 1] = 0
+        result = module.product(factors.unbind(), one_channel)
+        torch.testing.assert_close(result[:, :, 0], direct[:, :, 0])
+        assert result[:, :, 1].count_nonzero() == 0
+    x = torch.randn(3, module.irreps_in.dim, device=device, requires_grad=True)
+    z = types[:3]
+    output = module(x, z, None, None)
+    projected = module.linear_up(x)
+    inputs = (
+        projected[:, module.factor_index].reshape(3, 4, angular.dim, channels).unbind(1)
+    )
+    path_weights = module.gate(projected[:, module.gate_slice]).reshape(
+        3, module.num_paths, channels
+    )
+    expected = module.linear(
+        module.reshape(
+            module.product(inputs, path_weights / module.path_counts[:, None])
+        )
+    )
+    torch.testing.assert_close(output, expected)
+    exported = torch.export.export(module, (x, z, None, None), strict=True)
+    torch.testing.assert_close(exported.module()(x, z, None, None), output)
 
 
 @pytest.mark.parametrize("correlation", [1, 2, 3])
@@ -1293,7 +1359,7 @@ def test_mace_product(monkeypatch, correlation, agnostic, dtype, backend):
     monkeypatch.setenv("TACE_USE_CUE", "0" if backend == "eqx" else "1")
     module = SymmetricContraction(**kwargs).to(device=device, dtype=dtype)
     module.load_state_dict(reference.state_dict(), strict=True)
-    assert isinstance(module.linear_up, torch.nn.Identity) == (not agnostic)
+    assert not isinstance(module.linear_up, torch.nn.Identity)
     assert module.product.use_eqx == (backend != "cue")
     assert module.product.use_cue == (backend == "cue")
     assert reference.product.backend == "torch"
@@ -1475,7 +1541,7 @@ def test_standard_product_matches_extended_path(
         stochastic_depth=0.2 if num_nodes else 0.0,
         use_first_dropout=True,
     )
-    actual = CgtpACE(**kwargs)
+    actual = FullyConnectedSymmetricContraction(**kwargs)
     reference = BilinearACE(**kwargs)
     reference.load_state_dict(actual.state_dict(), strict=True)
     assert actual.state_dict().keys() == reference.state_dict().keys()
@@ -2175,7 +2241,7 @@ def test_bilinear_product_integration(monkeypatch, matrix, product, agnostic):
 
 
 @pytest.mark.parametrize("correlation", [2, 3, 4])
-@pytest.mark.parametrize("kind", ["cgtp", "asymmetric_contraction"])
+@pytest.mark.parametrize("kind", ["cgtp", "nl_cgtp"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_independent_product_paths(monkeypatch, correlation, kind, device):
     if device == "cuda" and not torch.cuda.is_available():
@@ -2201,7 +2267,7 @@ def test_independent_product_paths(monkeypatch, correlation, kind, device):
     assert sum(p.numel() for p in reference.parameters()) < sum(
         p.numel() for p in full.parameters()
     )
-    cgtp = CgtpACE(**kwargs, use_reduced_path=True)
+    cgtp = FullyConnectedSymmetricContraction(**kwargs, use_reduced_path=True)
     assert selected == [tp.instructions for tp in cgtp.aces]
     with pytest.raises(ValueError, match="cannot be combined"):
         PRODUCT[kind](**kwargs, use_reduced_path=True, instructions=())
