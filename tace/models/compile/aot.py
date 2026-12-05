@@ -369,8 +369,7 @@ def export_lammps_aotinductor(
 ) -> str:
     logging.info("[AOTI 1/5] Preparing model and example inputs...")
     model.eval()
-    compile_model = as_compile_tensor_model(model)
-    CompileTensorModel._validate_compile_properties(compile_model.readout_fn)
+    compile_model = _frozen_graph_model(model)
     input_keys = LAMMPS_AOTI_INPUT_KEYS
 
     if sample_data is None:
@@ -458,6 +457,11 @@ def as_compile_tensor_model(model: torch.nn.Module) -> CompileTensorModel:
 def _frozen_graph_model(model):
     wrapped = as_compile_tensor_model(model)
     CompileTensorModel._validate_compile_properties(wrapped.readout_fn)
+    if hasattr(wrapped.readout_fn, "les"):
+        raise ValueError(
+            "Frozen AOTI export does not support LES: the inference package "
+            "has no inputs for per-structure Ewald topology."
+        )
     return wrapped
 
 

@@ -79,7 +79,7 @@ class SevenDistanceTangent(SevenRepresentation):
             raise ValueError(
                 "The frozen 7M distance tangent requires FP64 geometry and FP32 weights."
             )
-        feat, dt = distance_inputs(self, length)
+        feat, dt = distance_inputs(self, length, getattr(self, "distance_matrix", None))
         cutoff = self.radial_basis.cutoff_fn(length).to(self.model_dtype)
         attrs = self.o3_angular_basis(vector / length.clamp_min(1e-12)).to(
             self.model_dtype
@@ -97,19 +97,27 @@ class BatchedSeven(SevenDistanceTangent):
 
     save_projection = False
     reciprocal = False
+    projection_edge_limit = None
 
     def prepare(self):
         for layer in self.products:
             layer.__class__ = FrozenBilinearProduct
             layer.prepare()
 
-    def edge_geometry(self, vector, length, types, index):
-        y, r, f, dt, cut = super().edge_geometry(vector, length, types, index)
+    def radial_parameters(self):
         pars = [pack(i, e) for i, e in zip(self.interactions, self.edge_updates)]
-        p = [
+        return [
             torch.cat([v[0] for v in pars], 1).contiguous(),
             *(torch.stack([v[i] for v in pars]).contiguous() for i in range(1, 12)),
         ]
+
+    def edge_geometry(self, vector, length, types, index):
+        y, r, f, dt, cut = super().edge_geometry(vector, length, types, index)
+        p = (
+            self.radial_pack()
+            if hasattr(self, "radial_pack")
+            else self.radial_parameters()
+        )
         layer = self.interactions[0].edge_info.mlp
         if self.reciprocal:
             h, d, dh, dd, inverse = reciprocal_heads(
@@ -144,7 +152,11 @@ class BatchedSeven(SevenDistanceTangent):
         if self.reciprocal:
             z = reciprocal_projection(*args[:-1], geometry[7], args[-1])[0]
         else:
-            z = projected(*args)[0] if self.save_projection else encoded(*args)
+            save = self.save_projection and (
+                self.projection_edge_limit is None
+                or r.size(0) <= self.projection_edge_limit
+            )
+            z = projected(*args)[0] if save else encoded(*args)
         norm = inter.scatter_norm
         denom = d.new_zeros((n, 1)).index_add_(0, index[1], d * cut)
         return inter.linear_down(c.reshape_out(z)) / (norm.alpha + norm.beta * denom)

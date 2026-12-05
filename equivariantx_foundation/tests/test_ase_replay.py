@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,11 +13,82 @@ pytest.importorskip("ase")
 from ase import Atoms
 
 from equivariantx_foundation import optimize
-from equivariantx_foundation.targets.ase import replay_calculator
+from equivariantx_foundation.targets.ase import optimize_calculator, replay_calculator
 from equivariantx_foundation.tests.test_tace_plan import graph, make_model
 from tace.interface.ase import TACEAseCalc
 from tace.models.compile import aot
 from tace.utils.env import ACCELERATION_ENV
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA release schedules")
+@pytest.mark.parametrize("release", ["TACE-OAM-7M", "TACE-OAM-L", "TECE-OAM-RRA-1.0"])
+def test_frozen_ase_energy_forces_stress(release, monkeypatch, request):
+    path = Path.home() / ".cache" / "tace" / f"{release}.pt"
+    if not path.is_file():
+        pytest.skip("no locally cached foundation checkpoint")
+    for flag in ACCELERATION_ENV.values():
+        monkeypatch.setenv(flag, "0")
+    for backend in (torch.backends.cuda.matmul, torch.backends.cudnn):
+        value = backend.allow_tf32
+        request.addfinalizer(lambda b=backend, v=value: setattr(b, "allow_tf32", v))
+    calc = TACEAseCalc(
+        path,
+        device="cuda",
+        dtype="float32",
+        matmul="ieee",
+        enable_eqx=True,
+        neighborlist_backend="ase",
+        target_property=["energy", "forces", "stress"],
+    )
+    initial = calc.model
+    atoms = Atoms(
+        "FeNiO",
+        positions=[(0, 0, 0), (1.6, 1.7, 1.5), (0.4, 1.5, 1.9)],
+        pbc=True,
+        cell=[5.1, 4.4, 5.5],
+    )
+    other = atoms[[2, 0, 1]]
+    other.set_cell([4.7, 6.1, 5.2], scale_atoms=True)
+    structures = [atoms, other, Atoms("Fe", cell=[12] * 3, pbc=True)]
+
+    def predictions():
+        values = []
+        for frame in structures:
+            calc.calculate(frame)
+            values.append(
+                tuple(np.array(calc.results[k]) for k in ("energy", "forces", "stress"))
+            )
+        return values
+
+    reference = predictions()
+    from equivariantx_foundation.models.tace.ase import frozen_force_model
+
+    adapter = optimize(initial, family="tace", task="inference")
+    torch.backends.cuda.matmul.allow_tf32 = True
+    try:
+        assert frozen_force_model(adapter) is adapter
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = False
+    del adapter
+    optimize_calculator(calc, family="tace", task="inference")
+    fast = calc.model
+    assert fast._ase_frozen_force_model and fast is not initial
+    assert next(fast.parameters()).data_ptr() != next(initial.parameters()).data_ptr()
+    assert optimize_calculator(calc, family="tace", backend="cuda").model is fast
+    results = [predictions()]
+    rep = fast.readout_fn.representation
+    if release == "TACE-OAM-7M":
+        monkeypatch.setattr(rep, "projection_edge_limit", 0)
+        results.append(predictions())
+    elif release == "TACE-OAM-L":
+        monkeypatch.setattr(rep, "saved_edge_limit", 0)
+        results.append(predictions())
+    for result in results:
+        for frame, pred, expected in zip(structures, result, reference, strict=True):
+            for actual, wanted, atol in zip(
+                pred, expected, (1e-5 * len(frame), 3e-4, 3e-6), strict=True
+            ):
+                np.testing.assert_allclose(actual, wanted, atol=atol, rtol=2e-5)
 
 
 def test_replay_factory_never_reloads_an_existing_model():

@@ -51,11 +51,31 @@ def project_radial_heads(radial, heads, source_types, target_types):
     >>> out.tolist()
     [[11.0], [2.0]]
     """
+    return apply_radial_heads(
+        radial,
+        pack_radial_heads(heads),
+        source_types,
+        target_types,
+        [head[3].numel() for head in heads],
+    )
+
+
+def pack_radial_heads(heads):
     weights, source, target, bias = zip(*heads)
-    terms = torch.addmm(torch.cat(bias), radial, torch.cat(weights, dim=1))
-    terms = terms + torch.cat(target, dim=1)[target_types]
-    terms = terms + torch.cat(source, dim=1)[source_types]
-    return terms.split([b.numel() for b in bias], dim=1)
+    return (
+        torch.cat(weights, dim=1),
+        torch.cat(source, dim=1),
+        torch.cat(target, dim=1),
+        torch.cat(bias),
+    )
+
+
+def apply_radial_heads(radial, parameters, source_types, target_types, widths):
+    weight, source, target, bias = parameters
+    terms = (
+        torch.addmm(bias, radial, weight) + target[target_types] + source[source_types]
+    )
+    return terms.split(widths, dim=1)
 
 
 def radial_activations(inter, pre):

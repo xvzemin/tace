@@ -24,6 +24,9 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         src, dst = index
         st, tt = types[src].contiguous(), types[dst].contiguous()
         length = graph.edge_length
+        reuse_projection = self.saved_edge_limit and (
+            not self.stream_heads or length.shape[0] <= self.saved_edge_limit
+        )
         if length.dtype != torch.float64:
             raise ValueError("Radial-tangent OAM-L requires FP64 edge geometry.")
         basis = self.radial_basis.radial_fn
@@ -47,7 +50,13 @@ class RadialTangentRepresentation(_OAMLRepresentation):
                 residual = inter.resnetBB(x, local_types, groups)
                 x = inter.linear_up(x)
                 x = inter.handle_lammps(x, graph.lmp_data, graph.lmp_natoms, i)
-            p = prepare_radial(inter, update)
+            if hasattr(inter, "radial_pack"):
+                parameters = inter.radial_pack()
+                eps = inter.radial_eps
+            else:
+                p = prepare_radial(inter, update)
+                parameters = [q.contiguous() for q in p[:10]]
+                eps = p.info_eps, p.density_eps
             conv = inter.rejector
             inp = conv.reshape_in(x)
             dummy = x.new_empty(1).expand(local_types.shape[0], conv.eqx_tp.output_dim)
@@ -62,15 +71,18 @@ class RadialTangentRepresentation(_OAMLRepresentation):
                 src.contiguous(),
                 dst.contiguous(),
                 dummy,
-                [q.contiguous() for q in p[:10]],
-                p.info_eps,
-                p.density_eps,
+                list(parameters),
+                *eps,
                 compact_metadata(conv.eqx_tp.kernel_metadata),
             )
-            if i and self.saved_edge_limit:
+            if i and reuse_projection:
                 z, d = project(*operands, self.saved_edge_limit)[:2]
             else:
-                z, d = (stream_message if self.stream_heads else message)(*operands)
+                z, d = (
+                    stream_message
+                    if self.stream_heads and not reuse_projection
+                    else message
+                )(*operands)
             norm = inter.scatter_norm
             total = d.new_zeros((local_types.shape[0], 1)).index_add(0, dst, d)
             x = inter.linear_down(conv.reshape_out(z)) / (

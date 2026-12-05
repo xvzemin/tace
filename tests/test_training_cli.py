@@ -64,6 +64,16 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
     layered = OmegaConf.create(original)
     layered.model.config.product_basis.type = ["nl_cgtp"] * 10
     assert train_fast.select_schedule(layered) == "oam_v2"
+    les = OmegaConf.create(original)
+    OmegaConf.update(les, "model.config.long_range.les.enable", True, force_add=True)
+    assert train_fast.select_schedule(les) == "oam_v2"
+    OmegaConf.update(
+        les,
+        "model.config.long_range.les.les_arguments.compute_bec",
+        True,
+        force_add=True,
+    )
+    assert train_fast.select_schedule(les) == "foundation"
     for key, value in (
         ("model.config.product_basis.correlation", 2),
         ("model.config.product_basis.type", "cgtp"),
@@ -78,7 +88,6 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
         ("model.config.num_layers", 8),
         ("model.config.num_channel", 256),
         ("model.config.radial_basis.radial_basis", "j0"),
-        ("model.config.long_range.les.enable", True),
         ("model.config.dropout.stochastic_depth", 0.1),
         ("optimizer._target_", "torch.optim.AdamW"),
         ("loss.loss_function_name.1", "mse_forces"),
@@ -123,8 +132,9 @@ def test_oam_radial_execution_default(monkeypatch, preserve_existing, memory_fir
     assert os.environ["TACE_MEMORY_FIRST"] == (memory_first or "0")
 
 
+@pytest.mark.parametrize("conserve_charge", [False, True])
 def test_fast_train_resume_uses_checkpoint_metadata(
-    xl_training_recipe, tmp_path, monkeypatch
+    xl_training_recipe, tmp_path, monkeypatch, conserve_charge
 ):
     from types import SimpleNamespace
 
@@ -138,6 +148,13 @@ def test_fast_train_resume_uses_checkpoint_metadata(
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
     cfg = xl_training_recipe
+    if conserve_charge:
+        OmegaConf.update(
+            cfg.model.config,
+            "long_range.les",
+            {"enable": True, "les_arguments": {"use_charge_conservation": True}},
+            force_add=True,
+        )
     layers = cfg.model.config.num_layers
     saved = OmegaConf.to_container(cfg, resolve=True)
     saved["dtype"] = {"model": "float32", "matmul": "tf32", "autocast": None}
@@ -160,7 +177,7 @@ def test_fast_train_resume_uses_checkpoint_metadata(
         "hyper_parameters": {
             "cfg": saved,
             "target_property": ["energy", "forces", "stress"],
-            "embedding_property": [],
+            "embedding_property": ["total_charge"] if conserve_charge else [],
         },
         "optimizer_states": [optimizer.state_dict()],
     }
@@ -185,6 +202,7 @@ def test_fast_train_resume_uses_checkpoint_metadata(
     for container, key, value in [
         (checkpoint, "oam_execution", {}),
         (checkpoint, "optimizer_states", []),
+        (checkpoint["hyper_parameters"], "embedding_property", ["external_field"]),
         (saved["model"]["config"], "lmax", 6),
         (saved["model"]["config"]["radial_basis"], "radial_basis", "gaussian"),
         (saved["model"]["config"], "cutoff", 7.0),

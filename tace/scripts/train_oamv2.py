@@ -127,6 +127,8 @@ def matches_checkpoint(cfg, path):
     import torch
     from hydra.utils import to_absolute_path
 
+    from tace.dataset.quantity import get_embedding_property
+
     try:
         path = Path(to_absolute_path(str(Path(path).expanduser())))
         if path.suffix != ".ckpt" or not path.is_file():
@@ -141,8 +143,8 @@ def matches_checkpoint(cfg, path):
             and marker["model_name"] == "TACE-OAM-XL-v2"
             and marker["model_precision"] == "fp32/fp64/tf32"
             and tuple(hparams["target_property"]) == ("energy", "forces", "stress")
-            and not hparams["embedding_property"]
             and saved["loss"] == cfg["loss"]
+            and set(hparams["embedding_property"]) == set(get_embedding_property(saved))
             and saved["optimizer"] == cfg["optimizer"]
             and saved["dtype"]["model"] == "float32"
             and saved["dtype"].get("autocast") is None

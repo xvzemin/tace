@@ -18,8 +18,8 @@ additionally compile supported training operations, use the same YAML:
    TACE_USE_COMPILE=1 tace-train -cn tace.yaml
 
 Both commands produce the same kind of training checkpoint. When comparing
-epoch times, exclude initial compilation. Live compilation is not supported
-for LES; use the :doc:`LES recipe <les>` for its supported export.
+epoch times, exclude initial compilation. For long-range energy, force and
+stress training, see the :doc:`LES recipe <les>`.
 
 .. _eqx-streaming:
 

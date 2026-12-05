@@ -92,9 +92,10 @@ BECs require autograd-enabled positions. Enable ``compute_bec`` in
 ``epsilon_factor`` apply to BECs only. Set the solver's ``bec_output_index``
 to 0, 1 or 2 to select a polarization component.
 
-Ordinary PyTorch and EQX model execution are supported. Live compilation,
-AOTI export, LAMMPS deployment and ``tace-fast-train`` do not yet support this
-native long-range solver.
+Live compilation and joint energy, force and stress training accept prepared
+per-structure Ewald topology, including on the matching OAM-XL-v2 fast-training
+schedule. Born effective charges require eager execution. Frozen inference
+``.pt2`` and LAMMPS deployment do not provide the required topology inputs.
 
 Solver API
 ----------

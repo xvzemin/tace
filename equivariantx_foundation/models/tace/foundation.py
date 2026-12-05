@@ -6,6 +6,20 @@ from pathlib import Path
 import torch
 
 
+class FrozenTensors(torch.nn.Module):
+    """Contiguous derived tensors of an immutable deployment snapshot."""
+
+    def __init__(self, tensors):
+        super().__init__()
+        for index, value in enumerate(tensors):
+            self.register_buffer(
+                str(index), value.detach().contiguous(), persistent=False
+            )
+
+    def forward(self):
+        return tuple(self._buffers.values())
+
+
 def tabulated_radial_heads(inter, update, features, distance, source, target):
     """Return the frozen convolution activations and the native density head."""
     from tace.models.conv_weights import hidden_features

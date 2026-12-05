@@ -1713,6 +1713,12 @@ assert hasattr(torch.ops.eqx_oam_xl, 'edge')
 assert hasattr(torch.ops.eqx_oam_xl, 'linear')
 for name in ('projected_heads', 'split_columns', 'join_columns', 'weighted_rows'):
     assert hasattr(torch.ops.eqx_oam_xl, name)
+operands = [torch.empty(3, 2, device='meta') for _ in range(3)]
+result, = torch.ops.eqx_oam_xl.recursive_product(
+    repr((2, (1, 1, 1), (((0, 0, 0), 1.),))),
+    repr((((0, 1, 2), 2, 0, 0),)), operands,
+)
+assert result.device.type == 'meta' and result.shape == (3, 2)
 assert 'tace' not in sys.modules
 """,
         ],
@@ -2535,13 +2541,13 @@ def test_ordered_contraction_compiled_mixed_gradients(correlation):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_padded_latent_ewald_preserves_charge_energy_and_gradients(monkeypatch):
-    from tace.lightning.torch_model import create_model
-    from tace.models.adapter import TensorModel
-    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
     from equivariantx_foundation.models.tace.tace_oam_xl_v2.padding import (
         enable_padded_readout,
         pad_batch,
     )
+    from tace.lightning.torch_model import create_model
+    from tace.models.adapter import TensorModel
+    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 
     for name, value in {"EQX": "1", "MATRIX_WEIGHT": "1", "COMPILE": "0"}.items():
         monkeypatch.setenv(f"TACE_USE_{name}", value)

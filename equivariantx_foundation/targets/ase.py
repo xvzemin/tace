@@ -12,6 +12,10 @@ from ..registry import require_cuda
 def optimize_calculator(calculator, *, family, **options):
     """Replace an ASE calculator's model and invalidate its cached results.
 
+    Supported frozen IEEE FP32 TACE energy, force and stress calculators own
+    a weight snapshot. Keep its matmul policy fixed for its lifetime. TF32
+    and explicit schedule overrides retain the ordinary adapter.
+
     Parameters
     ----------
     calculator : ase.calculators.calculator.Calculator
@@ -26,7 +30,20 @@ def optimize_calculator(calculator, *, family, **options):
     >>> from equivariantx_foundation.targets.ase import optimize_calculator
     >>> atoms.calc = optimize_calculator(calc, family="tace")  # doctest: +SKIP
     """
-    calculator.model = optimize(calculator.model, family=family, **options)
+    frozen = (
+        family == "tace"
+        and options.get("task") in (None, "inference")
+        and options.get("backend") in (None, "cuda")
+        and not options.get("regional_only", False)
+        and options.keys() <= {"task", "backend", "regional_only"}
+    )
+    if not (frozen and getattr(calculator.model, "_ase_frozen_force_model", False)):
+        model = optimize(calculator.model, family=family, **options)
+        if frozen:
+            from ..models.tace.ase import frozen_force_model
+
+            model = frozen_force_model(model)
+        calculator.model = model
     calculator.reset()
     return calculator
 

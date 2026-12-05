@@ -11,12 +11,12 @@ BUCKET = 4096
 TILE = 32768
 
 
-def edge_limit(model, device):
+def edge_limit(model, device, *, max_bytes=16 << 30):
     """Maximum number of saved edge rows per deep interaction."""
     bytes_per_row = 4 * sum(
         inter.edge_info.mlp[-1].out_dim for inter in model.interactions[1:]
     )
-    budget = min(16 << 30, torch.cuda.get_device_properties(device).total_memory // 4)
+    budget = min(max_bytes, torch.cuda.get_device_properties(device).total_memory // 4)
     return budget // (BUCKET * bytes_per_row) * BUCKET
 
 

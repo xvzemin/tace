@@ -5,8 +5,6 @@ from functools import lru_cache
 
 import numpy as np
 import torch
-import triton
-import triton.language as tl
 
 from equivariantx.ops.common.cuda.runtime import kernels, runtime
 from equivariantx.utils.metadata import parse_metadata
@@ -86,49 +84,59 @@ I n=nc/{C}; int c=nc%{C};
 }}"""
 
 
-@triton.jit
-def contract_kernel(
-    inputs,
-    strides: tl.constexpr,
-    rows,
-    indices,
-    weights,
-    output,
-    N,
-    C: tl.constexpr,
-    D: tl.constexpr,
-    TERMS: tl.constexpr,
-    K: tl.constexpr,
-    B: tl.constexpr,
-    TRANSPOSE: tl.constexpr,
-):
-    nc = tl.program_id(1 if TRANSPOSE else 0) * B + tl.arange(0, B)
-    row = tl.program_id(0 if TRANSPOSE else 1)
-    ks = tl.arange(0, K)
-    left = tl.load(indices + (row * K + ks) * 2)
-    right = tl.load(indices + (row * K + ks) * 2 + 1)
-    w = tl.load(weights + row * K + ks)
-    n, c = nc // C, nc % C
-    total = tl.full((K, B), 0, w.dtype)
-    for term in tl.static_range(len(TERMS)):
-        av = tl.load(
-            inputs[TERMS[term][0]]
-            + n[None, :] * strides[TERMS[term][0]][0]
-            + (left[:, None] * C + c[None, :]) * strides[TERMS[term][0]][1],
-            nc[None, :] < N * C,
-            0,
-        )
-        bv = tl.load(
-            inputs[TERMS[term][1]]
-            + n[None, :] * strides[TERMS[term][1]][0]
-            + (right[:, None] * C + c[None, :]) * strides[TERMS[term][1]][1],
-            nc[None, :] < N * C,
-            0,
-        )
-        total += w[:, None] * (av * bv)
-    result = tl.sum(total, axis=0)
-    dest = tl.load(rows + row)
-    tl.store(output + (n * D + dest) * C + c, result, nc < N * C)
+@lru_cache(maxsize=1)
+def bucket_kernel():
+    try:
+        import triton
+    except ModuleNotFoundError:
+        return None
+    import triton.language as tl
+
+    @triton.jit
+    def contract_kernel(
+        inputs,
+        strides: tl.constexpr,
+        rows,
+        indices,
+        weights,
+        output,
+        N,
+        C: tl.constexpr,
+        D: tl.constexpr,
+        TERMS: tl.constexpr,
+        K: tl.constexpr,
+        B: tl.constexpr,
+        TRANSPOSE: tl.constexpr,
+    ):
+        nc = tl.program_id(1 if TRANSPOSE else 0) * B + tl.arange(0, B)
+        row = tl.program_id(0 if TRANSPOSE else 1)
+        ks = tl.arange(0, K)
+        left = tl.load(indices + (row * K + ks) * 2)
+        right = tl.load(indices + (row * K + ks) * 2 + 1)
+        w = tl.load(weights + row * K + ks)
+        n, c = nc // C, nc % C
+        total = tl.full((K, B), 0, w.dtype)
+        for term in tl.static_range(len(TERMS)):
+            av = tl.load(
+                inputs[TERMS[term][0]]
+                + n[None, :] * strides[TERMS[term][0]][0]
+                + (left[:, None] * C + c[None, :]) * strides[TERMS[term][0]][1],
+                nc[None, :] < N * C,
+                0,
+            )
+            bv = tl.load(
+                inputs[TERMS[term][1]]
+                + n[None, :] * strides[TERMS[term][1]][0]
+                + (right[:, None] * C + c[None, :]) * strides[TERMS[term][1]][1],
+                nc[None, :] < N * C,
+                0,
+            )
+            total += w[:, None] * (av * bv)
+        result = tl.sum(total, axis=0)
+        dest = tl.load(rows + row)
+        tl.store(output + (n * D + dest) * C + c, result, nc < N * C)
+
+    return contract_kernel
 
 
 @lru_cache(maxsize=128)
@@ -142,7 +150,7 @@ def tables(metadata, role, device, dtype):
         )
     buckets = defaultdict(list)
     for i, row in enumerate(grouped):
-        buckets[triton.next_power_of_2(max(1, len(row)))].append(i)
+        buckets[1 << (max(1, len(row)) - 1).bit_length()].append(i)
     result = []
     for k, rows in buckets.items():
         indices = np.zeros((len(rows), k, 2), dtype=np.int32)
@@ -168,13 +176,20 @@ def tables(metadata, role, device, dtype):
 def recursive_product(
     metadata: str, program: str, operands: list[torch.Tensor]
 ) -> list[torch.Tensor]:
-    outputs = channel_product_outputs(metadata, program, operands)
     if not operands[0].shape[0]:
-        return outputs
+        return channel_product_outputs(metadata, program, operands)
     if operands[0].dtype not in (torch.float32, torch.float64):
         raise TypeError("Ordered contraction requires FP32 or FP64 inputs")
     channels, dims, _ = parse_metadata(metadata)
-    if sorted(dims)[1] <= 26 < max(dims):
+    resident = sorted(dims)[1] <= 26 < max(dims)
+    if not resident:
+        kernel = bucket_kernel()
+        if kernel is None:
+            from .product import run_product
+
+            return run_product(metadata, program, operands)
+    outputs = channel_product_outputs(metadata, program, operands)
+    if resident:
         programs = defaultdict(list)
         for mapping, role, slot, required in parse_metadata(program):
             programs[slot].append((mapping, role, 0, required))
@@ -201,12 +216,8 @@ def recursive_product(
             metadata, role, operands[0].device, operands[0].dtype
         ):
             b = 1024 if k <= 4 else (512 if k <= 16 else 32)
-            warps = 4
-            transpose = True
-            grid = (triton.cdiv(operands[0].shape[0] * channels, b), len(rows))
-            if transpose:
-                grid = grid[::-1]
-            contract_kernel[grid](
+            grid = (len(rows), (operands[0].shape[0] * channels + b - 1) // b)
+            kernel[grid](
                 tuple(operands),
                 tuple(v.stride() for v in operands),
                 rows,
@@ -219,8 +230,8 @@ def recursive_product(
                 tuple(terms),
                 k,
                 b,
-                transpose,
-                num_warps=warps,
+                True,
+                num_warps=4,
             )
     return outputs
 

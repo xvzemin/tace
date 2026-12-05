@@ -101,6 +101,9 @@ def architecture_mismatches(config):
         current["product_basis.type"] = "nl_cgtp"
     architecture = current if modern else ARCHITECTURE
     mismatches = []
+    les = config.get("long_range", {}).get("les", {})
+    if les.get("enable") and (les.get("les_arguments") or {}).get("compute_bec"):
+        mismatches.append("long_range.les.les_arguments.compute_bec")
     for path, expected in architecture.items():
         value = config
         for part in path.split("."):

@@ -1,4 +1,4 @@
-"""Joint first projection of the eight trainable TECE radial networks."""
+"""Joint first projection of the eight TECE radial networks."""
 
 import torch
 from torch.nn import functional as F
@@ -6,6 +6,7 @@ from torch.nn import functional as F
 from equivariantx.utils.autograd import forward_ad_active
 from equivariantx_foundation.models.tace.matching import plain_element_lookups
 from equivariantx_foundation.models.tace.tace_oam_7m.model import (
+    apply_radial_heads,
     message,
     project_radial_heads,
     radial_activations,
@@ -16,7 +17,7 @@ from tace.models.spherical.representation import NodeRepresentation
 
 
 class RRARepresentation(NodeRepresentation):
-    """Project the alternating CG and rotary radial heads jointly during training."""
+    """Project the alternating CG and rotary radial heads in one matrix product."""
 
     @staticmethod
     def supports(rep):
@@ -42,9 +43,27 @@ class RRARepresentation(NodeRepresentation):
             for i, inter in enumerate(rep.interactions)
         )
 
+    def radial_heads(self):
+        radial = []
+        for i, (inter, update) in enumerate(zip(self.interactions, self.edge_updates)):
+            if i % 2:
+                first = inter.edge_info.mlp[0]
+                w, dst, src = first.get_weight().split(64)
+                radial.append(
+                    (
+                        w,
+                        update.source_embedding.weight @ src,
+                        update.target_embedding.weight @ dst,
+                        first.bias,
+                    )
+                )
+            else:
+                radial.append(radial_parameters(inter, update))
+        return radial
+
     def forward(self, data, graph):
         if (
-            not self.training
+            (not self.training and not hasattr(self, "radial_pack"))
             or self.model_dtype != torch.float32
             or not graph.edge_vector.is_cuda
             or graph.lmp
@@ -64,22 +83,13 @@ class RRARepresentation(NodeRepresentation):
         matrix = self.o2_angular_basis.forward_packed(graph.edge_vector).to(
             self.model_dtype
         )
-        radial = []
-        for i, (inter, update) in enumerate(zip(self.interactions, self.edge_updates)):
-            if i % 2:
-                first = inter.edge_info.mlp[0]
-                w, dst, src = first.get_weight().split(64)
-                radial.append(
-                    (
-                        w,
-                        update.source_embedding.weight @ src,
-                        update.target_embedding.weight @ dst,
-                        first.bias,
-                    )
-                )
-            else:
-                radial.append(radial_parameters(inter, update))
-        heads = project_radial_heads(feat, radial, types[index[0]], types[index[1]])
+        src, dst = types[index[0]], types[index[1]]
+        if hasattr(self, "radial_pack") and not self.training:
+            heads = apply_radial_heads(
+                feat, self.radial_pack(), src, dst, self.head_widths
+            )
+        else:
+            heads = project_radial_heads(feat, self.radial_heads(), src, dst)
         angular = attrs * cut
         features = F.embedding(
             types, self.interactions[0].linear_up(self.node_embedding.embedding.weight)

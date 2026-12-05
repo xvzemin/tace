@@ -2233,7 +2233,8 @@ def test_native_les_model_training_and_reload(
     import sys
 
     from tace.models.compile.aot import _frozen_graph_model, as_joint_export_model
-    from tace.models.les import LatentMultipoleEwald
+    from tace.models.compile.wrapper import FlatTorchModel
+    from tace.models.les import LES_INPUTS, LatentMultipoleEwald
 
     monkeypatch.setitem(sys.modules, "les", None)
     monkeypatch.setenv("TACE_USE_EQX", "1" if eqx else "0")
@@ -2343,10 +2344,15 @@ def test_native_les_model_training_and_reload(
             atol=0,
             rtol=0,
         )
-    # New native LES is deliberately outside the current compiled ABI.
-    for build in (_frozen_graph_model, lambda m: as_joint_export_model(m, batch)):
-        with pytest.raises(ValueError, match="does not support LES"):
-            build(model)
+    with pytest.raises(ValueError, match="Frozen AOTI export does not support LES"):
+        _frozen_graph_model(model)
+    joint = as_joint_export_model(model, batch)
+    prepared = joint.prepare_property_data(batch)
+    keys = joint._input_keys(prepared)
+    assert set(LES_INPUTS).issubset(keys) and "total_charge" in keys
+    flat = FlatTorchModel(joint, keys, targets)
+    for key, value in zip(targets, flat(*(prepared[k] for k in keys)), strict=True):
+        torch.testing.assert_close(value, expected[key], atol=1e-7, rtol=1e-5)
 
 
 @pytest.mark.parametrize("conserve", [False, True])

@@ -51,8 +51,9 @@ for the matched 64-channel spherical pair interaction. Ordinary training
 keeps the host pair contraction. Both paths produce the same complete
 ordered-pair Hessian; the regional node stack is selected independently.
 
-TACE's native latent multipole Ewald readout stays on the ordinary PyTorch
-path. It is not yet supported by the compiled training or deployment targets.
+TACE's native latent multipole Ewald readout supports joint E/F/S training
+with prepared Ewald topology. It is not supported by frozen inference
+packages or ML-IAP.
 See the [LES guide](../docs/source/guide/les.rst).
 
 | TACE architecture | Whole-model schedule | Other configurations |
@@ -182,7 +183,11 @@ construction and ML-IAP entry points. The specialized ML-IAP path uses the local
 CUDA rank and FP32.
 
 For a loaded single-model ASE calculator, use
-`targets.ase.optimize_calculator(calc, family="tace")`. For ML-IAP, select
+`targets.ase.optimize_calculator(calc, family="tace")`. Frozen IEEE FP32
+7M, OAM-L and TECE-RRA calculators use a weight snapshot for energies,
+forces and stress. OAM-L streams radial projections when storing them would
+exceed its cache budget. TF32, tabulated radial weights and higher derivatives
+use the ordinary adapter. For ML-IAP, select
 `tace-export-lammps --backend eqx-foundation` (capacity) or
 `--backend eqx-foundation-throughput` (speed) on one rank. During tiled force
 evaluation the energy readout uses only the layers it consumes. For a final-layer
@@ -204,9 +209,7 @@ with `equivariantx_foundation.targets.aoti.load("model.pt2")`; this path
 does not require TACE. This flat tensor runner leaves the physical input
 contract to the caller. For a frozen TACE graph, `node_type` must contain
 valid zero-based indices in the package's element order, not atomic numbers.
-A frozen periodic charge-only LES graph requires every PBC flag to be true
-and every cell to be finite with a positive determinant. Use TACE's graph
-loader if you need its input conversion and validation.
+Use TACE's graph loader if you need its input conversion and validation.
 
 For repeated CUDA inference with the same input sizes, use
 `step = load("model.pt2", replay_inputs=tuple(inputs))`, then

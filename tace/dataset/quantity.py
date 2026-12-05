@@ -887,7 +887,7 @@ def get_target_property(cfg: Dict) -> List[str]:
 def get_embedding_property(cfg: Dict) -> List[str]:
     embedding_property = []
     les = cfg["model"]["config"].get("long_range", {}).get("les", {})
-    if les.get("enable", False) and les.get("les_arguments", {}).get(
+    if les.get("enable", False) and (les.get("les_arguments") or {}).get(
         "use_charge_conservation", False
     ):
         embedding_property.append("total_charge")
