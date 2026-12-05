@@ -283,13 +283,8 @@ Model and data dependencies
 Latent Ewald Summation (LES)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-`LES <https://github.com/ChengUCB/les>`__ adds long-range electrostatics to
-:doc:`TACE-LES </guide/les>`. Install the supported upstream version:
-
-.. code-block:: bash
-
-   pip install git+https://github.com/ChengUCB/les.git@v0.2.0
-   python -c "from les import Les"
+TACE includes a native latent multipole Ewald solver. No additional package
+is required; see :doc:`TACE-LES </guide/les>`.
 
 Time-reversal e3nn (T-e3nn)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

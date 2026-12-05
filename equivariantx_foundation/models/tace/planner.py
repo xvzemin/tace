@@ -186,7 +186,7 @@ def plan(model, *, task=None, backend=None, regional_only=False):
         raise ValueError("Move the model to CUDA before selecting the CUDA backend.")
     if task == "joint_training" and backend != "cuda":
         raise ValueError("The specialized joint-training schedule requires CUDA.")
-    from .heads import pair_interaction_region, periodic_les_region, property_regions
+    from .heads import pair_interaction_region, property_regions
 
     # The ordinary eager recipes replace node execution, not the host heads.
     # Frozen ML-IAP exports and joint E/F/S programs own their output graph:
@@ -278,14 +278,6 @@ def plan(model, *, task=None, backend=None, regional_only=False):
         )
         if ".".join(path.split(".", 2)[:2]) not in opaque
     )
-    if any(head.path == "les" for head in heads):
-        ewald = periodic_les_region(
-            model.readout_fn.les,
-            automatic=automatic,
-            cuda_model=model if backend == "cuda" else None,
-        )
-        if ewald is not None:
-            regions.append(ewald)
     if any(head.path == "pair_representation.interactions.0" for head in heads):
         pair = pair_interaction_region(
             model.readout_fn, backend=backend, task=task, automatic=automatic

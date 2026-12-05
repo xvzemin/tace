@@ -1,107 +1,103 @@
-LES outputs and export support
-==============================
+Latent multipole Ewald
+======================
 
-For training see :doc:`/guide/les`. Options are under
-``model.config.long_range.les`` in the :doc:`model configuration </guide/details/model>`.
+For training see :doc:`/guide/les`. TACE provides the solver directly; it does
+not import the external ``les`` package.
+
+Configuration
+-------------
+
+Set ``model.config.long_range.les.enable: true``. Within ``les_arguments``,
+``sigma``, ``dl``, ``remove_self_interaction`` and ``is_periodic`` configure the
+solver below. Reciprocal integer bounds are derived from each cell; there is
+no fixed ``N_max``. Input PBC flags take precedence over ``is_periodic``.
+Each structure must be fully periodic or fully isolated. Both may occur in
+one batch; zero-cell isolated atoms and molecules are supported.
+
+The following flags select TACE readouts and default to ``false``:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Quantity
+   * - ``use_dipole``
+     - Permanent Cartesian dipole.
+   * - ``use_quad``
+     - Permanent symmetric traceless quadrupole.
+   * - ``use_induced_charge``
+     - Inverse hardness for a one-step charge response.
+   * - ``use_induced_dipole``
+     - Scalar polarizability for a one-step dipole response.
+   * - ``use_anisotropic_polarizability``
+     - Add a rank-two polarizability when induced dipoles are enabled.
+   * - ``make_kappa_positive``
+     - Square the inverse-hardness readout.
+   * - ``make_alpha_positive``
+     - Square the scalar polarizability, or form ``A @ A.T`` for a tensor.
+
+Permanent moments are scaled by 0.1 and response coefficients by 0.01 before
+optional positive parameterization. The solver uses FP64 electrostatics and
+accepts FP32 or FP64 inputs.
+
+``use_charge_reference`` is a boolean switch, default ``false``. Enabling it uses
+LES's built-in ``FixedCharges`` element references (Z = 1,...,118), with the
+default factor 0.5; no manual dictionary is needed. For example, H, C and O
+receive +0.5, +2 and -1 respectively. The
+`reference table <https://github.com/ChengUCB/les/blob/35b971a650cf30adb84fef7138761e81aa47b3a2/src/les/module/fixedcharges.py>`__
+is included locally. Values are added after scaling the charge readout and
+stored as fixed FP64 buffers in the model. The network learns the residual.
+
+``use_charge_conservation`` defaults to ``false``. When enabled, each structure's
+charges are shifted uniformly to sum to its ``total_charge`` input, shape
+``[G]``. An absent input means zero. Reference charges are added before this
+projection. With induced charges, the response has zero net charge and uses
+the inverse-hardness-weighted mean potential. This requires nonnegative
+inverse hardness; enable ``make_kappa_positive`` for a learned induced-charge
+head. An all-zero inverse hardness gives zero response.
 
 Outputs
 -------
 
-An enabled TACE-LES model adds these entries to the normal output dictionary:
+An enabled model adds these entries to the output dictionary:
 
 .. list-table::
    :header-rows: 1
-   :widths: 38 62
 
    * - Key
-     - Description
+     - Shape and meaning
    * - ``les_energy``
-     - Per-graph long-range energy. This is included in the returned total
-       ``energy``.
+     - ``[G]``; included in total ``energy``.
    * - ``les_latent_charges``
-     - Per-atom permanent plus optional induced latent charge.
+     - ``[N]``; permanent plus induced charge.
    * - ``les_latent_dipoles``
-     - Per-atom permanent plus optional induced latent dipole.
+     - ``[N,3]``; permanent plus induced dipole, or ``None``.
    * - ``les_latent_quads``
-     - Per-atom Cartesian quadrupole supplied to LES.
+     - ``[N,3,3]``; permanent quadrupole, or ``None``.
    * - ``les_latent_alphas``
-     - Per-atom scalar or Cartesian polarizability supplied to LES.
+     - ``[N]`` or ``[N,3,3]``; polarizability, or ``None``.
    * - ``les_latent_kappas``
-     - Per-atom induced-charge coefficient supplied to LES.
+     - ``[N]``; inverse hardness, or ``None``.
    * - ``les_born_effective_charges``
-     - BEC when runtime ``compute_bec`` is enabled; otherwise ``None``.
+     - ``None`` unless enabled. ``[N,3,3]`` for charge only; otherwise
+       ``[N,2,3,3]`` separates charge and dipole contributions.
 
-``node_energy`` remains only the short-range atomic contribution.
-A global Ewald energy has no unique atomic partition in this interface.
+Electric fields have shape ``[G,3]``. Each graph uses its own field. The
+energy includes permanent-field coupling and the one-step response to the
+combined internal and external field. Periodic field energies refer to the
+polarization branch specified by the input coordinates.
 
-Electric fields are supplied with shape ``[num_graphs, 3]``. By default,
-``batch_external_field`` is ``True`` and each graph uses its own field. Set it
-to ``False`` when every graph shares one field; TACE-LES then uses the first
-row and evaluates the batch in parallel:
+BECs require autograd-enabled positions. Enable ``compute_bec`` in
+``les_arguments`` or on ``model.readout_fn.les.les``. ``remove_mean`` and
+``epsilon_factor`` apply to BECs only. Set the solver's ``bec_output_index``
+to 0, 1 or 2 to select a polarization component.
 
-.. code-block:: python
+Ordinary PyTorch and EQX model execution are supported. Live compilation,
+AOTI export, LAMMPS deployment and ``tace-fast-train`` do not yet support this
+native long-range solver.
 
-  model.readout_fn.les.batch_external_field = False
+Solver API
+----------
 
-If you need to export Born effective charges (BECs) using LES during the 
-``val/test`` stage, you can access the LES module through interfaces 
-such as ASE or TorchSim and modify the BEC-related parameters within the module.
-
-.. code-block:: python
-
-  from tace.lightning import load_tace
-
-  model = load_tace("model.pt", device="cuda")
-  model.eval()
-
-  upstream_les = model.readout_fn.les.les
-  upstream_les.compute_bec = True
-  upstream_les.bec_output_index = None
-
-  output = model(batch)
-  bec = output["les_born_effective_charges"]
-
-Compatibility in TACE
----------------------
-
-Frozen graph inference is supported for the charge-only LES 0.2.0 solver on
-standard nonmagnetic ``SphericalTACE`` and ``CartesianTACE`` models.
-Set ``is_periodic: true`` in the LES
-arguments and use energy, optionally with forces and/or stress. For example:
-
-.. code-block:: console
-
-   tace-export-eval -m model.pt --backend aoti --device cpu -o periodic.pt2
-
-Every input structure must have all three PBC flags set and a finite,
-right-handed cell with positive volume. The cells may differ between
-structures or calls; they are not frozen to the export sample. Do not supply
-external electric/magnetic fields or atomic spins. TACE's graph loader checks
-the cell and PBC on CPU or asynchronously on CUDA. Direct callers of the raw
-CUDA package must enforce these preconditions themselves. Loading the
-resulting CPU or CUDA package does not require LES. With the default dynamic
-export, atom and edge counts can vary (at least two atoms and one edge per
-batch). The default two-graph export sample also permits the graph count to
-vary, including one graph. Exporting with a single-graph sample fixes the
-graph count at one; ``--fixed-shapes`` fixes all input shapes.
-
-``energy`` includes the long-range contribution, with forces and stress
-derived from that total. As in eager TACE, ``node_energy`` contains only the
-short-range contributions and need not sum to ``energy``.
-
-Foundation's explicit-gradient ``targets.aoti.export_training`` supports the
-same solver on **spherical** models for **single-rank CUDA** E/F/S
-training. Cartesian LES support is frozen inference only. Use a training-mode
-model and a supported TACE loss; the package takes live parameters and buffers
-and returns the full loss gradients, including derivatives through forces and
-stress. By default it uses fixed shapes; with ``dynamic_shapes=True`` the atom
-and edge counts may change while the number of graphs stays fixed. Load it
-through ``targets.aoti.load_training`` to enforce the physical input contract
-before launching CUDA kernels; a bare AOTInductor binary assumes valid
-periodic inputs. Distributed execution and replay are not supported for this
-solver.
-
-Neither graph export path enables LES for live ``TACE_USE_COMPILE``
-or LAMMPS deployment. BECs, induced or higher multipoles,
-field/spin embeddings, and other long-range solver configurations remain
-outside the frozen graph contract.
+.. autoclass:: tace.models.les.LatentMultipoleEwald
+   :members: forward

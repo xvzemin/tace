@@ -51,20 +51,9 @@ for the matched 64-channel spherical pair interaction. Ordinary training
 keeps the host pair contraction. Both paths produce the same complete
 ordered-pair Hessian; the regional node stack is selected independently.
 
-For periodic charge-only TACE-LES, the memory-first CUDA plan can retain just
-one reciprocal hemisphere. Automatic selection supports the standard LES 0.2.0
-E/F/stress solver (`N_max=10`, `dl=2`, `sigma=1`, FP32 model and FP64 grid
-factors); it does not depend on the node channel width or layer count.
-Other eligible grids require an explicit backend. LES still applies the
-cell-dependent cutoff on each call. This is a PyTorch grid reduction, not a
-custom CUDA kernel. Mixed-boundary, multipole and Born-effective-charge
-readouts keep their original grid.
-
-TACE can export field-free, periodic charge-only LES 0.2.0 models with
-`tace-export-eval --backend aoti` for frozen graph inference in both spherical
-and Cartesian representations. The separate single-rank CUDA joint
-training package supports the spherical representation only. Neither path is
-an ML-IAP export. See the [LES guide](../docs/source/guide/les.rst).
+TACE's native latent multipole Ewald readout stays on the ordinary PyTorch
+path. It is not yet supported by the compiled training or deployment targets.
+See the [LES guide](../docs/source/guide/les.rst).
 
 | TACE architecture | Whole-model schedule | Other configurations |
 | --- | --- | --- |

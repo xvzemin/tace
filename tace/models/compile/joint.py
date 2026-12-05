@@ -264,6 +264,22 @@ class JointTraining:
                 if num_pair_edges > 1
                 else None
             )
+        les_fields = {}
+        les_variables = {}
+        for name, fields in (
+            ("les_nodes", ("les_nodes",)),
+            ("les_modes", ("les_modes", "les_owner")),
+            ("les_mode_atoms", ("les_atom", "les_index")),
+            ("les_pairs", ("les_pair_i", "les_pair_j")),
+        ):
+            if fields[0] in data:
+                size = data[fields[0]].shape[0]
+                variable = (
+                    ShapeVar(name, min=2, optimization_hint=size) if size > 1 else None
+                )
+                les_fields.update((field, variable) for field in fields)
+                if variable is not None:
+                    les_variables[id(variable)] = name
         specs = []
         dynamic_axes = {}
         axis_names = {
@@ -277,6 +293,7 @@ class JointTraining:
             )
             if value is not None
         }
+        axis_names.update(les_variables)
         for key in self.keys:
             if _fixed_shapes:
                 specs.append(None)
@@ -292,6 +309,8 @@ class JointTraining:
                 dims[pair_fields[key]] = pairs
             elif key in pair_edge_fields:
                 dims[0] = pair_edges
+            elif key in les_fields:
+                dims[0] = les_fields[key]
             dynamic_axes[key] = {
                 i: axis_names[id(dim)] for i, dim in enumerate(dims) if dim is not None
             }

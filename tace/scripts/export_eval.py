@@ -18,7 +18,6 @@ from tace.dataset.quantity import KEYS, KeySpecification, update_keyspec_from_kw
 from tace.foundations import tace_foundations
 from tace.lightning import export_tace, load_tace
 from tace.models.compile import export_aotinductor
-from tace.models.compile.wrapper import LES_FIELD_OR_SPIN_KEYS, loading_frozen_graph
 from tace.utils.env import enable_acceleration
 
 ALLOWED_BACKEND = ["state_dict", "full_model", "aoti"]
@@ -135,17 +134,8 @@ def _build_sample_data(
         and "initial_noncollinear_magmoms" not in embedding_property
     ):
         embedding_property.append("initial_noncollinear_magmoms")
-    readout = getattr(model, "readout_fn", None)
-    les = isinstance(readout, torch.nn.Module) and hasattr(readout, "les")
     dataset = []
     for atoms in islice(ase.io.iread(sample_path, index=index), limit):
-        if les and (
-            LES_FIELD_OR_SPIN_KEYS.intersection(atoms.info)
-            or LES_FIELD_OR_SPIN_KEYS.intersection(atoms.arrays)
-        ):
-            raise ValueError(
-                "Frozen LES graph inference does not accept external fields or spin inputs."
-            )
         dataset.append(
             from_atoms(
                 model.get_torch_element(),
@@ -175,17 +165,13 @@ def main():
     )
     if args.backend == "aoti":
         enable_acceleration(enable_compile=True)
-    graph_load = loading_frozen_graph.set(args.backend == "aoti")
-    try:
-        model = load_tace(
-            args.model,
-            args.device,
-            strict=True,
-            use_ema=True,
-            dtype=args.dtype,
-        )
-    finally:
-        loading_frozen_graph.reset(graph_load)
+    model = load_tace(
+        args.model,
+        args.device,
+        strict=True,
+        use_ema=True,
+        dtype=args.dtype,
+    )
     model.reset_fidelity_idx(args.fidelity_idx)
     model.eval()
     for param in model.parameters():

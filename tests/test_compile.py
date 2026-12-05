@@ -92,483 +92,6 @@ def test_export_sample_reads_only_requested_batch(
     torch.testing.assert_close(data["positions"], expected)
 
 
-@pytest.fixture
-def periodic_les_model(request):
-    les = pytest.importorskip("les")
-    if les.__version__ != "0.2.0":
-        pytest.skip("Frozen LES graph inference targets LES 0.2.0")
-    from tace.models.adapter import TensorModel
-    from tace.models.cartesian.tace import CartesianTACE
-    from tace.models.spherical.tace import SphericalTACE
-
-    config = deepcopy(DEFAULT_MODEL_CONFIG)
-    config.update(
-        cutoff=3.5,
-        num_layers=1,
-        num_channel=3,
-        Lmax=1,
-        lmax=1,
-        mmax=1,
-        statistics=[
-            dict(atomic_numbers=[1], avg_num_neighbors=3.0, atomic_energy={1: 0.0})
-        ],
-        target_property=["energy", "forces", "stress"],
-    )
-    config["radial_basis"].update(hidden=[4], num_radial_basis=3)
-    config["readout_emlp"].update(hidden=[4])
-    config["scale_shift"]["enable"] = False
-    config["long_range"]["les"]["enable"] = True
-    config["long_range"]["les"]["les_arguments"].update(is_periodic=True, N_max=3)
-    cls = SphericalTACE
-    if getattr(request, "param", None) == "cartesian":
-        cls = CartesianTACE
-        config["num_layers"] = 2  # Non-scalar Cartesian descriptors in the first layer.
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(41)
-        return TensorModel(cls(**config)).eval()
-
-
-@pytest.mark.parametrize(
-    "periodic_les_model", ["spherical", "cartesian"], indirect=True
-)
-def test_periodic_les_frozen_graph_boundaries(
-    periodic_les_model, tmp_path, monkeypatch
-):
-    import ase.io
-    from ase import Atoms
-
-    from tace.models.cartesian.tace import CartesianTACE
-    from tace.models.compile import aot
-    from tace.models.spherical.les import is_periodic_charge_only_les
-    from tace.scripts.export_eval import _build_sample_data
-
-    native = periodic_les_model
-    readout = native.readout_fn
-    wrapped = aot._frozen_graph_model(native)
-    frame = synthetic_graph_sample(wrapped)
-    frame["atomic_numbers"] = readout.atomic_numbers[frame["node_type"]]
-    native(dict(frame))  # Warming normal e3nn ScriptMethod caches is harmless.
-    assert is_periodic_charge_only_les(readout.les)
-    if type(readout) is CartesianTACE:
-        with pytest.raises(ValueError, match="not joint training"):
-            aot.as_joint_export_model(native, frame)
-    with pytest.raises(ValueError, match="does not support LES"):
-        aot.as_compile_tensor_model(native)
-    with pytest.raises(ValueError, match="does not support LES"):
-        aot.export_lammps_aotinductor(native, tmp_path / "lammps.pt2")
-    for obj, key, value in [
-        (readout.les.les, "is_periodic", None),
-        (readout.les.les.ewald, "is_periodic", False),
-        (readout.les.les, "compute_bec", True),
-        (readout.les.les, "use_fixed_atomic_charges", True),
-        (readout.les, "_solve", lambda **kwargs: {}),
-        (readout.representation, "use_magnetic_interaction", True),
-        (readout, "embedding_property", ["electric_field"]),
-        (readout, "readout_fn", lambda *args, **kwargs: {}),
-        (native, "first_derivative_fn", lambda *args, **kwargs: {}),
-    ]:
-        with monkeypatch.context() as patch:
-            patch.setattr(obj, key, value, raising=False)
-            with pytest.raises(ValueError, match="charge-only"):
-                aot._frozen_graph_model(native)
-    with readout.representation.register_forward_hook(lambda *_: None):
-        with pytest.raises(ValueError, match="charge-only"):
-            aot._frozen_graph_model(native)
-    for pbc, cell in [
-        (None, frame["lattice"]),
-        (~frame["pbc"], frame["lattice"]),
-        (frame["pbc"] & frame["pbc"].new_tensor([True, False, True]), frame["lattice"]),
-        (frame["pbc"][:, :2], frame["lattice"]),
-        (frame["pbc"], -frame["lattice"]),
-        (frame["pbc"], frame["lattice"] * torch.nan),
-        (frame["pbc"], frame["lattice"] * 0),
-    ]:
-        with pytest.raises(ValueError, match="fully periodic"):
-            aot.export_aotinductor(
-                native, tmp_path / "bad.pt2", frame | {"pbc": pbc, "lattice": cell}
-            )
-    for name in ("electric_field", "initial_noncollinear_magmoms"):
-        with pytest.raises(ValueError, match="fields or spin"):
-            aot.export_aotinductor(
-                native, tmp_path / "bad.pt2", frame | {name: torch.zeros(1, 3)}
-            )
-    path = tmp_path / "field.extxyz"
-    ase.io.write(
-        path,
-        Atoms(
-            "H2",
-            positions=[[0, 0, 0], [1, 0, 0]],
-            cell=[3] * 3,
-            pbc=True,
-            info={"electric_field": [0.1, 0, 0]},
-        ),
-    )
-    with pytest.raises(ValueError, match="fields or spin"):
-        _build_sample_data(native, str(path), ":", 1, "ase", "cpu")
-
-    # The CLI's frozen-load exception must not disable compiled ordinary
-    # models, or make an LES host eligible for live compilation after loading.
-    from tace.models.adapter import TensorModel
-
-    monkeypatch.setenv("TACE_USE_COMPILE", "1")
-    cfg = deepcopy(readout.model_config)
-    args = (readout.statistics, native.get_target_property(), [])
-    token = compile_wrapper.loading_frozen_graph.set(True)
-    try:
-        assert type(create_model(cfg, *args)) is TensorModel
-        ordinary = deepcopy(cfg)
-        ordinary["long_range"]["les"]["enable"] = False
-        assert isinstance(create_model(ordinary, *args), CompileTensorModel)
-    finally:
-        compile_wrapper.loading_frozen_graph.reset(token)
-    with pytest.raises(RuntimeError) as exc:
-        create_model(cfg, *args)
-    assert "does not support LES" in str(exc.value.__cause__)
-
-
-@pytest.fixture
-def periodic_les_frames():
-    from ase import Atoms
-
-    return [
-        Atoms(
-            "H" * n,
-            scaled_positions=[
-                [0.12 + i * 0.36, (i % 2) * 0.2, 0.1 * i] for i in range(n)
-            ],
-            cell=[[4.2 + 0.2 * n, 0, 0], [0.3 * n, 5, 0], [0.1, 0.2, 4.5]],
-            pbc=True,
-        )
-        for n in (2, 3, 4)
-    ]
-
-
-@pytest.mark.parametrize(
-    "periodic_les_model", ["spherical", "cartesian"], indirect=True
-)
-@pytest.mark.parametrize(
-    "device",
-    [
-        "cpu",
-        pytest.param(
-            "cuda",
-            marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="CUDA AOTInductor"
-            ),
-        ),
-    ],
-)
-def test_periodic_les_cli_dynamic_package_without_solver(
-    periodic_les_model, periodic_les_frames, tmp_path, device
-):
-    import ase.io
-
-    from tace.lightning import export_tace
-    from tace.models.compile.aot import _frozen_graph_model
-    from tace.scripts.export_eval import _build_sample_data
-
-    native = periodic_les_model
-    frames = periodic_les_frames
-    keys = ("energy", "node_energy", "forces", "stress")
-    cases = []
-    wrapped = _frozen_graph_model(native)
-    input_keys = graph_aoti_input_keys(wrapped)
-    for counts in (frames[1:2], frames[:2], frames):
-        xyz = tmp_path / "graph.extxyz"
-        ase.io.write(xyz, counts)
-        d = _build_sample_data(native, str(xyz), ":", len(counts), "ase", "cpu")
-        gold = native(dict(d))
-        ensure_sample_inputs(d, input_keys, wrapped)
-        cases.append((d, {k: gold[k].detach() for k in keys}))
-    assert (
-        len(
-            {
-                (d["positions"].size(0), d["edge_index"].size(1), d["lattice"].size(0))
-                for d, _ in cases
-            }
-        )
-        == 3
-    )
-    assert any(
-        abs(float(y["energy"].sum() - y["node_energy"].sum())) > 1e-14 for _, y in cases
-    )
-    torch.save(cases, tmp_path / "ref.pt")
-    export_tace(native, str(tmp_path / "fixture.pt"))
-    env = dict(os.environ, OMP_NUM_THREADS="2", TORCHINDUCTOR_COMPILE_THREADS="2")
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "tace.scripts.export_eval",
-            "-m",
-            str(tmp_path / "fixture.pt"),
-            "--backend",
-            "aoti",
-            "--device",
-            device,
-            "-o",
-            str(tmp_path / "model.pt2"),
-        ],
-        env=env,
-        check=True,
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import json, sys
-sys.modules.update(tace=None, les=None)
-import torch
-import equivariantx  # Register generic operators, without either host package.
-from torch._inductor import aoti_load_package
-runner = aoti_load_package(sys.argv[1])
-metadata = runner.get_metadata()
-in_keys, out_keys = (json.loads(metadata["tace_" + side + "_keys"]) for side in ("input", "output"))
-assert metadata["tace_periodic_les"] == "charge_only_v1"
-for d, expected in torch.load(sys.argv[2], weights_only=True):
-    actual = dict(zip(out_keys, runner(*(d[k].to(sys.argv[3]) for k in in_keys)), strict=True))
-    for key, value in expected.items():
-        torch.testing.assert_close(actual[key].cpu(), value, rtol=1e-4, atol=3e-6)
-""",
-            str(tmp_path / "model.pt2"),
-            str(tmp_path / "ref.pt"),
-            device,
-        ],
-        env=env,
-        check=True,
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import sys, torch
-sys.modules['les'] = None
-from tace.lightning import load_tace
-device = sys.argv[3]
-model = load_tace(sys.argv[1], device=device)
-assert model.metadata["tace_periodic_les"] == "charge_only_v1"
-for d, gold in torch.load(sys.argv[2], weights_only=True):
-    d = {k: v.to(device) if torch.is_tensor(v) else v for k,v in d.items()}
-    out = model(d)
-    for k, v in gold.items():
-        torch.testing.assert_close(out[k].cpu(), v, rtol=1e-4, atol=3e-6)
-# Device-side asserts poison the CUDA context; only check synchronous rejection here.
-bad = [{"electric_field": torch.zeros(1, 3)}, {"pbc": d["pbc"][:,:1]}]
-if device == "cpu":
-    bad.extend([{"pbc": ~d["pbc"]}, {"pbc": d["pbc"] & d["pbc"].new_tensor([True, False, True])},
-                {"lattice": -d["lattice"]}])
-for invalid in bad:
-    try:
-        model(d | invalid)
-    except ValueError:
-        continue
-    raise AssertionError("accepted invalid frozen LES inputs")
-""",
-            str(tmp_path / "model.pt2"),
-            str(tmp_path / "ref.pt"),
-            device,
-        ],
-        env=env,
-        check=True,
-    )
-
-
-@pytest.mark.parametrize("dynamic", [False, True])
-@pytest.mark.parametrize(
-    "device",
-    [
-        "cpu",
-        pytest.param(
-            "cuda",
-            marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="CUDA AOTInductor"
-            ),
-        ),
-    ],
-)
-def test_periodic_les_joint_package_updates_all_live_state(
-    periodic_les_model, periodic_les_frames, tmp_path, dynamic, device, monkeypatch
-):
-    """Full E/F/S mixed derivatives, including the charge head and trainable loss."""
-    import ase.io
-
-    from equivariantx_foundation.targets import aoti
-    from tace.scripts.export_eval import _build_sample_data
-    from tace.utils.loss.uncertainty import UncertaintyLoss
-
-    model = periodic_les_model.to(device).train()
-    objective = (
-        UncertaintyLoss(
-            ["energy", "forces", "stress"],
-            ["mae_energy_per_atom", "l2mae_forces", "mae_voigt_stress"],
-            [1.0, 2.0, 3.0],
-        )
-        .to(device)
-        .train()
-    )
-    reference, reference_loss = deepcopy(model), deepcopy(objective)
-    batches = []
-    for structures in (
-        periodic_les_frames[:2],
-        periodic_les_frames[1:] if dynamic else periodic_les_frames[:2],
-    ):
-        xyz = tmp_path / "cells.xyz"
-        ase.io.write(xyz, structures, format="extxyz")
-        batch = _build_sample_data(model, str(xyz), ":", 2, "ase", "cpu")
-        n = batch["positions"].size(0)
-        batch = {
-            k: batch[k]
-            for k in (
-                "positions",
-                "atomic_numbers",
-                "edge_index",
-                "edge_shifts",
-                "lattice",
-                "pbc",
-                "batch",
-                "ptr",
-            )
-        }
-        batch["entropy"] = torch.ones(2, dtype=torch.float64)
-        for key, shape in (("energy", (2,)), ("forces", (n, 3)), ("stress", (2, 3, 3))):
-            batch[key] = (
-                torch.arange(torch.Size(shape).numel(), dtype=torch.float64).reshape(
-                    shape
-                )
-                * 0.003
-                + 0.12
-            )
-            batch[key + "_weight"] = batch["entropy"].clone()
-        if not batches:
-            # Only force/stress derivatives train the charge head on this step.
-            batch["energy_weight"].zero_()
-        batches.append({k: v.to(device) for k, v in batch.items()})
-    path = tmp_path / "joint.pt2"
-    if device == "cpu":
-        with pytest.raises(RuntimeError, match="requires an NVIDIA CUDA device"):
-            aoti.export_training(
-                model, objective, batches[0], path, dynamic_shapes=dynamic
-            )
-        return
-    aoti.export_training(model, objective, batches[0], path, dynamic_shapes=dynamic)
-    step = aoti.load_training(path)
-    prepared, params, buffers = aoti.training_inputs(model, objective, batches[-1])
-    for module in (model, model.readout_fn.les, model.readout_fn.les.les.ewald):
-        with module.register_forward_pre_hook(lambda *_: None):
-            with pytest.raises(ValueError, match="charge-only"):
-                aoti.validate_training_model(step, model, objective, prepared)
-    original_autograd_threading = torch.autograd.is_multithreading_enabled()
-    aoti.validate_training_model(step, model, objective, prepared)
-    assert torch.autograd.is_multithreading_enabled() == original_autograd_threading
-    _, ref_params, _ = aoti.training_inputs(reference, reference_loss, batches[-1])
-    optim = torch.optim.AdamW(params.values(), lr=0.001, eps=1e-5)
-    ref_optim = torch.optim.AdamW(ref_params.values(), lr=0.001, eps=1e-5)
-    for batch in batches:
-        data = aoti.training_batch(model, objective, batch)
-        pred, loss, grads = step(data, params, buffers)
-        expected = reference(batch)
-        target = reference_loss(expected, data)
-        ref_optim.zero_grad(set_to_none=True)
-        target.backward()
-        torch.testing.assert_close(loss, target, rtol=1e-4, atol=5e-6)
-        for k in ("energy", "node_energy", "forces", "stress"):
-            torch.testing.assert_close(pred[k], expected[k], rtol=1e-4, atol=3e-6)
-        assert grads.keys() == ref_params.keys() == params.keys()
-        assert any(
-            g is not None and g.abs().max() > 0
-            for k, g in grads.items()
-            if "latent_charges_readouts" in k
-        )
-        assert any(
-            g is not None and g.abs().max() > 0
-            for k, g in grads.items()
-            if k.startswith("loss_fn.")
-        )
-        optim.zero_grad(set_to_none=True)
-        for k, p in params.items():
-            grad = ref_params[k].grad
-            torch.testing.assert_close(grads[k], grad, rtol=1e-3, atol=3e-6)
-            p.grad = grads[k]
-        if dynamic and batch is batches[0]:
-            # The raw training ABI must retain the physical input contract and
-            # all gradients without importing TACE or the optional solver.
-            inputs = tmp_path / "standalone.pt"
-            gold = (
-                {k: expected[k].detach() for k in pred},
-                target.detach(),
-                {k: p.grad for k, p in ref_params.items()},
-            )
-            torch.save(((data, params, buffers), gold), inputs)
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    """
-import sys, torch
-sys.modules["tace"] = sys.modules["les"] = None
-from equivariantx_foundation.targets.aoti import load_training
-args, expected = torch.load(sys.argv[2], weights_only=True)
-step = load_training(sys.argv[1])
-torch.testing.assert_close(step(*args), expected, rtol=1e-3, atol=5e-6)
-""",
-                    str(path),
-                    str(inputs),
-                ],
-                check=True,
-            )
-        optim.step()
-        ref_optim.step()
-        for k, p in params.items():
-            torch.testing.assert_close(p, ref_params[k], rtol=1e-4, atol=3e-6)
-    with pytest.raises(ValueError, match="electric_field"):
-        step(data | {"electric_field": torch.ones(2, 3)}, params, buffers)
-    if device == "cpu":
-        with pytest.raises(RuntimeError, match="fully periodic"):
-            step(data | {"pbc": ~data["pbc"]}, params, buffers)
-    elif dynamic:
-        # An async CUDA assertion poisons its context. Exercise the checked
-        # standalone loader in separate processes, with neither host installed.
-        for bad in ("pbc", "lattice"):
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    """
-import sys, torch
-sys.modules["tace"] = sys.modules["les"] = None
-from equivariantx_foundation.targets.aoti import load_training
-(d,p,b), _ = torch.load(sys.argv[2],weights_only=True)
-k=sys.argv[3]
-d[k] = ~d[k] if k=="pbc" else -d[k]
-load_training(sys.argv[1])(d,p,b)
-torch.cuda.synchronize()
-""",
-                    str(path),
-                    str(inputs),
-                    bad,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            assert proc.returncode != 0 and "finite positive volume" in proc.stderr
-    with pytest.raises(ValueError, match="fully periodic"):
-        aoti.export_training(
-            model,
-            objective,
-            batch | {"lattice": -batch["lattice"]},
-            tmp_path / "bad.pt2",
-        )
-    with monkeypatch.context() as patch:
-        patch.setattr(torch.distributed, "is_initialized", lambda: True)
-        patch.setattr(torch.distributed, "get_world_size", lambda: 2)
-        with pytest.raises(ValueError, match="single-rank"):
-            step(data, params, buffers)
-        with pytest.raises(ValueError, match="single-rank"):
-            aoti.export_training(model, objective, batch, tmp_path / "bad.pt2")
-
-
 def test_export_node_energy_allows_one_or_more_structures():
     class Readout(torch.nn.Module):
         def forward(self, energy, batch, ptr):
@@ -2535,20 +2058,33 @@ def _magnetic_embedding_sample() -> dict[str, torch.Tensor]:
     }
 
 
-def test_aoti_charges_requires_total_charge_input():
+def test_aoti_charges_defaults_to_neutral_input():
     import inspect
 
     model = CompileTensorModel(_ChargeReadout()).eval()
     sample = _magnetic_embedding_sample()
     sample.pop("initial_noncollinear_magmoms")
 
-    with pytest.raises(KeyError, match="total_charge"):
-        model._input_keys(sample)
+    prepared = model.prepare_property_data(sample)
+    assert "total_charge" not in sample
+    torch.testing.assert_close(
+        prepared["total_charge"], torch.zeros(1, dtype=torch.float64)
+    )
+    assert model._input_keys(prepared)[-1] == "total_charge"
 
     input_keys = graph_aoti_input_keys(model)
     assert input_keys[-1] == "total_charge"
-    with pytest.raises(KeyError, match="total_charge"):
-        ensure_sample_inputs(dict(sample), input_keys, model)
+    exported_sample = dict(sample)
+    ensure_sample_inputs(exported_sample, input_keys, model)
+    torch.testing.assert_close(
+        exported_sample["total_charge"], prepared["total_charge"]
+    )
+    model.readout_fn.compile_backend = "eager"
+    neutral = model(sample)
+    explicit = model(dict(sample, total_charge=torch.zeros(1)))
+    torch.testing.assert_close(neutral["charges"], explicit["charges"])
+    torch.testing.assert_close(neutral["charges"].sum(), prepared["total_charge"].sum())
+    model._compiled_cache.clear()
 
     sample["total_charge"] = torch.tensor([1.5])
     assert model._input_keys(sample)[-1] == "total_charge"
@@ -2852,3 +2388,44 @@ def test_model_dtype_metadata(tmp_path, monkeypatch):
     assert restored.readout_fn.atomic_energy_layer.atomic_energy.dtype == torch.float64
     with pytest.raises(ValueError, match="FP64 geometry"):
         load_tace(path, device="mps")
+
+
+def test_compiled_les_switches_periodic_and_isolated_topology(monkeypatch):
+    from tace.models.adapter import TensorModel
+    from tace.models.spherical.tace import SphericalTACE
+
+    monkeypatch.setenv("TACE_USE_EQX", "0")
+    monkeypatch.setenv("TACE_USE_COMPILE", "0")
+    config = deepcopy(DEFAULT_MODEL_CONFIG)
+    config.update(
+        cutoff=3.0,
+        Lmax=1,
+        lmax=1,
+        mmax=1,
+        num_layers=1,
+        num_channel=2,
+        target_property=["energy", "forces", "stress"],
+        statistics=[
+            dict(atomic_numbers=[1], avg_num_neighbors=2.0, atomic_energy={1: -1.0})
+        ],
+    )
+    config["scale_shift"]["enable"] = False
+    config["long_range"]["les"] = dict(
+        enable=True, les_arguments=dict(use_dipole=True, use_quad=True)
+    )
+    model = CompileTensorModel(SphericalTACE(**config)).double().eval()
+    model.readout_fn.compile_backend = "eager"
+    for periodic, length in ((True, 4.3), (False, 4.7), (True, 5.1), (False, 5.3)):
+        data = _magnetic_embedding_sample()
+        data.pop("initial_noncollinear_magmoms")
+        data["lattice"] = torch.eye(3).unsqueeze(0).double() * length
+        data["pbc"] = torch.full((1, 3), periodic)
+        expected = TensorModel.forward(model, dict(data))
+        prepared = model.prepare_property_data(data)
+        prepared.pop("total_charge")
+        actual = model(prepared)
+        for key in ("energy", "forces", "stress"):
+            torch.testing.assert_close(
+                actual[key], expected[key], atol=1e-10, rtol=1e-9
+            )
+    assert len(model._compiled_cache) == 2

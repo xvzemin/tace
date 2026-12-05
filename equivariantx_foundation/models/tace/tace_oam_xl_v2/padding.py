@@ -24,6 +24,8 @@ class PaddedSphericalTACE(SphericalTACE):
         result["energy"] = node_energy.new_zeros((data["ptr"].numel() - 1,)).index_add(
             0, data["batch"], node_energy
         )
+        if result.get("les_energy") is not None:
+            result["energy"] = result["energy"] + result["les_energy"]
         return result
 
 

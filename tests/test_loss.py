@@ -1932,3 +1932,49 @@ def test_oam_linear_keeps_optimizer_role():
         routes = {id(p): g["use_muon"] for g in groups for p in g["params"]}
         assert all(routes[id(p)] for p in model.weight)
         assert not routes[id(model.bias)]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_muon_gram_width_buckets_preserve_independent_updates(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from types import MethodType
+
+    torch.manual_seed(82)
+    shapes = ((8, 17), (8, 31), (8, 2049), (25, 8), (3, 8, 19))
+    params = [torch.nn.Parameter(torch.randn(shape, device=device)) for shape in shapes]
+    reference = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    optimizer = HybridMuonOptimizer([{"params": params, "use_muon": True}], lr=0.003)
+    separate = HybridMuonOptimizer([{"params": reference, "use_muon": True}], lr=0.003)
+    process = HybridMuonOptimizer._process_merged_gram_buckets
+
+    def one_width(self, gram_buckets, **kwargs):
+        for key, entries in gram_buckets.items():
+            process(self, {key: entries}, **kwargs)
+
+    separate._process_merged_gram_buckets = MethodType(one_width, separate)
+    native = optimizer._get_gram_orthogonalizer()
+    work = []
+
+    def measured(value):
+        work.append(value.numel())
+        return native(value)
+
+    optimizer._gram_orthogonalizer = measured
+    for _ in range(3):
+        work.clear()
+        for p, expected in zip(params, reference):
+            p.grad = torch.randn_like(p)
+            expected.grad = p.grad.clone()
+        optimizer.step()
+        separate.step()
+        assert sum(work) < 2 * sum(p.numel() for p in params)
+        for p, expected in zip(params, reference):
+            # Gram iteration uses FP16; changing zero padding changes its rounding.
+            torch.testing.assert_close(p, expected, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(
+                optimizer.state[p]["momentum_buffer"],
+                separate.state[expected]["momentum_buffer"],
+                atol=0,
+                rtol=0,
+            )

@@ -59,7 +59,7 @@ DEFAULTS = {
 
 
 def architecture_mismatches(config):
-    """List fields outside the reduced ten-layer OAM-v2 architecture.
+    """List fields outside the supported ten-layer OAM-v2 architectures.
 
     Parameters
     ----------
@@ -76,14 +76,40 @@ def architecture_mismatches(config):
     >>> architecture_mismatches({})[:2]
     ['num_layers', 'num_channel']
     """
+    # The new ordered MACE contraction keeps the same E/F/S execution contract.
+    current = dict(ARCHITECTURE)
+    current.update(
+        {
+            "edge_embedding.type": "linear",
+            "edge_update.type": "element2",
+            "radial_basis.radial_basis": "j0",
+            "radial_basis.mlp_norm": None,
+            "radial_basis.bias": True,
+            "atomic_basis.num_hidden_channel": 64,
+            "atomic_basis.nonlinear": None,
+            "product_basis.type": "asymmetric_contraction",
+            "product_basis.num_hidden_channel": 256,
+            "product_basis.use_reduced_path": False,
+            "resnet.use_first_resnet": False,
+        }
+    )
+    model = config.get("product_basis", {}).get("type")
+    modern = model == "asymmetric_contraction" or (
+        model == "nl_cgtp" and config.get("edge_update", {}).get("type") == "element2"
+    )
+    if modern and model == "nl_cgtp":
+        current["product_basis.type"] = "nl_cgtp"
+    architecture = current if modern else ARCHITECTURE
     mismatches = []
-    for path, expected in ARCHITECTURE.items():
+    for path, expected in architecture.items():
         value = config
         for part in path.split("."):
             if not hasattr(value, "get") or part not in value:
                 value = DEFAULTS.get(path)
                 break
             value = value[part]
+        if path == "product_basis.correlation" and modern and value in (2, 3):
+            continue
         if path == "product_basis.type" or path.endswith(".num_hidden_channel"):
             names = (
                 (expected,)

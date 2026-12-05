@@ -3,7 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from contextvars import ContextVar
 from typing import Dict, Sequence, Union
 
 import torch
@@ -12,25 +11,6 @@ from ..adapter import TensorModel
 from ..lammps import AOTI_LAMMPS_GHOST_EXCHANGE, Graph
 from ..utils import compute_symmetric_displacement, stress_from_virials
 from .compile import compiled_call, trace_and_compile
-
-loading_frozen_graph = ContextVar("tace_loading_frozen_graph", default=False)
-
-LES_FIELD_OR_SPIN_KEYS = frozenset(
-    {
-        "electric_field",
-        "magnetic_field",
-        "initial_collinear_magmoms",
-        "initial_noncollinear_magmoms",
-        "initial_magmoms",
-    }
-)
-
-
-def valid_periodic_les_cell(pbc, lattice):
-    # Explicit 3x3 determinant: no CUDA LU synchronization in each inference.
-    a, b, c = lattice.unbind(dim=-2)
-    volume = (a * torch.linalg.cross(b, c, dim=-1)).sum(-1)
-    return pbc.all() & (torch.isfinite(volume) & (volume > 0)).all()
 
 
 class GraphTensorModel(TensorModel):
@@ -66,6 +46,12 @@ class GraphTensorModel(TensorModel):
                     "direct_hessian_edge_shifts",
                 ]
             )
+        if "les_modes" in data:
+            from ..les import LES_INPUTS
+
+            required.extend(LES_INPUTS)
+            if "total_charge" not in required:
+                required.append("total_charge")
         missing = [key for key in required if key not in data]
         if missing:
             raise KeyError(f"missing compile inputs: {missing}")
@@ -187,7 +173,12 @@ class CompileTensorModel(GraphTensorModel):
         data = self.prepare_property_data(data)
         input_keys = self._input_keys(data)
         output_keys = self._output_keys()
-        cache_key = (self.training, input_keys, output_keys)
+        les_contract = tuple(
+            (key, min(data[key].shape[0], 2))
+            for key in ("les_nodes", "les_modes", "les_atom", "les_pair_i")
+            if key in data
+        )
+        cache_key = (self.training, input_keys, output_keys, les_contract)
         cache = self._compiled_cache
         if cache_key not in cache:
             flat_model = FlatTorchModel(self, input_keys, output_keys)
@@ -242,12 +233,8 @@ class CompileTensorModel(GraphTensorModel):
 
     @classmethod
     def _validate_compile_properties(cls, readout_fn: torch.nn.Module) -> None:
-        if hasattr(readout_fn, "les"):
-            raise ValueError("TACE_USE_COMPILE does not support LES.")
-        long_range = getattr(readout_fn, "model_config", {}).get("long_range", {})
-        les_cfg = long_range.get("les", {})
-        if les_cfg.get("enable", False):
-            raise ValueError("TACE_USE_COMPILE does not support LES.")
+        if hasattr(readout_fn, "les") and readout_fn.les.les.compute_bec:
+            raise ValueError("TACE_USE_COMPILE does not support LES BEC output.")
         cls._validate_target_property(readout_fn.target_property)
 
     @classmethod
@@ -292,18 +279,9 @@ class FlatTorchModel(torch.nn.Module):
             model.flags.compute_noncollinear_magnetic_forces
         )
         self.training_mode = model.training
-        self.periodic_les = getattr(model, "_periodic_les_graph", False)
 
     def forward(self, *args: torch.Tensor) -> tuple[torch.Tensor, ...]:
         data = {key: value for key, value in zip(self.input_keys, args)}
-        # CUDA Inductor benchmarks its generated kernels on synthetic data.
-        # Testing cell values there can poison compilation with a device-side
-        # assert. The graph loader validates the same precondition before launch.
-        if self.periodic_les and data["lattice"].device.type == "cpu":
-            torch._assert_async(
-                valid_periodic_les_cell(data["pbc"], data["lattice"]),
-                "LES requires fully periodic finite cells with positive volume",
-            )
         graph = self._prepare_graph(data)
         output = self.readout_fn(data, graph)
         if (

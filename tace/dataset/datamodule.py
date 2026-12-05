@@ -650,7 +650,9 @@ class GraphDataModule(LightningDataModule):
             self.target_property, self.embedding_property, True
         )
         required = set(properties) | {f"{name}_weight" for name in properties}
-        missing = required - set(metadata["fields"])
+        missing = (
+            required - set(metadata["fields"]) - {"total_charge", "total_charge_weight"}
+        )
         if missing:
             raise ValueError(f"Graph shards lack required fields: {sorted(missing)}")
         # All stores are canonical graphs. Discard unrequested labels so PyG can

@@ -584,8 +584,17 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA execution")
-@pytest.mark.parametrize("topology", ["directed", "pairs", "empty"])
-def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, topology):
+@pytest.mark.parametrize(
+    "recipe,topology",
+    [
+        ("legacy", "directed"),
+        ("legacy", "pairs"),
+        ("legacy", "empty"),
+        ("current", "directed"),
+        ("current", "empty"),
+    ],
+)
+def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, recipe, topology):
     from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import ARCHITECTURE
     from equivariantx_foundation.models.tace.tace_oam_xl_v2.padding import pad_batch
     from equivariantx_foundation.models.tace.tace_oam_xl_v2.reciprocal import (
@@ -609,6 +618,32 @@ def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, topology):
             for part in parents:
                 target = target.setdefault(part, {})
             target[key] = deepcopy(value)
+        if recipe == "current":
+            config["edge_embedding"]["type"] = "linear"
+            config["edge_update"]["type"] = "element2"
+            config["radial_basis"].update(radial_basis="j0", mlp_norm=None, bias=True)
+            config["atomic_basis"].update(num_hidden_channel=64, nonlinear=None)
+            config["product_basis"].update(
+                type="nl_cgtp",
+                num_hidden_channel=256,
+                correlation=2,
+                use_reduced_path=False,
+            )
+            config["resnet"]["use_first_resnet"] = False
+            config["long_range"]["les"] = dict(
+                enable=True,
+                les_arguments=dict(
+                    use_charge_reference=True,
+                    use_charge_conservation=True,
+                    use_dipole=True,
+                    use_quad=True,
+                    use_induced_charge=True,
+                    use_induced_dipole=True,
+                    use_anisotropic_polarizability=True,
+                    make_kappa_positive=True,
+                    make_alpha_positive=True,
+                ),
+            )
         config.update(cutoff=6.0, max_neighbors=None, parity=None)
         config["scale_shift"].update(
             enable=True,
@@ -2403,3 +2438,190 @@ torch.testing.assert_close(split[0], 2*w[:, columns[0]])
 def test_oam_has_one_execution_contract():
     with pytest.raises(TypeError, match="radial_mode"):
         TACEOAMXLV2.from_tace(None, radial_mode="stream")
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("rows,channels", [(0, 3), (3, 3), (2, 32)])
+@pytest.mark.parametrize("correlation", [2, 3])
+def test_ordered_contraction_matches_cubic_paths_and_third_derivatives(
+    device, rows, channels, correlation
+):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    pytest.importorskip("tace")
+    from equivariantx.o3.generalized import HornerContraction
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.recursive import (
+        OrderedContraction,
+    )
+    from tace.models.spherical.symmetric_contraction import mace_couplings
+
+    torch.manual_seed(42)
+    irreps = o3.Irreps("0e + 1o + 2e")
+    entries, counts = mace_couplings(irreps, irreps, correlation)
+    backend = "cuda" if device == "cuda" else "torch"
+    expected = HornerContraction(entries, 9, 9, sum(counts), backend).to(
+        device=device, dtype=torch.float64
+    )
+    actual = OrderedContraction(irreps, irreps, channels, backend, correlation).to(
+        device=device, dtype=torch.float64
+    )
+    factors = tuple(
+        torch.randn(
+            rows, 9, channels, device=device, dtype=torch.float64, requires_grad=True
+        )
+        for _ in range(correlation)
+    )
+    weight = torch.randn(
+        rows,
+        sum(counts),
+        channels,
+        device=device,
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    a, b = actual(factors, weight), expected(factors, weight)
+    torch.testing.assert_close(a, b, atol=1e-11, rtol=1e-11)
+    for _ in range(3):
+        gradients = [
+            torch.autograd.grad(v.sum(), (*factors, weight), create_graph=True)
+            for v in (a, b)
+        ]
+        for x, y in zip(*gradients):
+            torch.testing.assert_close(x, y, atol=2e-10, rtol=2e-10)
+        seeds = [torch.randn_like(x) for x in gradients[0]]
+        a, b = [sum((x * s).sum() for x, s in zip(g, seeds)) for g in gradients]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("correlation", [2, 3])
+def test_ordered_contraction_compiled_mixed_gradients(correlation):
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.recursive import (
+        OrderedContraction,
+    )
+
+    module = (
+        OrderedContraction("0e + 1o", "0e + 1o", 3, correlation=correlation)
+        .cuda()
+        .double()
+    )
+    paths = module.aggregate.sizes[1]
+    values = [
+        torch.randn(3, 4, 3, device="cuda", dtype=torch.float64, requires_grad=True)
+        for _ in range(correlation)
+    ]
+    values.append(
+        torch.randn(3, paths, 3, device="cuda", dtype=torch.float64, requires_grad=True)
+    )
+
+    def compute(*values):
+        output = module(values[:-1], values[-1])
+        first = torch.autograd.grad(output.square().sum(), values, create_graph=True)
+        second = torch.autograd.grad(sum(x.square().sum() for x in first), values)
+        return output, *first, *second
+
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.program import (
+        fuse_gradient_sums,
+        prune_product_operands,
+    )
+
+    graph = make_fx(compute)(*values)
+    assert fuse_gradient_sums(graph.graph) > 0
+    assert prune_product_operands(graph.graph) > 0
+    graph.recompile()
+    compiled = torch.compile(graph, fullgraph=True)
+    for actual, expected in zip(compiled(*values), compute(*values)):
+        torch.testing.assert_close(actual, expected, atol=1e-8, rtol=1e-10)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_padded_latent_ewald_preserves_charge_energy_and_gradients(monkeypatch):
+    from tace.lightning.torch_model import create_model
+    from tace.models.adapter import TensorModel
+    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
+    from equivariantx_foundation.models.tace.tace_oam_xl_v2.padding import (
+        enable_padded_readout,
+        pad_batch,
+    )
+
+    for name, value in {"EQX": "1", "MATRIX_WEIGHT": "1", "COMPILE": "0"}.items():
+        monkeypatch.setenv(f"TACE_USE_{name}", value)
+    config = deepcopy(DEFAULT_MODEL_CONFIG)
+    config.update(
+        cutoff=6.0, num_layers=2, num_channel=4, mmax=1, Lmax=1, lmax=1, parity=None
+    )
+    config["target_property"] = ["energy", "forces", "stress"]
+    config["scale_shift"]["all_atoms"] = True
+    config["atomic_basis"].update(type="cgtp", num_hidden_channel=4)
+    config["product_basis"].update(
+        type="asymmetric_contraction", correlation=3, num_hidden_channel=4
+    )
+    config["long_range"]["les"] = dict(
+        enable=True,
+        les_arguments=dict(
+            use_charge_reference=True,
+            use_charge_conservation=True,
+            use_dipole=True,
+            use_quad=True,
+            use_induced_charge=True,
+            use_induced_dipole=True,
+            use_anisotropic_polarizability=True,
+            make_kappa_positive=True,
+            make_alpha_positive=True,
+        ),
+    )
+    stats = [
+        dict(
+            atomic_numbers=[1, 8],
+            atomic_energy={1: -1.0, 8: -2.0},
+            avg_num_neighbors=1.0,
+            rms_forces={1: 1.0, 8: 1.0},
+            mean_delta_energy_per_atom={1: 0.0, 8: 0.0},
+        )
+    ]
+    model = (
+        create_model(config, stats, ["energy", "forces", "stress"], [])
+        .double()
+        .cuda()
+        .train()
+    )
+    candidate = deepcopy(model)
+    enable_padded_readout(candidate.readout_fn)
+    data = dict(
+        positions=torch.tensor(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            device="cuda",
+            dtype=torch.float64,
+        ),
+        atomic_numbers=torch.tensor([1, 8, 1], device="cuda"),
+        edge_index=torch.tensor([[0, 1], [1, 0]], device="cuda"),
+        edge_shifts=torch.zeros(2, 3, device="cuda", dtype=torch.float64),
+        lattice=torch.stack((torch.eye(3) * 5, torch.eye(3) * 20)).double().cuda(),
+        pbc=torch.tensor([[True] * 3, [False] * 3], device="cuda"),
+        num_neighbors=torch.tensor([1, 1, 0], device="cuda"),
+        batch=torch.tensor([0, 0, 1], device="cuda"),
+        ptr=torch.tensor([0, 2, 3], device="cuda"),
+        total_charge=torch.tensor([0.2, 0.0], device="cuda", dtype=torch.float64),
+        fidelity_idx=torch.zeros(2, dtype=torch.long, device="cuda"),
+    )
+    expected = TensorModel.forward(model, data)
+    actual = TensorModel.forward(
+        candidate, pad_batch(data, 8, 8, cutoff=config["cutoff"])
+    )
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(
+            actual[key][: len(expected[key])], expected[key], atol=1e-10, rtol=1e-10
+        )
+    losses = [
+        out["energy"].sum()
+        + out["forces"].square().sum()
+        + out["stress"].square().sum()
+        for out in (expected, actual)
+    ]
+    gradients = [
+        torch.autograd.grad(loss, tuple(m.parameters()), allow_unused=True)
+        for loss, m in zip(losses, (model, candidate))
+    ]
+    for a, b in zip(*gradients):
+        assert (a is None) == (b is None)
+        if a is not None:
+            torch.testing.assert_close(a, b, atol=1e-9, rtol=1e-9)

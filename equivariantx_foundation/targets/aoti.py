@@ -138,8 +138,7 @@ def load(path, *, device_index=-1, replay_inputs=None):
 
     This flat tensor API does not reconstruct a TACE model or apply its graph
     input validation. For a frozen TACE graph, supply valid ``node_type``
-    indices in the exported element order. A periodic charge-only LES graph
-    requires all PBC flags to be true and finite cells with positive volume.
+    indices in the exported element order.
 
     Parameters
     ----------

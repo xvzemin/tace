@@ -91,6 +91,21 @@ class TensorModel(torch.nn.Module):
             value = data.get(key)
             if isinstance(value, torch.Tensor) and value.is_floating_point():
                 data[key] = value.to(dtype=DATA_DTYPE)
+        if not self.lmp and "total_charge" not in data:
+            data["total_charge"] = data["positions"].new_zeros(
+                data["ptr"].numel() - 1, dtype=DATA_DTYPE
+            )
+        if not self.lmp and hasattr(self.readout_fn, "les") and "les_modes" not in data:
+            nodes = torch.arange(int(data["ptr"][-1]), device=data["positions"].device)
+            data["les_nodes"] = nodes
+            data.update(
+                self.readout_fn.les.les.prepare(
+                    data["lattice"],
+                    data["batch"][nodes],
+                    data.get("pbc"),
+                    total_charge=data.get("total_charge"),
+                )
+            )
         if self.uses_reciprocal_weights():
             if not torch.compiler.is_compiling():
                 prepare_edge_pairs(data)
@@ -433,6 +448,9 @@ class TensorModel(torch.nn.Module):
 
     def get_embedding_property(self) -> list[str]:
         embedding_property = set(self.readout_fn.embedding_property)
+        les = getattr(getattr(self.readout_fn, "les", None), "les", None)
+        if les is not None and les.use_charge_conservation:
+            embedding_property.add("total_charge")
         for target in self.get_target_property():
             required = (
                 PROPERTIES[target]["must_be_with"]

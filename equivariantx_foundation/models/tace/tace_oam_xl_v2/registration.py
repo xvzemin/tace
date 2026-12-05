@@ -15,6 +15,7 @@ def register_runtime_ops():
         "edge",
         "packed_product",
         "product",
+        "recursive_kernel",
         "linear",
         "compressed",
         "parallel",

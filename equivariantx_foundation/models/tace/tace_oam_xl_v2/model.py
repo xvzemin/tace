@@ -218,6 +218,49 @@ def degree_projections(networks, radial):
     return result
 
 
+class OrderedNodeProduct(torch.nn.Module):
+    """Ordered contraction with one permutation and disjoint projection adjoints."""
+
+    def forward(self, node_feats, node_type, sc, batch):
+        from .layout_adjoint import ColumnSlices
+
+        layer = self.linear_up
+        blocks = ColumnSlices.apply(
+            node_feats, tuple(c * ir.dim for c, ir in layer.irreps_in)
+        )
+        pieces = [[] for _ in layer.irreps_out]
+        for matrix, instruction in zip(layer.weight, layer.linear.instructions):
+            ci, ir = layer.irreps_in[instruction.i_in]
+            co, _ = layer.irreps_out[instruction.i_out]
+            block = blocks[instruction.i_in].reshape(-1, ci, ir.dim).transpose(1, 2)
+            value = torch.matmul(
+                block, matrix.reshape(ci, co) * instruction.path_weight
+            )
+            pieces[instruction.i_out].append(value)
+        factors = [[] for _ in range(self.correlation)]
+        bias_offset = 0
+        for (co, ir), terms in zip(layer.irreps_out, pieces):
+            value = sum(terms[1:], terms[0])
+            if ir.is_scalar() and layer.bias is not None:
+                value = value + layer.bias[bias_offset : bias_offset + co]
+                bias_offset += co
+            widths = (self.num_hidden_channel,) * self.correlation
+            if ir.is_scalar():
+                widths += (self.num_paths * self.num_hidden_channel,)
+            values = ColumnSlices.apply(value, widths)
+            for index, part in enumerate(values[: self.correlation]):
+                factors[index].append(part)
+            if ir.is_scalar():
+                gate = values[-1].squeeze(1)
+        factors = [torch.cat(parts, dim=1) for parts in factors]
+        weights = (
+            self.gate(gate).unflatten(-1, (self.num_paths, self.num_hidden_channel))
+            / self.path_counts[:, None]
+        )
+        result = self.linear(self.reshape(self.product(factors, weights)))
+        return result if sc is None else result + sc
+
+
 class NodeProduct(torch.nn.Module):
     """Node product with directly projected invariant gates."""
 
@@ -327,30 +370,46 @@ class Representation(torch.nn.Module):
             )
             offset += mul
         attrs = torch.cat(sections, -1).to(nodes)
-        features = degree_projections(
-            [layer.edge_info for layer in self.interactions], basis
-        )
+        if self.element_path_groups:
+            features = degree_projections(
+                [layer.edge_info for layer in self.interactions], basis
+            )
+        else:
+            edge_features = self.edge_embedding(
+                nodes, node_type, basis, radial_index, cutoff.to(self.model_dtype)
+            )
+            if radial_map is not None:
+                edge_features = edge_features[radial_map]
+            features = [
+                inter.edge_info(
+                    update(nodes, node_type, edge_features, edge_index, message_cutoff)
+                )
+                for inter, update in zip(self.interactions, self.edge_updates)
+            ]
         source_types, target_types = (
             node_type[radial_index[0]],
             node_type[radial_index[1]],
         )
         compressed = (
-            radial_map is not None
+            bool(self.element_path_groups)
+            and radial_map is not None
             and os.environ.get("EQX_XL_COMPRESSED_RADIAL", "0") == "1"
         )
         descriptors, element_offsets = [], {}
         for index, (inter, product) in enumerate(zip(self.interactions, self.products)):
-            residual_ba = inter.resnetBA(nodes)
+            residual_ba = inter.resnetBA(nodes) if hasattr(inter, "resnetBA") else None
             if hasattr(inter, "norm1"):
                 nodes = inter.norm1(nodes)
             nodes = inter.linear_up(nodes)
-            group = self.element_path_groups[index]
-            if group not in element_offsets:
-                table = self.edge_embedding.layer_weights(index)
-                element_offsets[group] = table[source_types] + table[target_types]
-            weights = torch.add(features[index], element_offsets[group], alpha=0.5)
-            if radial_map is not None and not compressed:
-                weights = weights[radial_map]
+            weights = features[index]
+            if self.element_path_groups:
+                group = self.element_path_groups[index]
+                if group not in element_offsets:
+                    table = self.edge_embedding.layer_weights(index)
+                    element_offsets[group] = table[source_types] + table[target_types]
+                weights = torch.add(weights, element_offsets[group], alpha=0.5)
+                if radial_map is not None and not compressed:
+                    weights = weights[radial_map]
             from .edge import PACKED_EDGES, native_message
 
             message = native_message(
@@ -368,8 +427,11 @@ class Representation(torch.nn.Module):
                 else inter.linear_down(message)
             )
             message = inter.linear_nonlinearity(inter.nonlinearity(message))
-            message = residual_ba + message
-            residual_ab = inter.resnetAB(message)
+            if residual_ba is not None:
+                message = residual_ba + message
+            residual_ab = (
+                inter.resnetAB(message) if hasattr(inter, "resnetAB") else None
+            )
             if hasattr(inter, "norm2"):
                 message = inter.norm2(message)
             nodes = product(message, node_type, residual_ab, data["batch"])
@@ -386,7 +448,7 @@ class Representation(torch.nn.Module):
 
 
 def validate(source):
-    """Require the current reduced OAM-v2 model and its native module boundaries."""
+    """Require the supported OAM-v2 model and its native module boundaries."""
     if source.lmp or type(source.readout_fn).__name__ != "SphericalTACE":
         raise ValueError("OAM-v2 requires a SphericalTACE training adapter")
     config = source.readout_fn.model_config
@@ -403,8 +465,6 @@ def validate(source):
         or representation.uee_embeddings is not None
     ):
         raise ValueError("External-field embeddings are outside the OAM-v2 contract")
-    if config["long_range"]["les"]["enable"]:
-        raise ValueError("Long-range LES is outside the OAM-v2 contract")
     for module in source.modules():
         if (
             getattr(module, "use_lora", False)
@@ -433,17 +493,15 @@ def validate(source):
             raise ValueError(
                 "OAM-v2 requires CGTP interactions with identity residuals"
             )
-        if (
-            type(product).__name__ != "FullyConnectedAsymmetricContraction"
-            or product.correlation != 3
-            or not product.use_reduced_path
+        if type(product).__name__ not in (
+            "FullyConnectedAsymmetricContraction",
+            "AsymmetricContraction",
         ):
-            raise ValueError("OAM-v2 requires correlation=3 and use_reduced_path=true")
-        if (
-            type(update).__name__ != "IdentityEdgeUpdate"
-            or type(inter.edge_info).__name__ != "BatchMLPV2"
-        ):
-            raise ValueError("OAM-v2 requires unconditioned jn MLPV2 branches")
+            raise ValueError("Unsupported OAM-v2 product implementation")
+        if type(update).__name__ not in ("IdentityEdgeUpdate", "Element2EdgeUpdate"):
+            raise ValueError("Unsupported OAM-v2 edge update")
+        if type(inter.edge_info).__name__ not in ("BatchMLPV2", "MLPV2"):
+            raise ValueError("OAM-v2 requires MLPV2 radial branches")
         if type(inter.scatter_norm).__name__ != "CutoffScatterNorm":
             raise ValueError("OAM-v2 requires cutoff scatter normalization")
         if inter.rejector.eqx_tp is None:
@@ -459,7 +517,7 @@ def validate(source):
 
 
 class TACEOAMXLV2(torch.nn.Module):
-    """Execute the reduced CGTP OAM-v2 model with live training parameters.
+    """Execute the supported CGTP OAM-v2 models with live training parameters.
 
     Parameters
     ----------
@@ -485,7 +543,7 @@ class TACEOAMXLV2(torch.nn.Module):
         Parameters
         ----------
         model : torch.nn.Module
-            CUDA SphericalTACE adapter for the current reduced OAM-v2 architecture.
+            CUDA SphericalTACE adapter for the supported OAM-v2 architecture.
             Parameters must already use matrix storage.
 
         Returns
@@ -522,10 +580,11 @@ class TACEOAMXLV2(torch.nn.Module):
         lower(readout)
         representation = transplant(Representation, readout.representation)
         groups, representatives = [], {}
-        for layer in range(representation.num_layers):
-            index = getattr(representation.edge_embedding, f"path_index_{layer}")
-            key = None if index is None else tuple(index.cpu().tolist())
-            groups.append(representatives.setdefault(key, layer))
+        if type(representation.edge_embedding).__name__ == "ElementEdgeEmbedding":
+            for layer in range(representation.num_layers):
+                index = getattr(representation.edge_embedding, f"path_index_{layer}")
+                key = None if index is None else tuple(index.cpu().tolist())
+                groups.append(representatives.setdefault(key, layer))
         representation.element_path_groups = tuple(groups)
         convolutions = [inter.rejector.eqx_tp for inter in representation.interactions]
         if (
@@ -540,9 +599,43 @@ class TACEOAMXLV2(torch.nn.Module):
         ):
             raise ValueError("OAM-v2 requires shared regular harmonic entries")
         representation.products = torch.nn.ModuleList(
-            [transplant(NodeProduct, p) for p in representation.products]
+            [
+                transplant(OrderedNodeProduct, p)
+                if type(p).__name__ == "AsymmetricContraction"
+                else transplant(NodeProduct, p)
+                for p in representation.products
+            ]
         )
+        contractions = {}
         for product in representation.products:
+            if isinstance(product, OrderedNodeProduct):
+                from .recursive import OrderedContraction
+
+                inputs = o3.Irreps([(1, ir) for _, ir in product.irreps_hidden])
+                outputs = o3.Irreps([(1, ir) for _, ir in product.irreps_coefs_out])
+                key = (
+                    str(inputs),
+                    str(outputs),
+                    product.num_hidden_channel,
+                    product.correlation,
+                )
+                if key not in contractions:
+                    contractions[key] = OrderedContraction(
+                        inputs,
+                        outputs,
+                        product.num_hidden_channel,
+                        correlation=product.correlation,
+                    ).to(
+                        device=product.factor_index.device,
+                        dtype=product.product.w_0.dtype,
+                    )
+                product.product = contractions[key]
+                scalar_width = product.correlation * product.num_hidden_channel
+                if product.gate_slice.start != scalar_width:
+                    raise ValueError("Ordered gates must follow the scalar factors")
+                product.linear_up.normalize_weight = True
+                product.linear.normalize_weight = True
+                continue
             # The ordinary fused product normalizes weights before each GEMM.
             for linear in (product.linear_up, *product.coefs, product.linear):
                 linear.normalize_weight = True

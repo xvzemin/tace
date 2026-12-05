@@ -3,75 +3,31 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-import sys
 from typing import Any, Dict, List, Optional
 
 import torch
 
+from ..les import LatentMultipoleEwald
 from .basis_change import LESLatentAlphas, LESLatentQuads
 from .readout import build_scalar_readout, build_tensor_readout
 
-
-def is_periodic_charge_only_les(head: torch.nn.Module) -> bool:
-    """Whether the live head uses the reviewed field-free LES 0.2.0 charge solver.
-
-    This checks the head, not its enclosing model, graph boundary conditions or
-    any particular reciprocal-grid layout. It does not import optional LES for
-    non-LES models.
-    """
-    if type(head) is not TACELES:
-        return False
-    package = sys.modules.get("les")
-    if getattr(package, "__version__", None) != "0.2.0" or type(
-        head.les
-    ) is not getattr(package, "Les", None):
-        return False
-    from les.module import Ewald_vectorized
-
-    solver = head.les.ewald
-    return (
-        type(solver) is Ewald_vectorized
-        and head.les.is_periodic is True
-        and solver.is_periodic is True
-        and getattr(head.les, "geometry_precision", False)
-        and not any(
-            getattr(head.les, k, False)
-            for k in (
-                "compute_bec",
-                "use_atomwise",
-                "use_atomic_alpha",
-                "use_fixed_atomic_charges",
-                "use_epsilon_r_scaling",
-            )
-        )
-        and not solver.use_epsilon_r_scaling
-        and not any(
-            hasattr(head, k)
-            for k in (
-                "latent_dipoles_readouts",
-                "latent_quads_readouts",
-                "latent_kappas_readouts",
-                "latent_alphas_readout0s",
-                "latent_alphas_readout2s",
-            )
-        )
-        and not {
-            "_solve",
-            "_run_les",
-            "_les_options",
-            "_sum_readouts",
-            "_readout_latent_quantities",
-        }.intersection(vars(head))
-        and "compute_potential_triclinic" not in vars(solver)
-        and not any("forward" in vars(m) for m in (head, head.les, solver))
-        and not any(
-            m._forward_hooks
-            or m._forward_pre_hooks
-            or m._backward_hooks
-            or m._backward_pre_hooks
-            for m in head.modules()
-        )
-    )
+# Element reference data: ChengUCB/les FixedCharges (CC BY-NC 4.0).
+# https://github.com/ChengUCB/les/blob/35b971a650cf30adb84fef7138761e81aa47b3a2/src/les/module/fixedcharges.py
+# Z = 0 is a padding entry; the LES default normalization is 0.5.
+# fmt: off
+LES_TYPICAL_CHARGES = (
+    0,
+    1, 0,  # Z = 1..2
+    1, 2, 3, 4, -3, -2, -1, 0,  # Z = 3..10
+    1, 2, 3, 4, 5, -2, -1, 0,  # Z = 11..18
+    1, 2, 3, 4, 5, 3, 2, 2, 2, 2, 1, 2, 3, 4, 5, -2, -1, 0,  # Z = 19..36
+    1, 2, 3, 4, 5, 6, 7, 3, 3, 2, 1, 2, 3, 2, 3, -2, -1, 0,  # Z = 37..54
+    1, 2, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 2,  # Z = 55..70
+    3, 4, 5, 6, 7, 4, 3, 2, 1, 2, 1, 2, 3, 2, -1, 0,  # Z = 71..86
+    1, 2, 3, 4, 5, 6, 5, 4, 3, 3, 3, 3, 3, 3, 3, 2,  # Z = 87..102
+    3, 4, 5, 6, 7, 4, 3, 2, 1, 2, 3, 2, 3, 2, -1, 0,  # Z = 103..118
+)
+# fmt: on
 
 
 def required_les_irreps(les_arguments: Dict[str, Any]) -> List[str]:
@@ -89,8 +45,8 @@ def required_les_irreps(les_arguments: Dict[str, Any]) -> List[str]:
 class TACELES(torch.nn.Module):
     """Predict latent quantities with TACE readouts and pass them to LES."""
 
-    batch_external_field = True
     rank_two_dim = 5
+    float64_buffers = ("charge_reference",)
     scale = {
         "latent_charges": 0.1,
         "latent_dipoles": 0.1,
@@ -111,19 +67,50 @@ class TACELES(torch.nn.Module):
         use_alllayer: bool,
         parity: bool | None,
         irreps_in: List[Any],
+        atomic_numbers: Optional[torch.Tensor] = None,
     ) -> None:
         super().__init__()
-        try:
-            from les import Les
-        except ImportError as error:
-            raise ImportError(
-                "LES is required but could not be imported. "
-                "Please install the version of LES specified by TACE. "
-                "TACE guide: https://tace.readthedocs.io/en/latest/guide/les.html "
-                "LES repository: https://github.com/ChengUCB/les"
-            ) from error
-        self.les = Les(les_arguments=les_arguments)
-        self.les.geometry_precision = True
+        readout_options = {
+            "use_charge_reference",
+            "use_dipole",
+            "use_quad",
+            "use_induced_charge",
+            "use_induced_dipole",
+            "use_anisotropic_polarizability",
+            "make_alpha_positive",
+            "make_kappa_positive",
+        }
+        self.les = LatentMultipoleEwald(
+            **{
+                key: value
+                for key, value in les_arguments.items()
+                if key not in readout_options
+            }
+        )
+
+        use_charge_reference = les_arguments.get("use_charge_reference", False)
+        if not isinstance(use_charge_reference, bool):
+            raise TypeError(
+                "use_charge_reference must be bool; True uses the LES references"
+            )
+        reference = None
+        if use_charge_reference:
+            if atomic_numbers is None or len(atomic_numbers) != num_elements:
+                raise ValueError(
+                    "use_charge_reference requires the model's atomic_numbers"
+                )
+            numbers = torch.as_tensor(atomic_numbers, dtype=torch.long)
+            if bool(((numbers < 1) | (numbers >= len(LES_TYPICAL_CHARGES))).any()):
+                raise ValueError(
+                    "LES charge references cover atomic numbers 1 through 118"
+                )
+            reference = (
+                0.5
+                * torch.tensor(
+                    LES_TYPICAL_CHARGES, dtype=torch.float64, device=numbers.device
+                )[numbers]
+            )
+        self.register_buffer("charge_reference", reference)
 
         readout_kwargs = {
             "num_layers": num_layers,
@@ -295,111 +282,6 @@ class TACELES(torch.nn.Module):
             latent_kappas,
         )
 
-    def _les_options(self) -> Dict[str, Any]:
-        return {
-            "compute_energy": True,
-            "compute_bec": bool(getattr(self.les, "compute_bec", False)),
-            "bec_output_index": getattr(self.les, "bec_output_index", None),
-        }
-
-    def _solve(self, **kwargs) -> Dict[str, Optional[torch.Tensor]]:
-        return self.les(**kwargs)
-
-    def _run_les(
-        self,
-        *,
-        atomic_numbers: torch.Tensor,
-        latent_charges: torch.Tensor,
-        latent_dipoles: Optional[torch.Tensor],
-        latent_quads: Optional[torch.Tensor],
-        latent_alphas: Optional[torch.Tensor],
-        latent_kappas: Optional[torch.Tensor],
-        positions: torch.Tensor,
-        lattice: torch.Tensor,
-        batch: torch.Tensor,
-        external_field: Optional[torch.Tensor],
-    ) -> Dict[str, Optional[torch.Tensor]]:
-        common = self._les_options()
-        if external_field is None or not self.batch_external_field:
-            return self._solve(
-                atomic_numbers=atomic_numbers,
-                latent_charges=latent_charges,
-                latent_dipoles=latent_dipoles,
-                latent_quads=latent_quads,
-                latent_alphas=latent_alphas,
-                latent_kappas=latent_kappas,
-                positions=positions,
-                cell=lattice,
-                batch=batch,
-                e_ext=None if external_field is None else external_field[0],
-                **common,
-            )
-
-        split_common = dict(common)
-        split_common["compute_bec"] = False
-        graph_results: List[tuple[torch.Tensor, Dict[str, Optional[torch.Tensor]]]] = []
-        for graph_index in range(lattice.shape[0]):
-            mask = batch == graph_index
-            local_batch = torch.zeros(
-                int(mask.sum()), device=batch.device, dtype=torch.int64
-            )
-            result = self._solve(
-                atomic_numbers=atomic_numbers[mask],
-                latent_charges=latent_charges[mask],
-                latent_dipoles=(
-                    latent_dipoles[mask] if latent_dipoles is not None else None
-                ),
-                latent_quads=latent_quads[mask] if latent_quads is not None else None,
-                latent_alphas=(
-                    latent_alphas[mask] if latent_alphas is not None else None
-                ),
-                latent_kappas=(
-                    latent_kappas[mask] if latent_kappas is not None else None
-                ),
-                positions=positions[mask],
-                cell=lattice[graph_index : graph_index + 1],
-                batch=local_batch,
-                e_ext=external_field[graph_index],
-                **split_common,
-            )
-            graph_results.append((mask, result))
-
-        output: Dict[str, Optional[torch.Tensor]] = {}
-        output["E_lr"] = torch.cat(
-            [result["E_lr"] for _, result in graph_results], dim=0
-        )
-        for key in (
-            "latent_charges",
-            "latent_dipoles",
-            "latent_quads",
-            "latent_alphas",
-        ):
-            first = next(
-                (result[key] for _, result in graph_results if result[key] is not None),
-                None,
-            )
-            if first is None:
-                output[key] = None
-                continue
-            combined = first.new_empty((positions.shape[0], *first.shape[1:]))
-            for mask, result in graph_results:
-                value = result[key]
-                if value is not None:
-                    combined[mask] = value
-            output[key] = combined
-
-        output["BEC"] = None
-        if common["compute_bec"]:
-            output["BEC"] = self.les.bec(
-                q=output["latent_charges"],
-                u=output["latent_dipoles"],
-                r=positions,
-                cell=lattice,
-                batch=batch,
-                output_index=common["bec_output_index"],
-            )
-        return output
-
     def forward(
         self,
         *,
@@ -409,10 +291,14 @@ class TACELES(torch.nn.Module):
         positions: torch.Tensor,
         lattice: torch.Tensor,
         batch: torch.Tensor,
-        atomic_numbers: torch.Tensor,
         external_field: Optional[torch.Tensor] = None,
         pbc: Optional[torch.Tensor] = None,
+        total_charge: Optional[torch.Tensor] = None,
+        node_type: Optional[torch.Tensor] = None,
+        prepared: Optional[dict] = None,
     ) -> Dict[str, Optional[torch.Tensor]]:
+        if prepared is not None:
+            num_atoms_arange = prepared["les_nodes"]
         (
             latent_charges,
             latent_dipoles,
@@ -422,29 +308,41 @@ class TACELES(torch.nn.Module):
         ) = self._readout_latent_quantities(
             descriptors, node_fidelity, num_atoms_arange
         )
+        if self.charge_reference is not None:
+            if node_type is None:
+                raise ValueError(
+                    "node_type is required when use_charge_reference is enabled"
+                )
+            indices = node_type.index_select(0, num_atoms_arange)
+            latent_charges = latent_charges + self.charge_reference[indices]
+        base_positions = positions
         positions = positions.index_select(0, num_atoms_arange)
         batch = batch.index_select(0, num_atoms_arange)
-        atomic_numbers = atomic_numbers.index_select(0, num_atoms_arange)
-        if bool(getattr(self.les, "compute_bec", False)) and latent_dipoles is not None:
-            latent_dipoles = latent_dipoles + 0.0 * positions.sum()
-
-        lattice_les = lattice.clone()
-        if pbc is not None:
-            nonperiodic = ~pbc.to(torch.bool).any(dim=-1)
-            lattice_les[nonperiodic] = 0.0
-
-        result = self._run_les(
-            atomic_numbers=atomic_numbers,
+        result = self.les(
+            positions=positions,
+            cell=lattice,
+            pbc=pbc,
+            batch=batch,
+            total_charge=total_charge,
             latent_charges=latent_charges,
             latent_dipoles=latent_dipoles,
             latent_quads=latent_quads,
             latent_alphas=latent_alphas,
             latent_kappas=latent_kappas,
-            positions=positions,
-            lattice=lattice_les,
-            batch=batch,
-            external_field=external_field,
+            e_ext=external_field,
+            compute_bec=False,
+            prepared=prepared,
         )
+        if self.les.compute_bec:
+            result["BEC"] = self.les.born_effective_charges(
+                result["latent_charges"],
+                result["latent_dipoles"],
+                base_positions,
+                lattice,
+                batch,
+                self.les.boundaries(lattice, pbc),
+                num_atoms_arange,
+            )
         return {
             "les_energy": result["E_lr"],
             "les_latent_charges": result["latent_charges"],

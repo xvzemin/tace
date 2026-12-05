@@ -1,20 +1,50 @@
 TACE-LES: train long-range interactions
 =======================================
 
-Install the `LES implementation <https://github.com/ChengUCB/les>`__, then
-train with the `TACE-LES YAML <https://github.com/xvzemin/tace/blob/main/example/train/TACE-LES/tace-les.yaml>`__:
+TACE includes its own latent multipole Ewald solver; no additional LES package
+is required. Start with the
+`TACE-LES YAML <https://github.com/xvzemin/tace/blob/main/example/train/TACE-LES/tace-les.yaml>`__:
 
 .. code-block:: bash
 
-   pip install git+https://github.com/ChengUCB/les.git@v0.2.0
    cd example/train/TACE-LES
    tace-train -cn tace-les.yaml
 
-The configuration enables ``model.config.long_range.les.enable`` and inherits
-the BaTiO3 dataset from the base YAML. Keep energy in ``loss.loss_property``.
-The returned ``energy`` includes the long-range contribution (``les_energy``);
-``node_energy`` contains only the short-range part.
+The example inherits the BaTiO3 dataset from the base YAML. Keep energy in
+``loss.loss_property``. To include permanent multipoles and induced dipoles:
 
-For other labels and export restrictions see :doc:`/reference/les`.
-The equations and `LES paper <https://www.nature.com/articles/s41524-025-01577-7>`__
-are in :doc:`/concepts/les`.
+.. code-block:: yaml
+
+   model:
+     config:
+       long_range:
+         les:
+           enable: true
+           les_arguments:
+             sigma: 1.0
+             dl: 2.0
+             remove_self_interaction: true
+             use_dipole: true
+             use_quad: true
+             use_induced_dipole: true
+             use_anisotropic_polarizability: true
+
+Optional element reference charges and total-charge conservation are independent:
+
+.. code-block:: yaml
+
+   # Within model.config.long_range.les.les_arguments:
+   use_charge_reference: true # use the built-in LES element references
+   use_charge_conservation: true
+
+The reference is added to the charge readout before conservation. If a batch
+has no ``total_charge``, each structure is treated as neutral. When also using
+``use_induced_charge``, set ``make_kappa_positive: true``.
+
+The returned ``energy`` includes ``les_energy``; forces and stress differentiate
+the total energy. ``node_energy`` contains the short-range contribution only.
+Use ordinary ``tace-train``; the native solver is not yet supported by
+``tace-fast-train``, live compilation, or AOTI export.
+
+See :doc:`/reference/les` for options and output shapes, and
+:doc:`/concepts/les` for the underlying equations.

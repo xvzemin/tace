@@ -284,7 +284,9 @@ class SphericalTACE(torch.nn.Module):
 
         # === Long range ===
         if les_cfg["enable"]:
-            self.les = TACELES(les_arguments, **for_scalar_readout)
+            self.les = TACELES(
+                les_arguments, atomic_numbers=self.atomic_numbers, **for_scalar_readout
+            )
 
         # === Direct Dipolet ===
         if "direct_dipole" in self.target_property:
@@ -638,13 +640,11 @@ class SphericalTACE(torch.nn.Module):
                 positions=data["positions"],
                 lattice=graph.lattice,
                 batch=batch,
-                atomic_numbers=(
-                    data["atomic_numbers"]
-                    if "atomic_numbers" in data
-                    else self.atomic_numbers[graph.node_type]
-                ),
                 external_field=data.get("electric_field"),
                 pbc=data.get("pbc"),
+                total_charge=data.get("total_charge"),
+                node_type=graph.node_type,
+                prepared=data if "les_modes" in data else None,
             )
             LES_E = les_results["les_energy"]
             if LES_E is None:

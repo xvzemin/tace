@@ -2104,8 +2104,7 @@ def test_required_les_irreps_cover_direct_readouts():
     ) == {"0e", "1o", "2e"}
 
 
-def test_tace_les_reads_out_latent_quantities_and_passes_them_to_upstream():
-    pytest.importorskip("les")
+def test_tace_les_reads_out_latent_quantities():
     model = TACELES(
         {
             "use_dipole": True,
@@ -2126,7 +2125,6 @@ def test_tace_les_reads_out_latent_quantities_and_passes_them_to_upstream():
         irreps_in=[o3.Irreps("4x0e+3x1o+2x2e")],
     )
     configure_model_precision(model, torch.get_default_dtype())
-    assert model.batch_external_field
     assert model.scale == {
         "latent_charges": 0.1,
         "latent_dipoles": 0.1,
@@ -2152,7 +2150,6 @@ def test_tace_les_reads_out_latent_quantities_and_passes_them_to_upstream():
         positions=positions,
         lattice=torch.zeros(2, 3, 3, dtype=torch.float64),
         batch=torch.tensor([0, 0, 0, 1]),
-        atomic_numbers=torch.tensor([1, 8, 1, 8]),
         external_field=positions.new_tensor([[0.1, 0.0, 0.0], [0.0, 0.2, 0.0]]),
         pbc=torch.zeros(2, 3, dtype=torch.bool),
     )
@@ -2170,45 +2167,6 @@ def test_tace_les_reads_out_latent_quantities_and_passes_them_to_upstream():
         (positions, descriptors[0]),
     )
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
-
-
-def test_nonbatch_external_field_uses_first_graph_without_value_checks(monkeypatch):
-    pytest.importorskip("les")
-    model = TACELES(
-        {},
-        num_layers=1,
-        hidden_channel=[8],
-        bias=True,
-        num_elements=1,
-        num_fidelities=1,
-        use_alllayer=False,
-        parity=False,
-        irreps_in=[o3.Irreps("4x0e")],
-    )
-    model.batch_external_field = False
-    calls = []
-
-    def solve(**kwargs):
-        calls.append(kwargs)
-        return {}
-
-    monkeypatch.setattr(model, "_solve", solve)
-    external_field = torch.tensor([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
-    model._run_les(
-        atomic_numbers=torch.tensor([1, 1]),
-        latent_charges=torch.zeros(2),
-        latent_dipoles=None,
-        latent_quads=None,
-        latent_alphas=None,
-        latent_kappas=None,
-        positions=torch.zeros(2, 3),
-        lattice=torch.zeros(2, 3, 3),
-        batch=torch.tensor([0, 1]),
-        external_field=external_field,
-    )
-
-    assert len(calls) == 1
-    assert torch.equal(calls[0]["e_ext"], external_field[0])
 
 
 @pytest.mark.parametrize("num_graphs", [1, 2])
@@ -2263,3 +2221,172 @@ def test_periodic_graph_derivatives(num_graphs):
             torch.cat([g.flatten() for g in grads]) for grads in derivatives
         ]
         torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
+
+
+@pytest.mark.parametrize("charge_options", [False, True])
+@pytest.mark.parametrize("cartesian", [False, True])
+@pytest.mark.parametrize("eqx", [False, True])
+def test_native_les_model_training_and_reload(
+    cartesian, eqx, charge_options, tmp_path, monkeypatch
+):
+    """The ordinary E/F/S path trains all latent heads without the LES package."""
+    import sys
+
+    from tace.models.compile.aot import _frozen_graph_model, as_joint_export_model
+    from tace.models.les import LatentMultipoleEwald
+
+    monkeypatch.setitem(sys.modules, "les", None)
+    monkeypatch.setenv("TACE_USE_EQX", "1" if eqx else "0")
+    config = deepcopy(DEFAULT_MODEL_CONFIG)
+    if cartesian:
+        config["_target_"] = "tace.models.CartesianTACE"
+    config.update(num_layers=2, num_channel=3, Lmax=2, lmax=2, mmax=2, cutoff=3.5)
+    config["radial_basis"].update(hidden=[4], num_radial_basis=3)
+    config["readout_emlp"].update(hidden=[4])
+    config["scale_shift"]["enable"] = False
+    config["long_range"]["les"].update(enable=True)
+    config["long_range"]["les"]["les_arguments"].update(
+        use_dipole=True,
+        use_quad=True,
+        use_induced_charge=True,
+        use_induced_dipole=True,
+        use_anisotropic_polarizability=True,
+        make_alpha_positive=True,
+        make_kappa_positive=True,
+    )
+    if charge_options:
+        config["long_range"]["les"]["les_arguments"].update(
+            use_charge_conservation=True, use_charge_reference=True
+        )
+    targets = ["energy", "forces", "stress"]
+    config["target_property"] = targets
+    stats = [dict(atomic_numbers=[1], atomic_energy={1: 0.0}, avg_num_neighbors=3.0)]
+    model = create_model(config, stats, targets, [])
+    assert isinstance(model.readout_fn.les.les, LatentMultipoleEwald)
+    assert ("total_charge" in model.get_embedding_property()) == charge_options
+    data_config = {"model": {"config": config}, "loss": {"loss_property": targets}}
+    assert (
+        "total_charge" in quantity.get_embedding_property(data_config)
+    ) == charge_options
+    frames = [
+        Atoms(
+            "H2",
+            positions=[[0.2, 0.3, 0.4], [1.1, 0.8, 0.6]],
+            cell=[[4.5, 0, 0], [0.2, 4.8, 0], [0.1, -0.3, 5.1]],
+            pbc=True,
+        ),
+        Atoms("H", positions=[[10, 10, 10]], cell=[20] * 3, pbc=False),
+    ]
+    graphs = [
+        from_atoms(
+            build_element_lookup([1]),
+            frame,
+            3.5,
+            None,
+            KeySpecification.from_defaults(),
+            targets,
+            [],
+            training=False,
+            neighborlist_backend="ase",
+        )
+        for frame in frames
+    ]
+    batch = Batch.from_data_list(graphs).to_dict()
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+    before = {
+        name: p.detach().clone()
+        for name, p in model.named_parameters()
+        if "latent_" in name
+    }
+    for step in range(2):
+        if charge_options and step == 1:
+            batch["total_charge"] = torch.tensor([0.5, -0.1], dtype=DTYPE)
+        prediction = model(dict(batch))
+        if charge_options:
+            total = (
+                prediction["les_latent_charges"]
+                .new_zeros(2)
+                .index_add(0, batch["batch"], prediction["les_latent_charges"])
+            )
+            torch.testing.assert_close(
+                total,
+                batch.get("total_charge", total.new_zeros(2)),
+                atol=1e-12,
+                rtol=1e-11,
+            )
+        assert all(torch.isfinite(prediction[key]).all() for key in targets)
+        loss = sum(prediction[key].square().mean() for key in targets)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        grads = [p.grad for name, p in model.named_parameters() if "latent_" in name]
+        assert grads and all(g is not None and torch.isfinite(g).all() for g in grads)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
+        optimizer.step()
+    assert any(
+        not torch.equal(before[name], p)
+        for name, p in model.named_parameters()
+        if name in before
+    )
+    model.eval()
+    expected = model(dict(batch))
+    path = tmp_path / "les.pt"
+    export_tace(model, str(path))
+    loaded = load_tace(path, device="cpu")
+    loaded.eval()
+    actual = loaded(dict(batch))
+    for key in targets + ["les_latent_charges"]:
+        torch.testing.assert_close(actual[key], expected[key], atol=1e-7, rtol=1e-5)
+    if charge_options:
+        torch.testing.assert_close(
+            loaded.readout_fn.les.charge_reference,
+            torch.tensor([0.5], dtype=DTYPE),
+            atol=0,
+            rtol=0,
+        )
+    # New native LES is deliberately outside the current compiled ABI.
+    for build in (_frozen_graph_model, lambda m: as_joint_export_model(m, batch)):
+        with pytest.raises(ValueError, match="does not support LES"):
+            build(model)
+
+
+@pytest.mark.parametrize("conserve", [False, True])
+def test_les_element_charge_reference(conserve):
+    model = TACELES(
+        {"use_charge_reference": True, "use_charge_conservation": conserve},
+        num_layers=1,
+        hidden_channel=[4],
+        bias=True,
+        num_elements=3,
+        num_fidelities=1,
+        use_alllayer=False,
+        parity=True,
+        irreps_in=[o3.Irreps("2x0e")],
+        atomic_numbers=torch.tensor([8, 6, 1]),
+    )
+    configure_model_precision(model, torch.float32)
+    assert model.charge_reference.dtype == DTYPE
+    assert "charge_reference" in dict(model.named_buffers())
+    assert "charge_reference" not in dict(model.named_parameters())
+    descriptors = [torch.randn(4, 2, dtype=torch.float32)]
+    batch = torch.tensor([1, 0, 1, 0])
+    node_type = torch.tensor([0, 2, 1, 0])
+    raw = model._readout_latent_quantities(
+        descriptors, torch.zeros(4, dtype=torch.long), torch.arange(4)
+    )[0]
+    expected = raw + torch.tensor([-1.0, 0.5, 2.0, -1.0], dtype=DTYPE)
+    if conserve:
+        sums = expected.new_zeros(2).index_add(0, batch, expected)
+        expected = expected + ((expected.new_tensor([1.0, -1.0]) - sums) / 2)[batch]
+    output = model(
+        descriptors=descriptors,
+        node_fidelity=torch.zeros(4, dtype=torch.long),
+        num_atoms_arange=torch.arange(4),
+        positions=torch.randn(4, 3, dtype=DTYPE),
+        lattice=torch.zeros(2, 3, 3, dtype=DTYPE),
+        batch=batch,
+        node_type=node_type,
+        total_charge=torch.tensor([1.0, -1.0], dtype=DTYPE),
+    )
+    torch.testing.assert_close(
+        output["les_latent_charges"], expected, atol=1e-14, rtol=1e-13
+    )

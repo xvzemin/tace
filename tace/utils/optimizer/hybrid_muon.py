@@ -1301,9 +1301,9 @@ class HybridMuonOptimizer(Optimizer):
         The finished deltas are appended to ``out_params`` / ``out_deltas``;
         the caller applies every route's update as one multi-tensor kernel.
         """
-        # --- Group rectangular buckets by (min_dim, device, dtype) ---
+        # Bound column padding below 2x, including very wide readout matrices.
         super_buckets: dict[
-            tuple[int, torch.device, torch.dtype],
+            tuple[int, int, torch.device, torch.dtype],
             list[
                 tuple[
                     int,
@@ -1324,14 +1324,15 @@ class HybridMuonOptimizer(Optimizer):
         for (rows, cols, dev, dt), bucket_entries in gram_buckets.items():
             min_dim = min(rows, cols)
             transposed = rows > cols
-            sb_key = (min_dim, dev, dt)
+            width_bin = (max(rows, cols) - 1).bit_length()
+            sb_key = (min_dim, width_bin, dev, dt)
             if sb_key not in super_buckets:
                 super_buckets[sb_key] = []
             super_buckets[sb_key].append((rows, cols, transposed, bucket_entries))
 
         gram_orth = self._get_gram_orthogonalizer()
 
-        for (_min_dim, _dev, _dt), sub_list in super_buckets.items():
+        for (_min_dim, _width_bin, _dev, _dt), sub_list in super_buckets.items():
             # Find the maximum large-dimension across all sub-buckets.
             padded_max_dim = max(max(r, c) for r, c, _, _ in sub_list)
 

@@ -24,6 +24,7 @@ OPERANDS = {
     "eqx_oam_xl.compressed_edge.default": 4,
     "eqx_oam_xl.linear.default": 2,
     "eqx_oam_xl.packed_product.default": 2,
+    "eqx_oam_xl.recursive_product.default": 2,
 }
 
 
@@ -44,7 +45,10 @@ def selected_terms(node, slot):
     """Separate one adjoint output from the native program."""
     program = parse_metadata(node.args[1])
     selected, remaining, owners = [], [], set()
-    if str(node.target) == "eqx_oam_xl.packed_product.default":
+    if str(node.target) in (
+        "eqx_oam_xl.packed_product.default",
+        "eqx_oam_xl.recursive_product.default",
+    ):
         for mapping, role, index, required in program:
             if index == slot:
                 selected.append((mapping, role, index, required))
@@ -148,7 +152,10 @@ def fuse_gradient_sums(graph):
             continue
         selected, remaining, owners = selected_terms(first, first_slot)
         other_selected, _, other_owners = selected_terms(second, second_slot)
-        packed = str(first.target) == "eqx_oam_xl.packed_product.default"
+        packed = str(first.target) in (
+            "eqx_oam_xl.packed_product.default",
+            "eqx_oam_xl.recursive_product.default",
+        )
         linear = str(first.target) == "eqx_oam_xl.linear.default"
         allowed = (
             (bool(owners) and (owners <= {0, 1} or owners == {2}))
@@ -222,6 +229,52 @@ def fuse_gradient_sums(graph):
     return count
 
 
+def prune_product_operands(graph):
+    """Remove unused ordered-product inputs after adjoint fusion."""
+    count = 0
+    for node in graph.nodes:
+        if str(node.target) != "eqx_oam_xl.recursive_product.default":
+            continue
+        metadata, program, operands = node.args
+        terms = parse_metadata(program)
+        used = sorted(
+            {
+                index
+                for mapping, role, _, _ in terms
+                for axis, index in enumerate(mapping)
+                if axis != role
+            }
+        )
+        if not used or len(used) == len(operands):
+            continue
+        shape = str(operands[0].meta["val"].shape[0])
+        if any(str(operands[i].meta["val"].shape[0]) != shape for i in used):
+            continue
+        if shape != "1" and any(
+            str(operands[mapping[role]].meta["val"].shape[0]) == "1"
+            for mapping, role, _, _ in terms
+        ):
+            continue
+        pointers = {old: new for new, old in enumerate(used)}
+        remapped = tuple(
+            (
+                tuple(
+                    0 if axis == role else pointers[index]
+                    for axis, index in enumerate(mapping)
+                ),
+                role,
+                slot,
+                required,
+            )
+            for mapping, role, slot, required in terms
+        )
+        node.args = (metadata, repr(remapped), [operands[i] for i in used])
+        refresh_inputs(node)
+        count += len(operands) - len(used)
+    graph.lint()
+    return count
+
+
 class MixedGradientPass(CustomGraphPass):
     """Inductor hook with source-versioned cache identity."""
 
@@ -235,6 +288,10 @@ class MixedGradientPass(CustomGraphPass):
         validate_graph(graph)
         count = fuse_gradient_sums(graph)
         logging.info("TACE-OAM-XL-v2 fused %d mixed-gradient sums", count)
+        logging.info(
+            "TACE-OAM-XL-v2 removed %d unused product operands",
+            prune_product_operands(graph),
+        )
         if os.environ.get("EQX_XL_ORDERED_REDUCTIONS", "0") == "1":
             from .ordered_reductions import order_reductions
 
@@ -308,6 +365,8 @@ class MixedGradientPass(CustomGraphPass):
             Path(__file__).with_name("parallel.py").read_bytes(),
             Path(__file__).with_name("pipeline.py").read_bytes(),
         ]
+        sources.append(Path(__file__).with_name("recursive.py").read_bytes())
+        sources.append(Path(__file__).with_name("recursive_kernel.py").read_bytes())
         sources.append(Path(__file__).with_name("node_sweep.py").read_bytes())
         sources.append(Path(__file__).with_name("packed_fragments.py").read_bytes())
         sources.append(Path(__file__).with_name("ordered_reductions.py").read_bytes())

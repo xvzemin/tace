@@ -125,6 +125,11 @@ class CapturedTraining:
                 tuple(sorted(batch)),
                 min(batch["positions"].shape[0], 2),
                 min(batch["edge_index"].shape[1], 2),
+                tuple(
+                    (key, min(batch[key].shape[0], 2))
+                    for key in ("les_nodes", "les_modes", "les_atom", "les_pair_i")
+                    if key in batch
+                ),
             )
             if contract not in self.programs:
                 if self.programs:

@@ -1,11 +1,11 @@
 Long-range interactions with LES
 ================================
 
-TACE-LES augments a local energy with an electrostatic term. See the
+TACE-LES uses a native latent multipole Ewald solver to augment a local energy. See the
 `Latent Ewald summation paper <https://www.nature.com/articles/s41524-025-01577-7>`__
 and the `LES implementation <https://github.com/ChengUCB/les>`__.
-The theory overview below is reproduced from the upstream
-`How LES works guide <https://les.readthedocs.io/en/latest/theory.html>`__.
+The equations follow the
+`LES theory <https://les.readthedocs.io/en/latest/theory.html>`__.
 For a training example, see :doc:`/guide/les`.
 
 The problem

@@ -54,7 +54,7 @@ EXECUTION = {
 
 
 def matches_config(cfg):
-    """Match the current reduced OAM-v2 model and joint E/F/S training recipe."""
+    """Match the supported OAM-v2 model and joint E/F/S training recipe."""
     model = cfg.get("model", {}).get("config", {})
     if model.get("_target_") != "tace.models.SphericalTACE" or cfg.get(
         "finetune_from_model"
@@ -75,7 +75,6 @@ def matches_config(cfg):
         model.get("wrapper", {}).get("_target_", "tace.models.TensorModel")
         == "tace.models.TensorModel"
         and not model.get("dropout", {}).get("stochastic_depth")
-        and not model.get("long_range", {}).get("les", {}).get("enable")
         and not any(
             v.get("enable") for v in model.get("universal_embedding", {}).values()
         )

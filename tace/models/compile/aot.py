@@ -20,12 +20,10 @@ from tace.dataset.element import TorchElement
 from ..utils import prepare_direct_hessian_inputs
 from .compile import inductor_options, trace_to_fx
 from .wrapper import (
-    LES_FIELD_OR_SPIN_KEYS,
     CompileTensorModel,
     FlatLammpsModel,
     FlatTorchModel,
     GraphTensorModel,
-    valid_periodic_les_cell,
 )
 
 TACE_AOTI_FORMAT = "tace_graph_v1"
@@ -76,7 +74,6 @@ class AOTICompiledTensorModel(torch.nn.Module):
         super().__init__()
         self.compiled_model = compiled_model
         self.metadata = metadata
-        self.periodic_les = metadata.get("tace_periodic_les") == "charge_only_v1"
         self.input_keys = tuple(metadata_json(metadata, "tace_input_keys"))
         self.output_keys = tuple(metadata_json(metadata, "tace_output_keys"))
         self.exported_target_property = list(
@@ -110,8 +107,6 @@ class AOTICompiledTensorModel(torch.nn.Module):
     def forward(
         self, data: Dict[str, torch.Tensor]
     ) -> Dict[str, Union[torch.Tensor, None]]:
-        if self.periodic_les:
-            _validate_periodic_les_inputs(data)
         data = canonicalize_inputs(
             data,
             self.input_keys,
@@ -274,9 +269,6 @@ def export_aotinductor(
         sample_data = synthetic_graph_sample(compile_model)
     else:
         sample_data = {key: value for key, value in sample_data.items()}
-    periodic_les = getattr(compile_model, "_periodic_les_graph", False)
-    if periodic_les:
-        _validate_periodic_les_inputs(sample_data, sample=True)
     ensure_sample_inputs(sample_data, input_keys, compile_model)
 
     flat_model = FlatTorchModel(compile_model, input_keys, output_keys)
@@ -319,8 +311,6 @@ def export_aotinductor(
         output_keys,
         export_num_graphs=sample_data["ptr"].numel() - 1,
     )
-    if periodic_les:
-        metadata["tace_periodic_les"] = "charge_only_v1"
     if fixed_shapes:
         metadata["tace_fixed_inputs"] = json.dumps(
             [
@@ -466,127 +456,14 @@ def as_compile_tensor_model(model: torch.nn.Module) -> CompileTensorModel:
 
 
 def _frozen_graph_model(model):
-    """The live compiler and LAMMPS never receive the graph-only LES adapter."""
-    readout = getattr(model, "readout_fn", None)
-    if not hasattr(readout, "les"):
-        wrapped = as_compile_tensor_model(model)
-        CompileTensorModel._validate_compile_properties(wrapped.readout_fn)
-        return wrapped
-    return _periodic_les_graph_model(model)
+    wrapped = as_compile_tensor_model(model)
+    CompileTensorModel._validate_compile_properties(wrapped.readout_fn)
+    return wrapped
 
 
 def as_joint_export_model(model, sample):
-    """Build the explicit-gradient export adapter, never a live-compile exception."""
-    if not hasattr(getattr(model, "readout_fn", None), "les"):
-        return as_compile_tensor_model(model)
-    wrapped = _periodic_les_graph_model(model, joint=True)
-    device = model.readout_fn.atomic_numbers.device.type
-    if device not in ("cpu", "cuda") or (
-        torch.distributed.is_available()
-        and torch.distributed.is_initialized()
-        and torch.distributed.get_world_size() > 1
-    ):
-        raise ValueError(
-            "Periodic LES joint AOTI requires single-rank CPU or CUDA training."
-        )
-    _validate_periodic_les_inputs(sample, sample=True)
-    # Standalone loaders enforce these without importing TACE or the LES solver.
-    wrapped._joint_local_only = True
-    wrapped._joint_forbidden_inputs = LES_FIELD_OR_SPIN_KEYS
-    if device == "cuda":
-        wrapped._joint_serial_trace = True
-        wrapped._joint_positive_periodic_cell = ("pbc", "lattice")
-    return wrapped
-
-
-def _periodic_les_graph_model(model, *, joint=False):
-    from ..adapter import TensorModel
-    from ..cartesian.tace import CartesianTACE
-    from ..spherical.les import is_periodic_charge_only_les
-    from ..spherical.tace import SphericalTACE
-
-    readout = model.readout_fn
-    if joint and type(readout) is CartesianTACE:
-        raise ValueError(
-            "Cartesian periodic LES is supported for frozen inference, not joint training."
-        )
-    if type(model) is not TensorModel or type(readout) not in (
-        SphericalTACE,
-        CartesianTACE,
-    ):
-        raise ValueError(
-            "LES graph export requires a standard spherical or Cartesian TACE and TensorModel adapter."
-        )
-    config = readout.model_config
-    targets = set(model.get_target_property())
-    if not (
-        not any(
-            m._forward_hooks
-            or m._forward_pre_hooks
-            or m._backward_hooks
-            or m._backward_pre_hooks
-            or m._compiled_call_impl is not None
-            for m in model.modules()
-        )
-        # These adapter methods are replaced by the export wrapper; don't
-        # silently export the stock derivatives of a customized live model.
-        and not {
-            "forward",
-            "prepare_property_data",
-            "prepare_graph",
-            "first_derivative_fn",
-            "second_derivative_fn",
-        }.intersection(vars(model))
-        and not {"forward", "readout_fn"}.intersection(vars(readout))
-        and is_periodic_charge_only_les(readout.les)
-        and "energy" in targets
-        and targets <= {"energy", "forces", "stress"}
-        and not model.get_embedding_property()
-        and not config.get("embedding_property")
-        and not any(
-            v.get("enable", False)
-            for v in config.get("universal_embedding", {}).values()
-        )
-        and not readout.representation.use_magnetic_interaction
-        and not model.lmp
-    ):
-        raise ValueError(
-            "LES graph export requires a field-free, nonmagnetic TACE with a fixed periodic LES 0.2.0 charge-only solver and energy/forces/stress targets."
-        )
-    wrapped = GraphTensorModel(readout)
-    wrapped._periodic_les_graph = True
-    wrapped.reset_fidelity_idx(model.get_fidelity_idx())
-    # Share live state; preserve each child module's individual mode.
-    wrapped.training = model.training
-    return wrapped
-
-
-def _validate_periodic_les_inputs(data, *, sample=False):
-    if any(data.get(k) is not None for k in LES_FIELD_OR_SPIN_KEYS):
-        raise ValueError(
-            "LES graph export does not accept external fields or spin inputs."
-        )
-    pbc, cell, ptr = (data.get(k) for k in ("pbc", "lattice", "ptr"))
-    msg = "LES requires fully periodic finite cells with positive volume"
-    if not (
-        torch.is_tensor(ptr)
-        and ptr.ndim == 1
-        and ptr.numel() >= 2
-        and torch.is_tensor(cell)
-        and cell.is_floating_point()
-        and cell.shape == (ptr.numel() - 1, 3, 3)
-        and torch.is_tensor(pbc)
-        and pbc.dtype == torch.bool
-        and pbc.device == cell.device
-        and pbc.shape == (ptr.numel() - 1, 3)
-    ):
-        raise ValueError(msg + "; expected boolean pbc[G,3] and lattice[G,3,3].")
-    valid = valid_periodic_les_cell(pbc, cell.detach().to(torch.float64))
-    if sample or cell.device.type == "cpu":
-        if not bool(valid):
-            raise ValueError(msg)
-    else:
-        torch._assert_async(valid, msg)
+    """Build the explicit-gradient export adapter."""
+    return as_compile_tensor_model(model)
 
 
 def synthetic_graph_sample(model: CompileTensorModel) -> Dict[str, torch.Tensor]:
@@ -889,6 +766,10 @@ def canonicalize_inputs(
         prepare_edge_pairs(data)
     if direct_hessian_cutoff is not None:
         data = prepare_direct_hessian_inputs(data, direct_hessian_cutoff)
+    if "total_charge" in input_keys and "total_charge" not in data:
+        data["total_charge"] = data["positions"].new_zeros(
+            data["ptr"].numel() - 1, dtype=torch.float64
+        )
     if "fidelity_idx" in input_keys and "fidelity_idx" not in data:
         if "ptr" not in data:
             raise KeyError("missing TACE graph .pt2 inputs: ['ptr']")

@@ -665,6 +665,41 @@ def test_incompatible_completed_cache_fails_without_rebuilding(
     assert all(path.read_bytes() == value for path, value in original.items())
 
 
+@pytest.mark.parametrize("charged", [False, True])
+def test_cached_graphs_default_to_neutral_charge(tmp_path, monkeypatch, charged):
+    from tace.dataset.datamodule import load_cached_datamodule
+
+    cfg, keyspec, _ = _prebuilt_graph_store(tmp_path / "original", [1.0, 2.0])
+    source = GraphDatasetLMDB.from_directories(cfg["dataset"]["shard_dirs"], "train")
+    graphs = source.__getitems__([0, 1])
+    source.close()
+    if charged:
+        graphs[1]["total_charge"] = torch.tensor([1.5], dtype=torch.float64)
+    directory = tmp_path / "graphs"
+    write_graphs(
+        graphs,
+        [directory],
+        "train",
+        shard_size=1,
+        graph_config={"cutoff": 2.0, "max_neighbors": None},
+    ).close()
+    cfg["dataset"]["shard_dirs"] = [str(directory)]
+    original = file_snapshot(directory)
+    _forbid_graph_rebuild(monkeypatch)
+    module = load_cached_datamodule(cfg, ["energy"], ["total_charge"], keyspec)
+    batch = next(iter(module.train_dataloader()))
+    torch.testing.assert_close(
+        batch.total_charge,
+        torch.tensor([0.0, 1.5 if charged else 0.0], dtype=torch.float64),
+    )
+    torch.testing.assert_close(
+        batch.total_charge_weight,
+        torch.tensor([0.0, float(charged)], dtype=torch.float64),
+    )
+    module.train_dataset.close()
+    assert file_snapshot(directory) == original
+
+
 def test_completed_graph_reuse_ignores_raw_configuration(tmp_path, monkeypatch):
     from tace.dataset.datamodule import load_cached_datamodule
 

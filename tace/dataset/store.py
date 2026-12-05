@@ -487,19 +487,35 @@ class GraphDatasetLMDB(Dataset):
             )
         return index
 
+    def charge_defaults(self, graph):
+        """Fill requested charge inputs without modifying the stored graphs."""
+        if self.fields is not None:
+            if (
+                "total_charge_weight" in self.fields
+                and "total_charge_weight" not in graph
+            ):
+                graph["total_charge_weight"] = torch.tensor(
+                    [float("total_charge" in graph)], dtype=torch.float64
+                )
+            if "total_charge" in self.fields and "total_charge" not in graph:
+                graph["total_charge"] = torch.zeros(1, dtype=torch.float64)
+        return graph
+
     def _decode(self, value):
-        return decode_graph(value, self.fields)
+        return self.charge_defaults(decode_graph(value, self.fields))
 
     def _project(self, graph):
         if self.fields is None:
             return graph
-        return Data(
-            num_nodes=graph.num_nodes,
-            **{
-                name: value
-                for name, value in graph.items()
-                if name in self.fields and name != "num_nodes"
-            },
+        return self.charge_defaults(
+            Data(
+                num_nodes=graph.num_nodes,
+                **{
+                    name: value
+                    for name, value in graph.items()
+                    if name in self.fields and name != "num_nodes"
+                },
+            )
         )
 
     def _remember(self, index, graph):

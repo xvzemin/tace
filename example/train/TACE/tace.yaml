@@ -474,7 +474,7 @@ model:
         trainable: false # false: fixed ZBL; true: learn screening length, weights and decay rates
 
     long_range:
-      les: # for introduction to the arguments, see the official repo: https://github.com/ChengUCB/les
+      les:
         enable: false
         les_arguments:
           # Latent quantities predicted by TACE and evaluated by LES.
@@ -484,15 +484,14 @@ model:
           use_induced_dipole: false
           use_anisotropic_polarizability: false
 
-          # Ewald backend. See https://github.com/ChengUCB/les for all options.
+          # Gaussian multipole Ewald; cell-specific reciprocal modes.
           sigma: 1.0
           dl: 2.0
           remove_self_interaction: true
-          # null supports mixed boundary conditions but evaluates structures
-          # individually. true/false enables the vectorized fixed-grid path.
-          is_periodic: true # [null, true, false]
-          N_max: 10
-          use_epsilon_r_scaling: false
+          use_charge_reference: false # built-in LES element references, scaled by 0.5
+          use_charge_conservation: false # per-structure total_charge; absent means zero
+          # Used only if the input does not provide PBC flags.
+          is_periodic: null
 
     universal_embedding:
       electric_field:
