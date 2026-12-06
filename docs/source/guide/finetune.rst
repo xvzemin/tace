@@ -22,8 +22,10 @@ writes its own ``checkpoints_epoch/last.ckpt``.
 Freeze parameters or train low-rank adapters
 --------------------------------------------
 
-From the same run directory, generate a template for the **same starting
-model**:
+For a small dataset, freezing most weights or fitting adapters limits how
+much the pretrained model can change. Replay of pretraining data is not
+automatic. From the same run directory, generate the template for the
+**same starting model**:
 
 .. code-block:: bash
 
@@ -40,6 +42,10 @@ independent sections:
   For example, ``torchLinear: {r: 4, alpha: 8}`` requests rank 4 for that
   type. Remove types you do not want to adapt.
 
+The rank ``r`` sets the number of adapter channels; ``alpha`` scales their
+update. A starting range is ``r = 4–32`` and ``alpha`` between ``r`` and
+``2r``. Choose using held-out errors.
+
 Run the full fine-tuning command above. Check the log for the loaded
 fine-tuning config and, when using LoRA, the number of layers with adapters.
 To merge the trained adapters for inference:
@@ -54,10 +60,21 @@ unmerged checkpoint to continue training.
 Different elements or reference energies
 ----------------------------------------
 
-To keep only H, C and O, use
-``tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt``. To change
-elemental reference energies, set ``atomic_energy`` in
-``statistics_0.yaml`` (or the corresponding fidelity file) and run
-``tace-update -m HCO.pt -u atomic_energy`` from that directory. Use the
-resulting ``new_statistics.pt`` as your ``finetune_from_model``. See
-:doc:`scripts` for the other update options.
+For a dataset containing H, C and O, first keep just those elements:
+
+.. code-block:: bash
+
+   tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt
+
+To change the elemental energy baseline as well, put the new H, C and O
+reference energies in the ``atomic_energy`` mapping in ``statistics_0.yaml``.
+Use the same convention as your new labels. From that directory run:
+
+.. code-block:: bash
+
+   tace-update -m HCO.pt -u atomic_energy
+
+Use the resulting ``new_statistics.pt`` as ``finetune_from_model``, or
+``HCO.pt`` if you kept the original references. For multiple fidelities,
+use the corresponding ``statistics_<fidelity>.yaml``. See :doc:`scripts`
+for the other update options.

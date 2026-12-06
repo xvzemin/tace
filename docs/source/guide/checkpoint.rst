@@ -3,6 +3,9 @@
 Model files and export
 ======================
 
+Training writes a **checkpoint**. Export an **eager model** to share weights;
+compile that model only when you need a **target-specific inference package**.
+
 .. list-table::
    :header-rows: 1
 
@@ -26,9 +29,16 @@ Export from an existing checkpoint:
    tace-export-eval -m checkpoints_epoch/last.ckpt --backend state_dict -o model.pt
    tace-export-eval -m model.pt --backend aoti --device cuda -o model.pt2
 
-Keep the original ``.ckpt`` to resume training. Select device and precision
-before compiling. A CUDA ``.pt2`` cannot run on CPU; rebuild the package for
-a different target. :doc:`ase` and :doc:`torchSim` accept ``.pt2`` directly;
+Keep the original ``.ckpt`` to resume training, and keep ``model.pt`` to
+re-export later. Its config and modules must still be supported by the
+receiving TACE version. AOTI export requires PyTorch 2.13 or newer.
+Select device and precision before compiling; the OS, PyTorch/CUDA ABI and
+GPU architecture must be compatible with the deployment target. A CUDA
+``.pt2`` cannot run on CPU. :doc:`ase` and :doc:`torchSim` accept ``.pt2`` directly;
 :doc:`lammps` needs a separate ML-IAP loader. The ``full_model`` export
 serializes a Python object and depends on its original runtime; prefer
 ``state_dict`` for an editable copy.
+
+For transfer learning, ``tace-export-train -m checkpoints_epoch/last.ckpt
+-o transfer.pt`` writes editable weights without the previous optimizer.
+Use ``finetune_from_model=transfer.pt`` in :doc:`the new run <finetune>`.

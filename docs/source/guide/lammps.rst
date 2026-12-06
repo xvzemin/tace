@@ -43,8 +43,11 @@ Start on one GPU:
 
    lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.check
 
-Look for step 0, 288 atoms and finite potential energy and maximum force in
-the thermo output. ``run 0`` computes the forces without advancing the system.
+For this 288-atom cell and the released 7M weights, step 0 should give
+``PotEng`` ≈ −1986.38 eV and ``Fmax`` ≈ 0.26143 eV/Å (largest absolute
+force component). ``run 0`` computes the forces without advancing the system.
+The final ``0`` in ``pair_style`` disables lists centered on ghost atoms.
+Keep ``newton on`` for this ML-IAP input.
 Once this passes, adapt the supplied ``in.lmp`` for dynamics. Its original
 input includes a minimization and **two million MD steps**; change the
 model filename and run length before submitting it.
@@ -81,6 +84,17 @@ For supported regional distributed models, ``--backend eqx-regional-mpi``
 exports a dedicated ML-IAP loader. The FP32 ``eqx-foundation`` (capacity)
 and ``eqx-foundation-throughput`` loaders are **single-rank**, not MPI
 replacements. See the `Foundation backend reference <https://github.com/xvzemin/tace/tree/main/equivariantx_foundation>`__.
+
+.. dropdown:: Check MPI exchange with only one GPU
+
+   Two ranks can share one visible GPU for a correctness check with the eager
+   ML-IAP loader. ``-np 2`` sets the rank count; ``g 1`` sets the number of
+   visible GPUs on the node. Compare the step-0 energy and force with the
+   single-rank result above. This is not a two-GPU speed test.
+
+   .. code-block:: bash
+
+      CUDA_VISIBLE_DEVICES=0 mpirun -np 2 lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.check
 
 To deploy frozen radial weights, pass ``--conv-weights spline``, ``sample``
 or a YAML path when exporting the checkpoint. Alternatively, export a

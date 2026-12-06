@@ -1,12 +1,22 @@
 TACE documentation
 ==================
 
-TACE trains atomistic models to predict energies, forces and other physical
-properties. You can also use a released potential without fitting a model.
-:doc:`Install TACE <install/install>`, then choose a task:
+.. container:: tace-hero
+
+   .. rubric:: From atomic structure to energy and forces
+
+   TACE uses **atomic cluster expansion** with spherical or irreducible
+   Cartesian tensors. TECE also expands the environment of each edge. Use a
+   released potential on your structures, or train one from reference calculations.
+
+   :doc:`Install TACE <install/install>` · :doc:`Browse the tutorials <guide/guide>`
+
+What would you like to do?
+--------------------------
 
 .. grid:: 1 1 2 2
    :gutter: 2
+   :class-container: tace-cards
 
    .. grid-item-card:: :octicon:`graph;1em;sd-text-primary` Predict energy and forces
       :link: start/predict
@@ -32,8 +42,9 @@ properties. You can also use a released potential without fitting a model.
 
       Choose an ASE calculator, a TorchSim model or a LAMMPS ML-IAP loader.
 
-Already have a trained model? :doc:`Convert between spherical and Cartesian
-representations <guide/conversion>` or :doc:`export for inference <guide/acceleration>`.
+Already have a checkpoint? :doc:`Resume training <guide/training>`,
+:doc:`convert between spherical and Cartesian tensors <guide/conversion>` or
+:doc:`export for inference <guide/checkpoint>`.
 
 Documentation
 -------------

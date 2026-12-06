@@ -20,7 +20,22 @@ For this periodic cell ASE returns a total energy in eV, one force vector in
 eV/Å per atom, and six stress components in eV/Å³. For a multi-fidelity
 model, pass ``fidelity_idx`` to select the fitted head; the index must match
 the training data. Use the `ASE examples <https://github.com/xvzemin/tace/tree/main/example/ase>`__
-for relaxation, molecular vibrations and transition-state searches.
+for molecular vibrations and transition-state searches.
+
+.. dropdown:: Relax the atoms in a fixed cell
+
+   Starting from the calculator above, displace one atom in a conventional
+   Cu cell so the optimizer has a nonzero force to follow:
+
+   .. code-block:: python
+
+      from ase.optimize import BFGS
+
+      copper = bulk("Cu", cubic=True)
+      copper.positions[0, 0] += 0.05
+      copper.calc = atoms.calc
+      converged = BFGS(copper, logfile=None).run(fmax=0.02, steps=30)
+      print(converged)  # True when the largest atomic force is below 0.02 eV/Å
 
 .. _ase-neighbor-lists:
 

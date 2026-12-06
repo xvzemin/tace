@@ -56,6 +56,7 @@ _cart/
 !example/data/liquid-64.xyz
 !figures/arch.svg
 !docs/source/_static/acceleration.svg
+!docs/source/_static/silicon-cell.svg
 !docs/source/figures/diatom_Si-Si.png
 !docs/source/figures/horm_hessian.png
 !equivariantx/docs/source/_static/frames.svg

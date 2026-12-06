@@ -14,7 +14,7 @@ or irreducible Cartesian tensors, with an optional attention architecture.
 
 ## Documentation
 
-[Documentation](https://tace.readthedocs.io/en/latest/)
+[Documentation](https://tace.readthedocs.io)
 
 [Installation](docs/source/install/install.rst)
 

@@ -6,6 +6,27 @@ Pass a registered name directly to a calculator, ``load_tace`` or a CLI
 The `model collection <https://huggingface.co/xvzemin/tace-foundations>`__
 contains the weights and license.
 
+Model selection
+---------------
+
+Start with ``TACE-OAM-7M`` for the :doc:`CPU silicon example </start/predict>`.
+To compare architectures on OAM, keep the data family fixed and try
+``TACE-OAM-L`` or the edge-based ``TECE-OAM-RRA-1.0``. To compare a model
+before and after sAlex/MPtrj training, choose its matching ``OMat24`` and
+``OAM`` entries below.
+
+.. dropdown:: Reference measurements from v0.2.4
+
+   On a single 80 GB GPU, the `v0.2.4 EQX examples
+   <https://github.com/xvzemin/tace/blob/v0.2.4/docs/source/guide/foundation.rst#model-selection>`__
+   reported about 70,000 atoms for ``TACE-OMat24-7M``, 90,000 for
+   ``TACE-OMat24-L`` and 30,000 for ``TECE-OMat24-RRA-1.0``. These are not
+   limits for the current backend. Measure your own structure, neighbor
+   count and requested outputs with the :doc:`backend you will deploy <acceleration>`.
+
+   For the OAM TECE model, see the :download:`Matbench Discovery snapshot
+   from 8 July 2026 <../../../figures/matbench_tece_rra.png>` (CPS 0.908).
+
 Model Overview
 --------------
 

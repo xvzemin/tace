@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 211" role="img" aria-labelledby="title desc">
+  <title id="title">Silicon in the diamond structure</title>
+  <desc id="desc">An oblique view of a conventional silicon cell with its nearest-neighbor bonds.</desc>
+  <path d="M82 125L73 34 M82 125L22 170 M82 125L181 148 M73 34L13 79 M73 34L172 57 M22 170L13 79 M22 170L121 193 M13 79L112 102 M181 148L172 57 M181 148L121 193 M172 57L112 102 M121 193L112 102" stroke="#aabbef" stroke-width="1.1" stroke-dasharray="3 4" fill="none"/>
+  <path d="M89.5 119.25L82 125 M89.5 119.25L47.5 102 M89.5 119.25L127 91 M89.5 119.25L101.5 159 M55 96.25L13 79 M55 96.25L47.5 102 M55 96.25L67 136 M55 96.25L92.5 68 M134.5 85.25L172 57 M134.5 85.25L146.5 125 M134.5 85.25L127 91 M134.5 85.25L92.5 68 M109 153.25L121 193 M109 153.25L146.5 125 M109 153.25L67 136 M109 153.25L101.5 159" stroke="#90e3d7" stroke-width="2" stroke-linecap="round" fill="none"/>
+  <g fill="#d1def7">
+    <circle cx="82" cy="125" r="2.9"/>
+    <circle cx="73" cy="34" r="2.9"/>
+    <circle cx="22" cy="170" r="2.9"/>
+    <circle cx="13" cy="79" r="2.9"/>
+    <circle cx="181" cy="148" r="2.9"/>
+    <circle cx="172" cy="57" r="2.9"/>
+    <circle cx="121" cy="193" r="2.9"/>
+    <circle cx="112" cy="102" r="2.9"/>
+    <circle cx="47.5" cy="102" r="2.9"/>
+    <circle cx="146.5" cy="125" r="2.9"/>
+    <circle cx="127" cy="91" r="2.9"/>
+    <circle cx="67" cy="136" r="2.9"/>
+    <circle cx="101.5" cy="159" r="2.9"/>
+    <circle cx="92.5" cy="68" r="2.9"/>
+  </g>
+  <g fill="#aaf1e0" stroke="#263f60" stroke-width="1.3">
+    <circle cx="89.5" cy="119.25" r="4.6"/>
+    <circle cx="55" cy="96.25" r="4.6"/>
+    <circle cx="134.5" cy="85.25" r="4.6"/>
+    <circle cx="109" cy="153.25" r="4.6"/>
+  </g>
+</svg>

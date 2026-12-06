@@ -13,10 +13,16 @@ Use `TorchSim <https://torchsim.github.io/torch-sim/>`__ for batched atomistic s
     from torch_sim.io import atoms_to_state
     from tace.interface.torchsim import TACETorchSimCalc
 
-    calc = TACETorchSimCalc("TACE-OAM-L")
+    calc = TACETorchSimCalc("TACE-OAM-L", device="cpu", dtype="float32")
     state = atoms_to_state([bulk("Si"), bulk("Cu")], device=calc.device, dtype=calc.dtype)
     results = calc(state)
     energy, forces, stress = results["energy"], results["forces"], results["stress"]
+    print(energy.shape, forces.shape, stress.shape)
+
+Expect two total energies, three force vectors (two Si atoms and one Cu),
+and two stress tensors: ``(2,)``, ``(3, 3)``, ``(2, 3, 3)``. Use
+``device="cuda"`` for GPU batches. Set ``compute_stress=False`` when only
+energy and forces are needed.
 
 For a multi-fidelity model, set ``fidelity_idx`` on the calculator or pass
 an integer tensor of shape ``(n_systems,)`` in ``state.system_extras["fidelity_idx"]``.

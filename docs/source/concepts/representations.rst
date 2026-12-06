@@ -41,3 +41,31 @@ Spatial parity and time reversal distinguish different operations. A magnetic
 moment is an axial vector: spatial inversion leaves it unchanged, while time
 reversal flips its sign. The `mTACE paper <https://arxiv.org/abs/2608.16592>`__
 describes the parity conventions used by the magnetic models.
+
+For the local magnetic interaction, ``angular_basis.use_spin_orbit_coupling``
+selects the spin rotation rule. The following are symmetries of the energy
+by construction, not symmetries learned from augmented data:
+
+.. list-table::
+   :header-rows: 1
+
+   * - SOC
+     - ``parity``
+     - e3nn
+     - Guaranteed symmetry
+   * - On
+     - ``false``
+     - Standard
+     - :math:`SO(3)` (joint rotations)
+   * - On
+     - ``true``
+     - Standard
+     - :math:`O(3)`
+   * - On
+     - ``true``
+     - :ref:`Time-reversal build <install-time-reversal>`
+     - :math:`O(3)\times\mathbb Z_2^{\mathcal T}`
+   * - Off
+     - ``true``
+     - Either
+     - :math:`O(3)_{\mathrm{space}}\times SO(3)_{\mathrm{spin}}\times\mathbb Z_2^{\mathcal T}`

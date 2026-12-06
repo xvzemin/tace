@@ -42,9 +42,9 @@ the training config as shown in :doc:`/guide/data`.
            <div class="explorer-controls" hidden>
              <label>Frame <input type="range" min="0" step="1" value="0"></label>
              <label>View <select><option>Oblique</option><option>xy</option><option>xz</option><option>yz</option></select></label>
-             <div style="display:flex;flex-wrap:wrap;gap:1rem">
-               <svg viewBox="0 0 340 210" role="img" aria-label="Energy per atom versus maximum atomic force; select a point or use the frame control" style="flex:1 1 250px;min-width:0"></svg>
-               <svg viewBox="0 0 260 210" role="img" aria-label="Projected atoms and reference force arrows for the selected structure" style="flex:1 1 220px;min-width:0"></svg>
+             <div class="tace-explorer-plots">
+               <svg viewBox="0 0 340 210" role="img" aria-label="Energy per atom versus maximum atomic force; select a point or use the frame control"></svg>
+               <svg viewBox="0 0 260 210" role="img" aria-label="Projected atoms and reference force arrows for the selected structure"></svg>
              </div>
            </div>
          </div>

@@ -8,6 +8,7 @@ choosing an installation below.
 
 .. grid:: 1 1 2 2
    :gutter: 2
+   :class-container: tace-cards
 
    .. grid-item-card:: Install TACE
       :link: install-core
@@ -47,9 +48,9 @@ work, but the full range of acceleration options is generally unavailable.
 require CUDA. Other GPU backends, including Apple MPS and AMD ROCm, are not
 guaranteed to work.
 
-**Software:** TACE v0.2.5 and later require Python 3.10 or newer and support
-PyTorch versions newer than 2.4. We recommend **PyTorch 2.13 or later**,
-which can substantially speed up training and inference.
+**Software:** TACE v0.2.5 requires Python 3.10 or newer and PyTorch 2.4 or
+newer. Use **PyTorch 2.13 or later** for :ref:`AOTInductor inference
+packages <tace-export-tutorial>`.
 
 .. _install-core:
 
@@ -285,6 +286,8 @@ Latent Ewald Summation (LES)
 
 TACE includes a native latent multipole Ewald solver. No additional package
 is required; see :doc:`TACE-LES </guide/les>`.
+
+.. _install-time-reversal:
 
 Time-reversal e3nn (T-e3nn)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

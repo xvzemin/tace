@@ -68,6 +68,7 @@ html_theme_options = {
 }
 html_show_sourcelink = False
 html_static_path = ["_static"]
+html_css_files = ["tutorials.css"]
 html_logo = "../../figures/logo.svg"
 html_favicon = html_logo
 

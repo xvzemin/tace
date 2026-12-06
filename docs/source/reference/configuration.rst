@@ -5,6 +5,19 @@ The `base training configuration <https://github.com/xvzemin/tace/blob/main/exam
 is the starting point for all examples. To inspect a composed configuration
 without starting training, run ``tace-train -cn tace.yaml --cfg job``.
 
+Where to make a change:
+
+* **Inputs and targets:** :doc:`/guide/details/dataset` sets files, splits,
+  keys and batch sizes. :doc:`/guide/details/loss` defines what is fitted;
+  :doc:`/guide/details/metric` defines the combined validation score.
+* **Model and optimization:** :doc:`/guide/details/model` selects the
+  architecture. Set learning rate and decay in :doc:`/guide/details/optimizer`,
+  and their schedule in :doc:`/guide/details/scheduler`.
+* **Run and outputs:** :doc:`/guide/details/trainer` sets devices and epochs.
+  :doc:`/guide/details/callbacks` controls checkpointing; :doc:`/guide/details/logger`
+  controls metric logging. Use :doc:`/guide/details/defaults` to inherit
+  any of these settings.
+
 .. toctree::
    :maxdepth: 1
 

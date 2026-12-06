@@ -10,13 +10,20 @@ copy a YAML, update any data paths relative to its new location.
 Start a run
 -----------
 
-In the directory containing your YAML, inspect the composed configuration
-before allocating a GPU. Remove ``--cfg job`` to start training:
+You need two inputs: a YAML and labeled training structures. A separate
+validation file is optional when you set ``dataset.valid_ratio``; a test
+set is optional and is not used to fit weights. In the directory containing
+your YAML, preview the configuration, then train:
 
 .. code-block:: bash
 
    tace-train -cn tace.yaml --cfg job
    tace-train -cn tace.yaml
+
+To change just the learning rate, for example, append ``optimizer.lr=0.001``
+to the second command. To keep that change, put it in a small YAML that
+:doc:`inherits the base <details/defaults>`. Use ``null`` for an unset value,
+not the string ``"None"``.
 
 The `standard TACE example <https://github.com/xvzemin/tace/blob/main/example/train/TACE/tace.yaml>`__
 produces the following files:
@@ -36,6 +43,14 @@ produces the following files:
      - Select a checkpoint by its validation metrics. ``last.ckpt`` is the latest, not necessarily the best.
    * - ``lightning_logs/`` (default logger)
      - Follow training and validation loss and errors across epochs.
+   * - ``outputs/``
+     - Find Hydra's run log and configuration snapshot.
+
+.. tip::
+
+   TACE reuses existing ``statistics_<fidelity>.yaml`` files in the run
+   directory. Keep them when resuming the same experiment. For a different
+   dataset or reference-energy convention, start in a fresh directory.
 
 .. _resume-training:
 

@@ -1,7 +1,12 @@
 Predict energy and forces
 =========================
 
-With :doc:`TACE installed </install/install>`, run:
+.. rst-class:: tace-trail
+
+   Silicon · released TACE-OAM-7M weights · CPU
+
+With :doc:`TACE installed </install/install>`, make a two-atom diamond cell
+and attach the calculator:
 
 .. code-block:: python
 
@@ -13,7 +18,15 @@ With :doc:`TACE installed </install/install>`, run:
    print(atoms.get_potential_energy())  # eV for the cell
    print(atoms.get_forces().shape)      # (2, 3)
 
-The first call downloads the model if it is not cached. For your own trained
-weights, replace the model name with the path to the file.
-See :doc:`/guide/foundation` for available models or :doc:`/guide/ase` to use
-the calculator in a simulation.
+The first call downloads the weights if they are not cached. Expect about
+**−10.82 eV for the two atoms together**. The forces are near zero in this
+symmetric structure. To see a nonzero force, displace one atom in the same cell:
+
+.. code-block:: python
+
+   atoms.positions[0, 0] += 0.05       # Å
+   print(atoms.get_forces()[0, 0])     # about -0.66 eV/Å
+
+To use :doc:`your own checkpoint <train>`, replace the model name with its
+file path. See :doc:`/guide/foundation` for other released weights or
+:doc:`/guide/ase` for relaxation and dynamics.
