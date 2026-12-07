@@ -47,12 +47,17 @@ def xl_training_recipe():
     return cfg
 
 
-def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
+@pytest.mark.parametrize("first_pre_norm", [None, False, True])
+def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pre_norm):
     from tace.scripts import train_fast, train_oamv2
 
     for name in train_oamv2.EXECUTION:
         monkeypatch.delenv(name, raising=False)
     cfg = xl_training_recipe
+    if first_pre_norm is None:
+        del cfg.model.config.layer_norm.use_first_pre_norm
+    else:
+        cfg.model.config.layer_norm.use_first_pre_norm = first_pre_norm
     original = OmegaConf.to_container(cfg)
     assert train_fast.select_schedule(cfg) == "oam_v2"
     assert OmegaConf.to_container(cfg) == original
@@ -83,6 +88,10 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
         ("model.config.num_layers", 8),
         ("model.config.num_channel", 256),
         ("model.config.radial_basis.radial_basis", "j0"),
+        ("model.config.radial_basis.bias", 0),
+        ("model.config.resnet.use_first_resnet", 1),
+        ("model.config.layer_norm.use_first_pre_norm", "false"),
+        ("model.config.layer_norm.use_first_pre_norm", 0),
         ("model.config.dropout.stochastic_depth", 0.1),
         ("optimizer._target_", "torch.optim.AdamW"),
         ("loss.loss_function_name.1", "mse_forces"),
@@ -105,6 +114,69 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
         monkeypatch.setenv(name, "0")
         cfg.misc.env[name] = "0"
     assert train_fast.select_schedule(cfg) == "oam_v2"
+
+
+@pytest.mark.parametrize(
+    "channels,bias,product_channels,readout",
+    [(128, True, 256, [512]), (256, False, None, [1024]), (256, True, 256, [1024])],
+)
+@pytest.mark.parametrize("first_resnet", [None, False, True])
+@pytest.mark.parametrize("first_pre_norm", [None, False, True])
+def test_fast_train_current_architecture(
+    xl_training_recipe,
+    monkeypatch,
+    channels,
+    bias,
+    product_channels,
+    readout,
+    first_resnet,
+    first_pre_norm,
+):
+    from tace.scripts import train_fast, train_oamv2
+
+    for name in train_oamv2.EXECUTION:
+        monkeypatch.delenv(name, raising=False)
+    cfg = xl_training_recipe
+    updates = {
+        "num_channel": channels,
+        "edge_embedding.type": "linear",
+        "edge_update.type": "element2",
+        "radial_basis.radial_basis": "j0",
+        "radial_basis.mlp_norm": None,
+        "radial_basis.bias": bias,
+        "atomic_basis.num_hidden_channel": 64,
+        "atomic_basis.nonlinear": None,
+        "product_basis.num_hidden_channel": product_channels,
+        "product_basis.correlation": 2,
+        "product_basis.use_reduced_path": False,
+        "resnet.use_first_resnet": first_resnet,
+        "layer_norm.use_first_pre_norm": first_pre_norm,
+        "layer_norm.eps": 0.1,
+        "readout_emlp.hidden": readout,
+        "short_range.two_body_energy.enable": True,
+    }
+    for path, value in updates.items():
+        OmegaConf.update(cfg.model.config, path, value, force_add=True)
+    if first_resnet is None:
+        del cfg.model.config.resnet.use_first_resnet
+    if first_pre_norm is None:
+        del cfg.model.config.layer_norm.use_first_pre_norm
+    original = OmegaConf.to_container(cfg)
+    assert train_fast.select_schedule(cfg) == "oam_v2"
+    assert OmegaConf.to_container(cfg) == original
+    for key, value in (
+        ("num_channel", 0),
+        ("radial_basis.bias", "false"),
+        ("radial_basis.bias", 1),
+        ("resnet.use_first_resnet", "false"),
+        ("resnet.use_first_resnet", 0),
+        ("layer_norm.use_first_pre_norm", "false"),
+        ("layer_norm.use_first_pre_norm", 0),
+        ("readout_emlp.hidden", [0]),
+    ):
+        invalid = OmegaConf.create(original)
+        OmegaConf.update(invalid.model.config, key, value)
+        assert train_fast.select_schedule(invalid) == "atomfuse"
 
 
 @pytest.mark.parametrize("preserve_existing", [False, True])
@@ -375,6 +447,7 @@ with patch('atomfuse.registry.require_cuda'), patch('torch.cuda.set_device') as 
 def test_fast_train_fixes_acceleration_flags(monkeypatch, xl_training_recipe, schedule):
     from tace.scripts import train, train_fast, train_oamv2
 
+    monkeypatch.setattr(os, "environ", dict(os.environ))
     cfg = xl_training_recipe
     cfg.fast_schedule = schedule
     for key in train_fast.FIXED_ENVIRONMENT:

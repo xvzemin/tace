@@ -53,6 +53,7 @@ DEFAULTS = {
     "atomic_basis.l1l2": None,
     "atomic_basis.nonlinear": "gate",
     "product_basis.l1l2": None,
+    "resnet.use_first_resnet": False,
     "layer_norm.use_first_pre_norm": False,
     "readout_emlp.use_alllayer": False,
 }
@@ -111,13 +112,35 @@ def architecture_mismatches(config):
                 value = DEFAULTS.get(path)
                 break
             value = value[part]
-        if path == "product_basis.correlation" and modern and value in (2, 3):
+        if isinstance(expected, bool):
+            configurable = path == "layer_norm.use_first_pre_norm" or (
+                modern and path in ("radial_basis.bias", "resnet.use_first_resnet")
+            )
+            if not isinstance(value, bool) or (not configurable and value != expected):
+                mismatches.append(path)
             continue
+        if modern:
+            if path == "num_channel" and type(value) is int and value > 0:
+                continue
+            if (
+                path == "readout_emlp.hidden"
+                and isinstance(value, Sequence)
+                and not isinstance(value, str)
+                and value
+                and all(type(width) is int and width > 0 for width in value)
+            ):
+                continue
+            if path == "product_basis.correlation" and value in (2, 3):
+                continue
         if path == "product_basis.type" or path.endswith(".num_hidden_channel"):
             names = (
                 (expected,)
                 if path == "product_basis.type"
-                else (expected, ARCHITECTURE["num_channel"])
+                else (
+                    (expected, config.get("num_channel"), None)
+                    if modern
+                    else (expected, ARCHITECTURE["num_channel"])
+                )
             )
             if value in names or (
                 isinstance(value, Sequence)

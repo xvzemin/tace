@@ -9,6 +9,9 @@ import torch
 
 from tace.utils.torch_scatter import scatter_sum
 
+from .linear import torchLinear
+from .radial import C3PolynomialCutoff, GaussianBasis
+
 
 def format_list(obj, ndigits=4):
     if isinstance(obj, int):
@@ -21,7 +24,7 @@ def format_list(obj, ndigits=4):
         return str(obj)
 
 
-class AtomicEnergy(torch.nn.Module):
+class OneBodyEnergy(torch.nn.Module):
     """Look up element- and fidelity-dependent atomic reference energies.
 
     Parameters
@@ -34,8 +37,8 @@ class AtomicEnergy(torch.nn.Module):
     Examples
     --------
     >>> import torch
-    >>> from tace.models.blocks import AtomicEnergy
-    >>> reference = AtomicEnergy([{1: -0.5, 8: -2.0}], [1, 8])
+    >>> from tace.models.blocks import OneBodyEnergy
+    >>> reference = OneBodyEnergy([{1: -0.5, 8: -2.0}], [1, 8])
     >>> reference(torch.tensor([1, 0])).shape
     torch.Size([2, 1])
     """
@@ -79,6 +82,81 @@ class AtomicEnergy(torch.nn.Module):
         s += "  }\n"
         s += ")"
         return s
+
+
+class TwoBodyEnergy(torch.nn.Module):
+    """Learn a distance-dependent pair energy from shared element embeddings.
+
+    Parameters
+    ----------
+    in_features : int
+        Width of the scalar element embedding.
+    cutoff : float
+        Pair cutoff in angstroms, greater than the 1 Å switching width.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from tace.models.blocks import TwoBodyEnergy
+    >>> pair = TwoBodyEnergy(8, 6.0)
+    >>> pair(torch.tensor([1.4, 1.4]), torch.randn(2, 8),
+    ...      torch.tensor([[0, 1], [1, 0]]), torch.tensor([0, 1])).shape
+    torch.Size([2])
+    """
+
+    def __init__(self, in_features: int, cutoff: float):
+        super().__init__()
+        if cutoff <= 1.0:
+            raise ValueError("TwoBodyEnergy requires cutoff > 1 Å.")
+        self.cutoff = float(cutoff)
+        self.radial_basis = GaussianBasis(cutoff, num_basis=16, width=1.0)
+        self.radial_basis.geometry_precision = True
+        self.projection = torchLinear(
+            in_features, 2 * self.radial_basis.num_basis, bias=False
+        )
+        self.projection.alpha = 1.0
+        torch.nn.init.normal_(self.projection.weight, std=0.05 * in_features**-0.5)
+
+    def forward(
+        self,
+        edge_length: torch.Tensor,
+        element_features: torch.Tensor,
+        edge_index: torch.Tensor,
+        node_type: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return the half-pair energy assigned to each receiving atom.
+
+        Parameters
+        ----------
+        edge_length : torch.Tensor
+            True distances in angstroms, shape ``(E,)`` or ``(E, 1)``.
+        element_features : torch.Tensor
+            Scalar element lookup table, shape ``(num_elements, in_features)``.
+        edge_index : torch.Tensor
+            Directed source and receiver indices, shape ``(2, E)``.
+        node_type : torch.Tensor
+            Element-table indices, shape ``(N,)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Atomic contributions in eV, shape ``(N,)``.
+        """
+        r = edge_length.reshape(-1, 1)
+        # C3 bridge from a constant 0.55 Å to the true distance at 0.95 Å.
+        t = ((r - 0.55) / 0.4).clamp(0.0, 1.0)
+        bridge = 0.55 + 0.4 * t.pow(4) * (20 + t * (-45 + t * (36 - 10 * t)))
+        radial = self.radial_basis(
+            torch.where(r >= 0.95, r, bridge), node_type, edge_index
+        )
+        switch = C3PolynomialCutoff.calculate_envelope(
+            (r[:, 0] - (self.cutoff - 1.0)).clamp_min(0), 1.0, 4
+        )
+        u, v = self.projection(element_features)[node_type].chunk(2, dim=-1)
+        i, j = edge_index
+        coeff = u[i] * v[j] + v[i] * u[j]
+        energy = 0.25 * (coeff * radial.to(coeff.dtype)).sum(dim=-1) * switch
+        return scatter_sum(energy, j, dim=0, dim_size=node_type.numel())
 
 
 class ScaleShift(torch.nn.Module):

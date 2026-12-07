@@ -426,20 +426,40 @@ def test_saved_model_options(precision_model, tmp_path, suffix):
     save = save_checkpoint if suffix == ".ckpt" else export_tace
     cfg = precision_model.readout_fn.model_config
     cfg["kwargs"] = {"kwargs": {"normalizer": {}}}
-    cfg["atomic_basis"].update(edge_ace_hidden=None, use_asymmetric_contraction=False)
-    cfg["product_basis"]["num_expert"] = None
-    cfg["radial_basis"]["order"] = 0
-    save(precision_model, str(path))
-    restored = load_tace(path, device="cpu").readout_fn.model_config
-    assert "edge_ace_hidden" not in restored["atomic_basis"]
-    assert "use_asymmetric_contraction" not in restored["atomic_basis"]
-    assert "num_expert" not in restored["product_basis"]
-    assert "order" not in restored["radial_basis"]
-    assert "kwargs" not in restored and "normalizer" not in restored
+    cfg["node_update"]["magnetic_type"] = "identity"
     cfg["atomic_basis"]["num_hiden_channel"] = 4
+    cfg["product_basis"]["num_expert"] = 8
+    cfg["fidelity"][1]["obsolete"] = True
+    cfg["universal_embedding"]["electric_field"] = {"normalizer": 2.5}
+    cfg["universal_embedding"]["obsolete"] = True
+    cfg["long_range"]["les"]["les_arguments"].update(remove_mean=False, obsolete=True)
+    del cfg["edge_update"], cfg["target_property"], cfg["embedding_property"]
     save(precision_model, str(path))
-    with pytest.raises(RuntimeError, match="atomic_basis.num_hiden_channel"):
-        load_tace(path, device="cpu")
+    device = next(precision_model.parameters()).device
+    loaded = load_tace(path, device=device).eval()
+    restored = loaded.readout_fn.model_config
+    assert restored["node_update"] == {}
+    assert "num_hiden_channel" not in restored["atomic_basis"]
+    assert "num_expert" not in restored["product_basis"]
+    assert "obsolete" not in restored["fidelity"][1]
+    assert "obsolete" not in restored["universal_embedding"]
+    assert restored["universal_embedding"]["electric_field"] == {
+        "enable": False,
+        "normalizer": 2.5,
+    }
+    les = restored["long_range"]["les"]["les_arguments"]
+    assert "obsolete" not in les and les["remove_mean"] is False
+    assert "kwargs" not in restored and "normalizer" not in restored
+    assert restored["edge_update"] == DEFAULT_MODEL_CONFIG["edge_update"]
+    assert restored["fidelity"][1]["name"] == "second"
+    data = model_batch(precision_model)
+    actual, expected = loaded(dict(data)), precision_model(dict(data))
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+    cfg["atomic_basis"]["num_hidden_channel"] = 0
+    save(precision_model, str(path))
+    with pytest.raises(RuntimeError, match="atomic_basis.num_hidden_channel"):
+        load_tace(path, device=device)
 
 
 def test_expert_product_requires_saved_weights(monkeypatch, tmp_path):
@@ -1737,6 +1757,43 @@ def test_checkpoint_precision(precision_model, tmp_path, dtype):
     assert_model_precision(loaded, expected_dtype)
 
 
+@pytest.mark.parametrize("matrix", [False, True])
+def test_checkpoint_ema_weight_layout(precision_model, tmp_path, monkeypatch, matrix):
+    from tace.utils.ema import ExponentialMovingAverage
+
+    model = precision_model
+    switch_e3nn_weight_layout(model, "matrix" if matrix else "flat")
+    ema = ExponentialMovingAverage(model.parameters(), decay=0.99)
+    for index, value in enumerate(ema.shadow_params):
+        value.add_(0.001 * (index + 1))
+    expected = dict(zip(dict(model.named_parameters()), ema.shadow_params, strict=True))
+    path = tmp_path / "model.ckpt"
+    save_checkpoint(model, path)
+    checkpoint = torch.load(path, weights_only=False)
+    checkpoint["ema_state_dict"] = ema.state_dict()
+    torch.save(checkpoint, path)
+    device = next(model.parameters()).device
+
+    for use_matrix_weight in (False, True):
+        monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", str(int(use_matrix_weight)))
+        loaded = load_tace(path, device=device, use_ema=True)
+        actual = dict(loaded.named_parameters())
+        assert actual.keys() == expected.keys()
+        for name, value in actual.items():
+            torch.testing.assert_close(value, expected[name], rtol=0, atol=0, msg=name)
+        buffers = dict(loaded.named_buffers())
+        for name, value in model.named_buffers():
+            torch.testing.assert_close(buffers[name], value, rtol=0, atol=0, msg=name)
+
+    with torch.no_grad():
+        for name, value in model.named_parameters():
+            value.copy_(expected[name])
+    reference = model(model_batch(model))
+    output = loaded(model_batch(loaded))
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(output[key], reference[key])
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_loaded_force_training(precision_model, tmp_path, dtype):
     path = tmp_path / "model.pt"
@@ -1853,6 +1910,7 @@ def make_model(
     edge_embedding=None,
     scatter_norm=None,
     radial=None,
+    short_range=None,
 ):
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config.update(
@@ -1876,6 +1934,8 @@ def make_model(
         config["_target_"] = "tace.models.CartesianTACE"
         config["product_basis"]["type"] = [interaction] * config["num_layers"]
     config["edge_update"]["type"] = "element2"
+    if short_range is not None:
+        config["short_range"].update(short_range)
     config["radial_basis"]["hidden"] = [4]
     config["radial_basis"]["apply_cutoff"] = False
     if radial is not None:
@@ -2033,6 +2093,61 @@ def evaluate(model, fidelity=0, numbers=(1, 1, 8)):
             ),
         }
     )
+
+
+def test_two_body_model_energy_forces_stress(double_precision, tmp_path):
+    zbl = {"enable": True}
+    baseline = make_model(short_range={"zbl": zbl})
+    model = make_model(short_range={"zbl": zbl, "two_body_energy": {"enable": True}})
+    missing, unexpected = model.load_state_dict(baseline.state_dict(), strict=False)
+    assert (
+        missing == ["readout_fn.two_body_energy.projection.weight"] and not unexpected
+    )
+    model.train()
+    atoms = Atoms("HO", positions=[[0, 0, 0], [9.23, 0.2, 0]], cell=[10] * 3, pbc=True)
+    graph = from_atoms(
+        model.get_torch_element(),
+        atoms,
+        model.get_cutoff(),
+        None,
+        KeySpecification.from_defaults(),
+        model.get_target_property(),
+        model.get_embedding_property(),
+        training=False,
+        neighborlist_backend="ase",
+    )
+    data = Batch.from_data_list([graph]).to(DEVICE).to_dict()
+    expected, result = baseline(dict(data)), model(dict(data))
+    head = model.readout_fn
+    table = head.representation.node_embedding.embedding.weight
+    vec = table.new_tensor(
+        atoms.get_distance(0, 1, mic=True, vector=True), requires_grad=True
+    )
+    e = head.two_body_energy(
+        vec.norm().expand(2),
+        table,
+        data["edge_index"],
+        torch.tensor([0, 2], device=DEVICE),
+    )
+    force = torch.autograd.grad(e.sum(), vec)[0]
+    for key, contribution in (
+        ("energy", e.sum().reshape(1)),
+        ("node_energy", e),
+        ("forces", torch.stack((force, -force))),
+        ("stress", torch.outer(vec, force).unsqueeze(0) / atoms.get_volume()),
+    ):
+        torch.testing.assert_close(
+            result[key] - expected[key], contribution, rtol=1e-8, atol=1e-12
+        )
+    for grad in torch.autograd.grad(
+        result["forces"].square().sum(), (table, head.two_body_energy.projection.weight)
+    ):
+        assert grad.isfinite().all() and grad.count_nonzero()
+    path = tmp_path / "pair.pt"
+    export_tace(model.eval(), str(path))
+    restored = load_tace(path, device=DEVICE, dtype=torch.float64)(dict(data))
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(restored[key], result[key])
 
 
 @pytest.mark.parametrize("interaction", ["cgtp", "o2_cgtp", "co3", "nonlinear_ictd"])

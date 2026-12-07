@@ -1416,7 +1416,7 @@ for key, expected in case["expected"].items():
 def test_constant_construction_precision():
     from equivariantx.nn import MergeLayerNorm
     from tace.models.angular import CartesianHarmonics
-    from tace.models.blocks import AtomicEnergy, ScaleShift
+    from tace.models.blocks import OneBodyEnergy, ScaleShift
     from tace.models.linear import e3nnLinear
     from tace.models.radial import (
         AgnesiTransform,
@@ -1450,7 +1450,7 @@ def test_constant_construction_precision():
                 AgnesiTransform(),
                 SoftTransform(),
                 ZBLBasis("cosine"),
-                AtomicEnergy([{1: -0.123456789}], [1]),
+                OneBodyEnergy([{1: -0.123456789}], [1]),
                 ScaleShift([1], [{1: 0.123456789}], [{1: -0.123456789}]),
                 MagneticBasis([3.123456789], 4, 1, [1]),
                 CartesianHarmonics(3),
@@ -1484,7 +1484,7 @@ def test_constant_construction_precision():
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("num_fidelities", [1, 2])
 def test_atomic_energy_lookup(dtype, num_fidelities):
-    from tace.models.blocks import AtomicEnergy
+    from tace.models.blocks import OneBodyEnergy
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     elements = list(range(1, 103))
@@ -1492,7 +1492,7 @@ def test_atomic_energy_lookup(dtype, num_fidelities):
         {z: -100_000.123456789 * z - fidelity for z in elements}
         for fidelity in range(num_fidelities)
     ]
-    module = AtomicEnergy(energies, elements).to(device=device)
+    module = OneBodyEnergy(energies, elements).to(device=device)
     node_type = torch.arange(8192, device=device) % len(elements)
     expected = module.atomic_energy.T[node_type]
     allow_tf32 = torch.backends.cuda.matmul.allow_tf32

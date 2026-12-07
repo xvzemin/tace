@@ -12,7 +12,7 @@ from torch.fx.experimental.symbolic_shapes import statically_known_true
 from tace.dataset.quantity import PROPERTIES
 from tace.utils.torch_scatter import scatter_sum
 
-from ..blocks import AtomicEnergy, ScaleShift
+from ..blocks import OneBodyEnergy, ScaleShift, TwoBodyEnergy
 from ..hessian import AcousticSumRule
 from ..radial import ZBLBasis
 from ..time_reversal import with_natural_parity
@@ -266,7 +266,7 @@ class SphericalTACE(torch.nn.Module):
                     ],
                     irreps_out="0e",
                 )[0]
-            self.atomic_energy_layer = AtomicEnergy(
+            self.atomic_energy_layer = OneBodyEnergy(
                 cfg["atomic_energies"], cfg["atomic_numbers"]
             )
             if cfg["scale_shift"]["enable"]:
@@ -276,6 +276,8 @@ class SphericalTACE(torch.nn.Module):
                     atomic_numbers=cfg["atomic_numbers"],
                 )
             # === Short range ===
+            if cfg["short_range"]["two_body_energy"]["enable"]:
+                self.two_body_energy = TwoBodyEnergy(self.num_channel, cfg["cutoff"])
             if cfg["short_range"]["zbl"]["enable"]:
                 self.zbl = ZBLBasis(
                     cfg["radial_basis"]["cutoff_fn"],
@@ -439,6 +441,14 @@ class SphericalTACE(torch.nn.Module):
                 )
             if hasattr(self, "zbl") and not self.scale_zbl:
                 e_node = e_node + e_zbl_node
+            if hasattr(self, "two_body_energy"):
+                e_pair_node = self.two_body_energy(
+                    graph.edge_length,
+                    self.representation.node_embedding.embedding.weight,
+                    data["edge_index"],
+                    graph.node_type,
+                )
+                e_node = e_node + e_pair_node[num_atoms_arange]
             if hasattr(self, "one_body_magmoms_readout"):
                 magnetic_radial_basis = from_representation["magnetic_radial_basis"]
                 e_node = (

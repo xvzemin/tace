@@ -10,6 +10,7 @@ from ase.data import covalent_radii
 
 from equivariantx.nn import SphericalBesselBasis
 from equivariantx.nn.bessel import compute_jn_zeros
+from tace.models.blocks import TwoBodyEnergy
 from tace.models.radial import (
     AgnesiTransform,
     AttenuationTransform,
@@ -25,6 +26,45 @@ from tace.models.radial import (
 )
 
 pytestmark = pytest.mark.usefixtures("double_precision")
+
+
+def test_two_body_energy_and_derivatives():
+    pair = TwoBodyEnergy(4, 6.0)
+    table = torch.randn(2, 4, requires_grad=True)
+    r = torch.tensor(
+        [0.1, 0.55, 0.72, 0.95, 1.3, 5.0, 5.7, 6.0, 6.1], requires_grad=True
+    )
+    n = r.numel()
+    atoms = torch.arange(2 * n)
+    edges = torch.stack((atoms, atoms ^ 1))
+    types = torch.cat((atoms % 2, torch.tensor([0])))
+    actual = pair(r.repeat_interleave(2), table, edges, types)
+
+    # One independently evaluated, undirected pair per distance.
+    u, v = (table @ pair.projection.weight.T).chunk(2, dim=1)
+    coefficients = (u[0] * v[1] + u[1] * v[0]) / 2
+    x = ((r - 0.55) / 0.4).clamp(0, 1)
+    bridge = 0.55 + 0.4 * (20 * x**4 - 45 * x**5 + 36 * x**6 - 10 * x**7)
+    distance = torch.where(r >= 0.95, r, bridge)
+    centers = torch.linspace(0, 6, coefficients.numel())
+    spacing = centers[1] - centers[0]
+    gaussians = torch.exp(-0.5 * ((distance[:, None] - centers) / spacing) ** 2)
+    s = (6 - r).clamp(0, 1)
+    expected = (gaussians @ coefficients) * s**4 * (35 - 84 * s + 70 * s**2 - 20 * s**3)
+    torch.testing.assert_close(actual[:-1], expected.repeat_interleave(2) / 2)
+    assert actual[-1] == 0
+    torch.testing.assert_close(
+        pair(r[:0], table, edges[:, :0], types), torch.zeros_like(actual)
+    )
+    for _ in range(3):
+        actual = torch.autograd.grad(actual.sum(), r, create_graph=True)[0]
+        expected = torch.autograd.grad(expected.sum(), r, create_graph=True)[0]
+        torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-9)
+        assert not actual[[0, 1, -2, -1]].count_nonzero()
+    for grad in torch.autograd.grad(
+        actual.square().sum(), (table, pair.projection.weight)
+    ):
+        assert grad.isfinite().all() and grad.count_nonzero()
 
 
 @pytest.mark.parametrize(

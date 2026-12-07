@@ -18,7 +18,7 @@ import torch.distributed as dist
 from omegaconf import OmegaConf
 from torchmetrics import MetricCollection
 
-from tace.dataset.quantity import get_embedding_property, get_target_property
+from tace.dataset.quantity import get_target_property
 from tace.foundations import resolve_model_path
 from tace.foundations.u_shift import shift_energy_labels
 from tace.models.adapter import TensorModel
@@ -447,7 +447,6 @@ class LightningWrapperModel(L.LightningModule):
         checkpoint_dtype = getattr(torch, cfg["dtype"]["model"])
         model_dtype = dtype or checkpoint_dtype
         target_property = get_target_property(cfg)
-        embedding_property = get_embedding_property(cfg)
         statistics = checkpoint["hyper_parameters"]["statistics"]
         state_dict = {
             k[len("model.") :]: v
@@ -459,22 +458,27 @@ class LightningWrapperModel(L.LightningModule):
                 saved_radial_config(cfg["model"]["config"], state_dict),
                 statistics,
                 target_property,
-                embedding_property,
+                embedding_property=None,
                 state_dict=state_dict,
             )
             model = to_lora_model(cfg.get("finetune", {}), model)
-        # === EMA ===
-        if bool(use_ema) and "ema_state_dict" in checkpoint:
-            ema_params = checkpoint["ema_state_dict"]["shadow_params"]
-            for idx, (name, _) in enumerate(model.named_parameters()):
-                state_dict[name] = ema_params[idx]
-
         _load_model_state_dict(
             model,
             state_dict,
             strict=strict,
             rebuild_constants=model_dtype != checkpoint_dtype,
         )
+        if bool(use_ema) and "ema_state_dict" in checkpoint:
+            ema_params = checkpoint["ema_state_dict"]["shadow_params"]
+            parameters = dict(model.named_parameters())
+            # Layout conversion can reorder weight and bias; use the saved order.
+            names = (name for name in state_dict if name in parameters)
+            with torch.no_grad():
+                for name, value in zip(names, ema_params, strict=True):
+                    parameter = parameters[name]
+                    if parameter.shape != value.shape:
+                        raise ValueError(f"EMA parameter shape mismatch for {name}")
+                    parameter.copy_(value)
 
         return configure_model_precision(model, model_dtype, device=map_location)
 
@@ -558,6 +562,8 @@ def load_tace(
     Foundation model names are downloaded and cached automatically. File paths
     support ``.pt``, ``.pth``, ``.ckpt``, and ``.pt2`` packages.
     Loading does not change the default PyTorch dtype.
+    When rebuilding TACE from saved weights, only current model options are
+    applied over the defaults. ``strict`` controls state dictionary loading.
 
     Pass ``conv_weights="spline"``, ``"sample"``, or a YAML path to prepare
     spatial radial heads for inference from an eager checkpoint.

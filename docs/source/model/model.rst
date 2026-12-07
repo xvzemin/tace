@@ -21,13 +21,25 @@ model objects; new code uses the names above.
    prod.rst
    cartesian.rst
 
-Short-range ZBL repulsion
--------------------------
+Short-range energy
+------------------
+
+Set ``model.config.short_range.two_body_energy.enable: true`` to add a
+learned two-body energy after the atomic scale and shift, as in
+`HyFF Mat-Pro <https://github.com/Tencent-Hunyuan/Hyra-results/tree/c418ac717723e5d85bbfc80aa9e24d126dfe947a/AI4Science/hyff>`_.
+For each unordered element pair, ``TwoBodyEnergy`` uses the initial element
+embeddings and 16 Gaussians. Its radial argument is constant below 0.55 Å and
+returns smoothly to the true distance at 0.95 Å. The energy switches off over
+the last 1 Å of the model cutoff. The convolution radial basis is unchanged.
+This term does not enforce repulsion and can be used with or without ZBL.
+
+ZBL repulsion
+~~~~~~~~~~~~~
 
 Set ``short_range.zbl.enable: true`` to add the per-atom repulsion.
 With ``short_range.zbl.trainable: false`` (default), the screening parameters
-are fixed. With ``true``, the same ten scalars become trainable parameters
-with unchanged initial values. Both modes use ``radial_basis.cutoff_fn`` and,
+are fixed. With ``true``, the screening-length exponent and prefactor become
+trainable with unchanged initial values. Both modes use ``radial_basis.cutoff_fn`` and,
 for polynomial envelopes, ``radial_basis.polynomial_cutoff``, with the sum of
 the two covalent radii as the pair cutoff.
 

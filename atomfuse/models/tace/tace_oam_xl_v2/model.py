@@ -319,7 +319,7 @@ class NodeProduct(torch.nn.Module):
 
 
 class Representation(torch.nn.Module):
-    """Evaluate the fixed CGTP, jn and reduced nonlinear-product architecture."""
+    """Evaluate CGTP layers with fused radial and nonlinear-product execution."""
 
     def forward(self, data, graph):
         node_type, edge_index = graph.node_type, data["edge_index"]

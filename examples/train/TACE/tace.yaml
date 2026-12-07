@@ -468,9 +468,11 @@ model:
       scale_zbl: false
 
     short_range:
+      two_body_energy:
+        enable: false # learned Gaussian pair energy, independent of ZBL
       zbl: # metal units
         enable: false    # recommended true
-        trainable: false # false: fixed ZBL; true: learn screening length, weights and decay rates
+        trainable: false # true: learn the screening-length exponent and prefactor
 
     long_range:
       les:

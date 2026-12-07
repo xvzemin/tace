@@ -592,9 +592,18 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("legacy", "empty"),
         ("current", "directed"),
         ("current", "empty"),
+        ("pair_energy", "directed"),
+        ("pair_energy", "pairs"),
+        ("pair_energy", "empty"),
+        ("pair_energy_residual", "directed"),
+        ("pair_energy_residual", "pairs"),
+        ("pair_energy_residual", "empty"),
     ],
 )
-def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, recipe, topology):
+@pytest.mark.parametrize("first_pre_norm", [False, True])
+def test_conversion_checkpoint_and_mixed_derivatives(
+    monkeypatch, recipe, topology, first_pre_norm
+):
     from atomfuse.models.tace.tace_oam_xl_v2.contract import ARCHITECTURE
     from atomfuse.models.tace.tace_oam_xl_v2.padding import pad_batch
     from atomfuse.models.tace.tace_oam_xl_v2.reciprocal import (
@@ -618,7 +627,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, recipe, topolo
             for part in parents:
                 target = target.setdefault(part, {})
             target[key] = deepcopy(value)
-        if recipe == "current":
+        if recipe in ("current", "pair_energy", "pair_energy_residual"):
             config["edge_embedding"]["type"] = "linear"
             config["edge_update"]["type"] = "element2"
             config["radial_basis"].update(radial_basis="j0", mlp_norm=None, bias=True)
@@ -644,6 +653,16 @@ def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, recipe, topolo
                     make_alpha_positive=True,
                 ),
             )
+        if recipe in ("pair_energy", "pair_energy_residual"):
+            config["resnet"]["use_first_resnet"] = recipe == "pair_energy_residual"
+            config["num_channel"] = 256
+            config["radial_basis"]["bias"] = False
+            config["product_basis"]["num_hidden_channel"] = None
+            config["readout_emlp"]["hidden"] = [1024]
+            config["layer_norm"]["eps"] = 0.1
+            config["long_range"]["les"] = {"enable": False}
+            config["short_range"]["two_body_energy"] = {"enable": True}
+        config["layer_norm"]["use_first_pre_norm"] = first_pre_norm
         config.update(cutoff=6.0, max_neighbors=None, parity=None)
         config["scale_shift"].update(
             enable=True,
@@ -667,6 +686,9 @@ def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, recipe, topolo
             )
         ]
         source = create_model(config, stats, targets, []).double().cuda().train()
+        first_interaction = source.readout_fn.representation.interactions[0]
+        assert hasattr(first_interaction, "norm1") == first_pre_norm
+        assert hasattr(first_interaction, "norm2") == first_pre_norm
         candidate = TACEOAMXLV2.from_tace(source)
         original = dict(source.named_parameters())
         converted = dict(candidate.named_parameters())
@@ -740,6 +762,22 @@ def test_conversion_checkpoint_and_mixed_derivatives(monkeypatch, recipe, topolo
                 )
                 output["forces"] = output["forces"][:4]
             results.append((output, gradients))
+        if recipe in ("pair_energy", "pair_energy_residual") and topology != "empty":
+            names = tuple(original)
+            for key in (
+                "readout_fn.two_body_energy.projection.weight",
+                "readout_fn.representation.node_embedding.embedding.weight",
+            ):
+                gradient = results[1][1][names.index(key)]
+                assert gradient is not None and gradient.isfinite().all()
+                assert gradient.count_nonzero(), key
+        if first_pre_norm and topology != "empty":
+            names = tuple(original)
+            for norm in ("norm1", "norm2"):
+                name = f"readout_fn.representation.interactions.0.{norm}.weight"
+                gradient = results[1][1][names.index(name)]
+                assert gradient is not None and gradient.isfinite().all()
+                assert gradient.count_nonzero(), name
         for name in targets:
             torch.testing.assert_close(
                 results[0][0][name], results[1][0][name], rtol=1e-9, atol=1e-9

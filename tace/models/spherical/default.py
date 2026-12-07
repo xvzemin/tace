@@ -116,10 +116,11 @@ DEFAULT_MODEL_CONFIG = {
         "scale_zbl": True,
     },
     "short_range": {
+        "two_body_energy": {"enable": False},
         "zbl": {
             "enable": False,
             "trainable": False,
-        }
+        },
     },
     "long_range": {
         "les": {
@@ -135,6 +136,11 @@ DEFAULT_MODEL_CONFIG = {
                 "use_induced_charge": False,
                 "use_induced_dipole": False,
                 "use_anisotropic_polarizability": False,
+                "make_alpha_positive": False,
+                "make_kappa_positive": False,
+                "compute_bec": False,
+                "remove_mean": True,
+                "epsilon_factor": 1.0,
                 "is_periodic": None,
             },
         },
@@ -165,6 +171,18 @@ DEFAULT_MODEL_CONFIG = {
 }
 
 
+MODEL_CONFIG_FIELDS = {
+    **DEFAULT_MODEL_CONFIG,
+    "_target_": None,
+    "wrapper": {"_target_": None},
+    "compile_backend": None,
+    "cutoff": None,
+    "atomic_numbers": None,
+    "atomic_energies": None,
+    "statistics": None,
+}
+
+
 def recursive_update(
     cfg: Mapping[str, Any],
     *,
@@ -177,24 +195,34 @@ def recursive_update(
             result[key] = deepcopy(value)
         elif isinstance(value, dict) and isinstance(cfg[key], Mapping):
             result[key] = recursive_update(cfg[key], default=value)
+        elif key == "fidelity" and isinstance(cfg[key], list):
+            result[key] = [recursive_update(entry, default=value) for entry in cfg[key]]
     return result
 
 
-def _check_config_keys(cfg, fields, path="model.config"):
-    for key, value in cfg.items():
+def check_model_options(
+    cfg, fields=MODEL_CONFIG_FIELDS, path="model.config", *, drop_unknown=False
+):
+    """Check model option names or remove obsolete keys from a saved configuration."""
+    for key in tuple(cfg):
         name = f"{path}.{key}"
         if key not in fields:
+            if drop_unknown:
+                del cfg[key]
+                continue
             raise ValueError(f"Unknown model option: {name}.")
-        if (
-            not isinstance(fields[key], dict)
-            or name == "model.config.long_range.les.les_arguments"
+        if not isinstance(fields[key], dict) or (
+            not drop_unknown and name == "model.config.long_range.les.les_arguments"
         ):
             continue
+        value = cfg[key]
         if name == "model.config.fidelity" and isinstance(value, list):
             for index, entry in enumerate(value):
-                _check_config_keys(entry, fields[key], f"{name}[{index}]")
+                check_model_options(
+                    entry, fields[key], f"{name}[{index}]", drop_unknown=drop_unknown
+                )
         elif isinstance(value, Mapping):
-            _check_config_keys(value, fields[key], name)
+            check_model_options(value, fields[key], name, drop_unknown=drop_unknown)
 
 
 def get_invariant_property(ue: dict) -> list[str]:
@@ -294,22 +322,19 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         )
     if "mlp_type" in radial:
         raise ValueError("Set model.config.mlp_type instead of radial_basis.mlp_type.")
-    _check_config_keys(
-        cfg,
-        {
-            **DEFAULT_MODEL_CONFIG,
-            "_target_": None,
-            "wrapper": {"_target_": None},
-            "compile_backend": None,
-            "cutoff": None,
-            "atomic_numbers": None,
-            "atomic_energies": None,
-            "statistics": None,
-        },
-    )
+    check_model_options(cfg)
     atomic_basis, product_basis = resolve_layer_options(
         atomic_basis, product_basis, cfg["num_layers"]
     )
+    two_body_energy = cfg["short_range"]["two_body_energy"]
+    if not isinstance(two_body_energy, Mapping) or not isinstance(
+        two_body_energy["enable"], bool
+    ):
+        raise ValueError("short_range.two_body_energy.enable must be true or false.")
+    if two_body_energy["enable"] and "energy" not in cfg["target_property"]:
+        raise ValueError(
+            "short_range.two_body_energy requires energy in target_property."
+        )
     cfg["atomic_basis"], cfg["product_basis"] = atomic_basis, product_basis
     if radial["mlp_norm"] not in (None, "identity", "layer_norm", "rms_norm"):
         raise ValueError(
