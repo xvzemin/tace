@@ -61,7 +61,7 @@ def matches_config(cfg):
     ):
         return False
 
-    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import (
+    from atomfuse.models.tace.tace_oam_xl_v2.contract import (
         architecture_mismatches,
     )
 
@@ -97,7 +97,7 @@ def matches_config(cfg):
         return False
     for callback in (cfg.get("callbacks") or {}).values():
         if isinstance(callback, Mapping) and (
-            str(callback.get("_target_", "")).endswith(".FoundationTrainingCallback")
+            str(callback.get("_target_", "")).endswith(".AtomFuseTrainingCallback")
             or "training_package" in callback
             or "replay_bucket" in callback
         ):
@@ -235,10 +235,10 @@ def launch(cfg):
     import torch
     from omegaconf import open_dict
 
-    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import (
+    from atomfuse.models.tace.tace_oam_xl_v2.contract import (
         architecture_mismatches,
     )
-    from equivariantx_foundation.models.tace.tace_oam_xl_v2.precision import (
+    from atomfuse.models.tace.tace_oam_xl_v2.precision import (
         validate_environment,
     )
     from tace.lightning.oamv2 import OAMLightningModule

@@ -525,7 +525,7 @@ class JointArtifactCache:
                 "source": source_fingerprint(
                     tuple(
                         name
-                        for name in ("tace", "equivariantx", "equivariantx_foundation")
+                        for name in ("tace", "equivariantx", "atomfuse")
                         if sys.modules.get(name) is not None
                     )
                 ),

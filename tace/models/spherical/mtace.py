@@ -775,7 +775,7 @@ class O2MagneticInteraction(UvO2Interaction):
             internal_weights=False,
         )
         magnetic_info_channels = (
-            [self.magnetic_node_info_channel]
+            [self.num_mag_radial_basis]
             + self.radial_mlp
             + [self.magnetic_linear.weight_numel]
         )

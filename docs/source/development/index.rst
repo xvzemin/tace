@@ -15,9 +15,9 @@ Choose the extension point that matches what you are adding:
   parameter and shape descriptions in the API docstrings.
 * **A model-specific execution plan:** use the adapter guide below. Verify
   the target against the eager model using the
-  `Foundation tests <https://github.com/xvzemin/tace/tree/main/equivariantx_foundation/tests>`__.
+  `AtomFuse tests <https://github.com/xvzemin/tace/tree/main/atomfuse/tests>`__.
 
 .. toctree::
    :maxdepth: 1
 
-   /guide/foundation_adapters
+   /guide/atomfuse_adapters

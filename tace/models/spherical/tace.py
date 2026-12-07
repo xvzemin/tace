@@ -161,7 +161,6 @@ class SphericalTACE(torch.nn.Module):
             node_embedding=cfg["node_embedding"],
             edge_embedding=cfg["edge_embedding"],
             edge_update=cfg["edge_update"],
-            node_update=cfg["node_update"],
             radial_basis=cfg["radial_basis"],
             angular_basis=cfg["angular_basis"],
             atomic_basis=cfg["atomic_basis"],

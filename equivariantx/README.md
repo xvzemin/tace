@@ -5,7 +5,7 @@ using PyTorch, with optional fused CUDA implementations.
 
 ## Installation
 
-EQX and EquivariantX Foundation are included in the TACE distribution:
+EQX and AtomFuse are included in the TACE distribution:
 
 ```bash
 git clone https://github.com/xvzemin/tace.git
@@ -50,7 +50,7 @@ Each space provides convolutions, symmetric and asymmetric contractions, and
 `TransposeIrrepsLayout`. See [convolution weights](https://tace.readthedocs.io/en/latest/equivariantx/api/convolutions.html)
 and [shared neural network modules](https://tace.readthedocs.io/en/latest/equivariantx/api/nn.html).
 Model adapters and specialized execution are in the bundled
-[EquivariantX Foundation](../equivariantx_foundation/README.md) package.
+[AtomFuse](../atomfuse/README.md) package.
 
 ## Tests
 
@@ -62,7 +62,7 @@ pytest equivariantx/tests
 ```
 
 CUDA tests require a GPU and CUDA build dependencies. EQX tests do not require
-TACE or EquivariantX Foundation.
+TACE or AtomFuse.
 
 ## License
 

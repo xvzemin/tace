@@ -5,7 +5,7 @@ description: Implement, review and document EquivariantX operators, layouts, ker
 
 # EquivariantX code
 
-Start Python modules in `equivariantx` and `equivariantx_foundation` with a short docstring stating what the module provides. For tests, name the behavior under test. Do not add a TACE author/license banner. Use a brief comment in native sources and retain upstream notices.
+Start Python modules in `equivariantx` and `atomfuse` with a short docstring stating what the module provides. For tests, name the behavior under test. Do not add a TACE author/license banner. Use a brief comment in native sources and retain upstream notices.
 
 ## Define the operator
 

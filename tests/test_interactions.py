@@ -17,14 +17,9 @@ from e3nn import o3
 import equivariantx as eqx
 from equivariantx import o2
 from equivariantx.o3 import TransposeIrrepsLayout
-from tace.models.spherical.base import NodeUpdate
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 from tace.models.spherical.fused import UuO2TensorProductConv
-from tace.models.spherical.mtace import (
-    MagneticUvO2TensorProductConv,
-    O2MagneticInteraction,
-)
-from tace.models.spherical.node import NODE_UPDATE
+from tace.models.spherical.mtace import MagneticUvO2TensorProductConv
 from tace.models.spherical.o2 import UvO2TensorProductConv
 from tace.models.spherical.representation import NodeRepresentation
 
@@ -438,7 +433,7 @@ def test_luna_scatter(dtype):
 def test_tece_packed_frames(monkeypatch, mmax, edges, double_precision):
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    from equivariantx_foundation.models.tace.tece_oam_rra.interaction import stream
+    from atomfuse.models.tace.tece_oam_rra.interaction import stream
     from tace.models.spherical.tece_oam_rra import Convolution
 
     monkeypatch.setenv("TACE_USE_EQX", "1")
@@ -512,7 +507,7 @@ def test_tece_packed_frames(monkeypatch, mmax, edges, double_precision):
 
 
 def test_rra_order_linear_preserves_parameters_and_derivatives(double_precision):
-    from equivariantx_foundation.models.tace.tece_oam_rra.model import OrderLinear
+    from atomfuse.models.tace.tece_oam_rra.model import OrderLinear
     from tace.lightning.optimizer import get_parameter_roles
 
     ref = o2.Linear(
@@ -535,11 +530,11 @@ def test_rra_order_linear_preserves_parameters_and_derivatives(double_precision)
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_rra_indexed_frame_derivatives():
-    from equivariantx.utils.outputs import EDGE, NODE
-    from equivariantx_foundation.models.tace.tece_oam_rra.model import (
+    from atomfuse.models.tace.tece_oam_rra.model import (
         IndexedFrame,
         rotation_layout,
     )
+    from equivariantx.utils.outputs import EDGE, NODE
 
     rng = torch.Generator(device="cuda").manual_seed(972)
 
@@ -585,7 +580,7 @@ def test_rra_indexed_frame_derivatives():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_rra_edge_expansion_derivatives():
-    from equivariantx_foundation.models.tace.tece_oam_rra.model import edge_expansion
+    from atomfuse.models.tace.tece_oam_rra.model import edge_expansion
 
     channels = 4
     rows = (
@@ -796,14 +791,14 @@ def test_tece_state_dict(device, mmax, gate_m0, double_precision):
 def test_tece_streaming_derivatives(monkeypatch, device, edges, use_bias):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    from equivariantx_foundation.models.tace.tece_oam_rra.interaction import stream
+    from atomfuse.models.tace.tece_oam_rra.interaction import stream
     from tace.models.spherical.tece_oam_rra import Convolution
 
     if edges == 1025 and device == "cuda":
         from functools import partial
 
+        import atomfuse.ops.cuda.tece_attention as execution
         import equivariantx.ops.common.cuda.execution as convolution_execution
-        import equivariantx_foundation.ops.cuda.tece_attention as execution
 
         monkeypatch.setattr(execution, "BACKWARD_TILE_SIZE", 256)
         monkeypatch.setattr(
@@ -947,7 +942,7 @@ def test_tece_native_variants(monkeypatch, gate_m0, mmax, dtype):
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     import equivariantx.ops.common.recompute as recompute
-    from equivariantx_foundation.models.tace.tece_oam_rra.interaction import stream
+    from atomfuse.models.tace.tece_oam_rra.interaction import stream
     from tace.models.mlp import get_scaled_activation
     from tace.models.spherical.tece_oam_rra import Convolution
 
@@ -1467,7 +1462,6 @@ def test_o2_representation_uses_common_angular_coverage(Lmax, lmax, interaction)
         node_embedding=config["node_embedding"],
         edge_embedding=config["edge_embedding"],
         edge_update=config["edge_update"],
-        node_update=config["node_update"],
         radial_basis=config["radial_basis"],
         atomic_basis=config["atomic_basis"],
         resnet=config["resnet"],
@@ -1566,25 +1560,9 @@ def test_magnetic_degree_independent_of_node_degree(
     assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
 
 
-@pytest.mark.parametrize(
-    "magnetic_info_type",
-    [None, "node"],
-    ids=["default", "node"],
-)
-@pytest.mark.parametrize("magnetic_type", ["identity", "element", "element2"])
-def test_magnetic_info_is_independent_per_interaction(
-    magnetic_info_type,
-    magnetic_type,
-    monkeypatch,
-):
-    if magnetic_info_type is not None:
-        monkeypatch.setattr(
-            O2MagneticInteraction,
-            "magnetic_info_type",
-            magnetic_info_type,
-        )
+def test_magnetic_info_is_independent_per_interaction():
     config = deepcopy(DEFAULT_MODEL_CONFIG)
-    config["node_update"]["magnetic_type"] = magnetic_type
+    assert config["node_update"] == {}
     config["atomic_basis"]["type"] = ["uv_o2_mag", "uv_o2_mag"]
     config["atomic_basis"]["nonlinear"] = ["gate", "gate"]
     config["atomic_basis"]["edge_nonlinear"] = ["gate", "gate"]
@@ -1609,7 +1587,6 @@ def test_magnetic_info_is_independent_per_interaction(
         node_embedding=config["node_embedding"],
         edge_embedding=config["edge_embedding"],
         edge_update=config["edge_update"],
-        node_update=config["node_update"],
         radial_basis=config["radial_basis"],
         atomic_basis=config["atomic_basis"],
         resnet=config["resnet"],
@@ -1623,21 +1600,18 @@ def test_magnetic_info_is_independent_per_interaction(
     )
 
     num_mag_radial_basis = config["radial_basis"]["num_mag_radial_basis"]
-    assert len(representation.node_updates) == 2
+    assert representation.node_updates is None
     assert representation.magnetic_edge_irreps_out.num_irreps == 2
     assert all(
         ir.l == 0 and ir.p == 1 for _, ir in representation.magnetic_edge_irreps_out
     )
-    assert representation.node_updates[0] is not (representation.node_updates[1])
-    for update, interaction in zip(
-        representation.node_updates,
-        representation.interactions,
-    ):
-        assert isinstance(update, NodeUpdate)
-        assert isinstance(update, NODE_UPDATE[magnetic_type])
+    first, second = representation.interactions
+    assert first.source_magnetic_info is not second.source_magnetic_info
+    assert first.target_magnetic_info is not second.target_magnetic_info
+    for interaction in representation.interactions:
         assert interaction.edge_info.dims[0] == representation.edge_updates[0].out_dim
         expected_info_dims = [
-            update.out_dim,
+            num_mag_radial_basis,
             *config["radial_basis"]["hidden"],
             interaction.magnetic_linear.weight_numel,
         ]
@@ -1651,24 +1625,18 @@ def test_magnetic_info_is_independent_per_interaction(
 
         edge_index = torch.tensor([[0, 1, 2], [1, 2, 0]])
         magnetic_radial_basis = torch.randn(3, num_mag_radial_basis, requires_grad=True)
-        node_type = torch.zeros(3, dtype=torch.long)
-        magnetic_info = update(
-            magnetic_radial_basis,
-            node_type,
-        )
         magnetic_edge_attrs = torch.randn(
             edge_index.size(1),
             interaction.magnetic_edge_irreps.dim,
         )
         magnetic_weights = interaction._magnetic_weights(
-            magnetic_info,
+            (magnetic_radial_basis, magnetic_radial_basis),
             edge_index,
         )
-        source_info, target_info = magnetic_info
         source, target = edge_index
         expected_weights = (
-            interaction.source_magnetic_info(source_info)[source]
-            * interaction.target_magnetic_info(target_info)[target]
+            interaction.source_magnetic_info(magnetic_radial_basis)[source]
+            * interaction.target_magnetic_info(magnetic_radial_basis)[target]
         )
         torch.testing.assert_close(magnetic_weights, expected_weights)
         projected = interaction.magnetic_linear(
@@ -1683,7 +1651,7 @@ def test_magnetic_info_is_independent_per_interaction(
         assert torch.isfinite(magnetic_radial_basis.grad).all()
         for num_nodes in (0, 3):
             empty_edge_weights = interaction._magnetic_weights(
-                update(magnetic_radial_basis[:num_nodes], node_type[:num_nodes]),
+                (magnetic_radial_basis[:num_nodes], magnetic_radial_basis[:num_nodes]),
                 edge_index[:, :0],
             )
             assert empty_edge_weights.shape == (

@@ -386,8 +386,7 @@ model:
     edge_update:
       type: element2  # [identity, element2]
 
-    node_update:
-      magnetic_type: identity # [identity, element, element2]
+    node_update: {}
 
     mmax: 3 # Truncation for SO2 irreps, 3 is recommended.
     Lmax: 2 # Truncation for node, 2 is recommended.

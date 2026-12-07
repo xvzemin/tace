@@ -20,7 +20,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Build TACE with bundled EquivariantX and Foundation
+      - name: Build TACE with bundled EquivariantX and AtomFuse
         run: python -m pip wheel --no-deps --wheel-dir "${{ runner.temp }}/wheels" .
       - name: Install the wheel and test dependencies
         id: install
@@ -36,6 +36,6 @@ jobs:
       - name: Test EQX portable operations
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m pytest equivariantx/tests -q
-      - name: Test Foundation adapters
+      - name: Test AtomFuse adapters
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: python -m pytest equivariantx_foundation/tests -q
+        run: python -m pytest atomfuse/tests -q

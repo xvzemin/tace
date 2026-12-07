@@ -566,7 +566,7 @@ def test_conv_weights_degree_radial(double_precision):
         torch.testing.assert_close(result[key], native[key], atol=5e-5, rtol=3e-4)
 
 
-def test_foundation_replay_loader_capacity():
+def test_atomfuse_replay_loader_capacity():
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -575,11 +575,11 @@ def test_foundation_replay_loader_capacity():
 
     from tace.dataset.dataloader import EpochDataLoader
     from tace.dataset.datamodule import GraphDataModule
-    from tace.lightning.foundation import FoundationTrainingCallback
+    from tace.lightning.atomfuse import AtomFuseTrainingCallback
 
     dm = GraphDataModule.__new__(GraphDataModule)
     trainer = SimpleNamespace(datamodule=dm, train_dataloader=None)
-    cb = FoundationTrainingCallback(replay_bucket=(8, 100))
+    cb = AtomFuseTrainingCallback(replay_bucket=(8, 100))
     step = Mock(capacity=cb.replay_bucket)
     cb._step = (None, step)
 
@@ -610,7 +610,7 @@ def test_foundation_replay_loader_capacity():
     trainer.datamodule = None
     check(DataLoader(range(5), batch_size=3), (8, 100))
     for cap in ((8, 100, 4), ((8, 100, 4), (12, 125, 5))):
-        cb = FoundationTrainingCallback(replay_bucket=cap)
+        cb = AtomFuseTrainingCallback(replay_bucket=cap)
         cb._step = None, step
         step.capacity = cap
         trainer.datamodule = dm
@@ -621,7 +621,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
     """Execution is chosen by the entry point, not host flags or a checkpoint."""
     import pickle
 
-    from tace.lightning.foundation import FoundationTrainingCallback
+    from tace.lightning.atomfuse import AtomFuseTrainingCallback
     from tace.lightning.trainer import build_trainer
 
     cfg = {
@@ -641,7 +641,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
         return [
             cb
             for cb in build_trainer(cfg, **kwargs).callbacks
-            if isinstance(cb, FoundationTrainingCallback)
+            if isinstance(cb, AtomFuseTrainingCallback)
         ]
 
     assert build_trainer(cfg).num_sanity_val_steps == 2
@@ -668,7 +668,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
         providers()
     assert providers(fast=True) == [automatic]
     cb = {
-        "_target_": "tace.utils.callbacks.FoundationTrainingCallback",
+        "_target_": "tace.utils.callbacks.AtomFuseTrainingCallback",
         "backend": "torch",
         "training_package": "local.pt2",
     }
@@ -692,9 +692,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
             with pytest.raises(ValueError, match=f"{key} requires _target_"):
                 entry.train_from_config(missing_target, fast=fast)
     with pytest.raises(ValueError, match="either replay_bucket or training_package"):
-        FoundationTrainingCallback(
-            training_package="train.pt2", replay_bucket=[24, 700]
-        )
+        AtomFuseTrainingCallback(training_package="train.pt2", replay_bucket=[24, 700])
     for bad in (
         (0, 4),
         (2, -1),
@@ -709,7 +707,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
         "24",
     ):
         with pytest.raises(ValueError, match="replay_bucket"):
-            FoundationTrainingCallback(replay_bucket=bad)
+            AtomFuseTrainingCallback(replay_bucket=bad)
     for capacity in ((24, 0), (24, 0, 4), ((8, 20, 1), (24, 700, 4))):
         cfg["callbacks"]["explicit"] = {
             "_target_": cb["_target_"],
@@ -718,7 +716,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
         (bucket_callback,) = providers(fast=True)
         assert bucket_callback.replay_bucket == capacity
     crossing = [[40, 80, 2], [4, 90, 2], [40, 80, 2]]
-    assert FoundationTrainingCallback(replay_bucket=crossing).replay_bucket == (
+    assert AtomFuseTrainingCallback(replay_bucket=crossing).replay_bucket == (
         (4, 90, 2),
         (40, 80, 2),
     )
@@ -732,7 +730,7 @@ def test_lightning_training_routes(tmp_path, monkeypatch):
         None,
     )
     cfg["callbacks"]["other"] = dict(
-        cb, _target_="tace.lightning.foundation.FoundationTrainingCallback"
+        cb, _target_="tace.lightning.atomfuse.AtomFuseTrainingCallback"
     )
     with pytest.raises(ValueError, match="at most one"):
         providers(fast=True)
@@ -820,8 +818,8 @@ def test_oam_validation_capture_lifetime(monkeypatch, keep_programs):
 
 
 def test_fast_training_requires_a_plan_or_training_package(monkeypatch):
-    from equivariantx_foundation.models.tace import planner
-    from tace.lightning.foundation import FoundationTrainingCallback
+    from atomfuse.models.tace import planner
+    from tace.lightning.atomfuse import AtomFuseTrainingCallback
 
     source = torch.nn.Linear(1, 1)
     wrapper = torch.nn.Module()
@@ -853,8 +851,8 @@ def test_fast_training_requires_a_plan_or_training_package(monkeypatch):
         )
         monkeypatch.setattr(planner, "plan", lambda *a, **kw: report)
         with pytest.raises(ValueError, match="Use tace-train"):
-            FoundationTrainingCallback()._install(wrapper, source)
-        assert not FoundationTrainingCallback(training_package="joint.pt2")._install(
+            AtomFuseTrainingCallback()._install(wrapper, source)
+        assert not AtomFuseTrainingCallback(training_package="joint.pt2")._install(
             wrapper, source
         )
         assert wrapper.model is source
@@ -870,8 +868,8 @@ def test_fast_training_prefers_checkpoint_compatible_whole_plan(
     from copy import copy, deepcopy
     from types import SimpleNamespace
 
-    from equivariantx_foundation.models.tace import planner
-    from tace.lightning.foundation import FoundationTrainingCallback
+    from atomfuse.models.tace import planner
+    from tace.lightning.atomfuse import AtomFuseTrainingCallback
 
     source = torch.nn.Linear(3, 2)
     source.readout_fn = torch.nn.Module()
@@ -901,9 +899,7 @@ def test_fast_training_prefers_checkpoint_compatible_whole_plan(
     monkeypatch.setattr(
         planner, "import_module", lambda name, package: SimpleNamespace(optimize=whole)
     )
-    assert FoundationTrainingCallback(training_package=package)._install(
-        wrapper, source
-    )
+    assert AtomFuseTrainingCallback(training_package=package)._install(wrapper, source)
     assert attempts == expected
     assert wrapper.model is not source and wrapper.model.weight is source.weight
 
@@ -911,8 +907,8 @@ def test_fast_training_prefers_checkpoint_compatible_whole_plan(
 def test_packaged_training_loss_preserves_accumulation_and_unused_parameters(
     monkeypatch,
 ):
-    from equivariantx_foundation.targets import aoti
-    from tace.lightning.foundation import _packaged_loss
+    from atomfuse.targets import aoti
+    from tace.lightning.atomfuse import _packaged_loss
 
     model = torch.nn.Linear(1, 1, dtype=torch.float64)
     objective = torch.nn.Linear(1, 1, bias=False, dtype=torch.float64)
@@ -965,18 +961,18 @@ def test_packaged_training_loss_preserves_accumulation_and_unused_parameters(
 def test_packaged_fit_owns_only_its_instance_loss(monkeypatch):
     from types import SimpleNamespace
 
-    from tace.lightning import foundation
+    from tace.lightning import atomfuse
 
     model = torch.nn.Linear(1, 1)
     other = torch.nn.Linear(1, 1)
     wrapper = SimpleNamespace(model=model, loss_fn=object(), device=torch.device("cpu"))
-    callback = foundation.FoundationTrainingCallback(training_package="test.pt2")
+    callback = atomfuse.AtomFuseTrainingCallback(training_package="test.pt2")
 
     def step(data, loss_fn):
         return data, loss_fn
 
     loader = Mock(return_value=step)
-    monkeypatch.setattr(foundation, "_packaged_loss", loader)
+    monkeypatch.setattr(atomfuse, "_packaged_loss", loader)
     model.forward_loss = object()
     with pytest.raises(ValueError, match="existing model.forward_loss"):
         callback.on_fit_start(None, wrapper)
@@ -1000,14 +996,14 @@ def test_packaged_fit_owns_only_its_instance_loss(monkeypatch):
     assert model.forward_loss is replacement
 
 
-def test_foundation_auto_replay_eligibility_and_fit_ownership(monkeypatch):
+def test_atomfuse_auto_replay_eligibility_and_fit_ownership(monkeypatch):
     from types import SimpleNamespace
 
     from lightning.pytorch.plugins.precision import Precision
     from lightning.pytorch.strategies import DDPStrategy, SingleDeviceStrategy
 
-    from equivariantx_foundation.models.tace.replay_loss import OnlineTrainingLoss
-    from tace.lightning.foundation import FoundationTrainingCallback
+    from atomfuse.models.tace.replay_loss import OnlineTrainingLoss
+    from tace.lightning.atomfuse import AtomFuseTrainingCallback
 
     model = torch.nn.Linear(2, 1, dtype=torch.float32)
     source = torch.nn.Linear(2, 1, dtype=torch.float32)
@@ -1043,7 +1039,7 @@ def test_foundation_auto_replay_eligibility_and_fit_ownership(monkeypatch):
         {"backend": "torch"},
         {"training_package": "model.pt2"},
     ):
-        start(FoundationTrainingCallback(**options))
+        start(AtomFuseTrainingCallback(**options))
     for key, value in (
         ("num_training_batches", 8),
         ("num_training_batches", None),
@@ -1059,28 +1055,28 @@ def test_foundation_auto_replay_eligibility_and_fit_ownership(monkeypatch):
     ):
         with monkeypatch.context() as patch:
             patch.setattr(trainer, key, value)
-            start(FoundationTrainingCallback())
+            start(AtomFuseTrainingCallback())
     with monkeypatch.context() as patch:
         patch.setattr(torch.distributed, "is_initialized", lambda: True)
-        start(FoundationTrainingCallback())
+        start(AtomFuseTrainingCallback())
     with monkeypatch.context() as patch:
         patch.setattr(trainer, "val_check_batch", 64)
         patch.setattr(
             trainer.fit_loop.epoch_loop.batch_progress.current, "completed", 60
         )
-        start(FoundationTrainingCallback())
+        start(AtomFuseTrainingCallback())
     with monkeypatch.context() as patch:
         patch.setattr(trainer, "num_training_batches", float("inf"))
         patch.setattr(trainer, "val_check_batch", float("inf"))
-        start(FoundationTrainingCallback())
+        start(AtomFuseTrainingCallback())
     replacement = object()
     model.forward_loss = replacement
-    start(FoundationTrainingCallback())
+    start(AtomFuseTrainingCallback())
     assert model.forward_loss is replacement
     del model.forward_loss
     admit.assert_not_called()
 
-    callback = FoundationTrainingCallback()
+    callback = AtomFuseTrainingCallback()
     start(callback)
     assert model.forward_loss is first and not hasattr(source, "forward_loss")
     callback.on_train_epoch_start(trainer, wrapper)
@@ -1110,22 +1106,22 @@ def test_foundation_auto_replay_eligibility_and_fit_ownership(monkeypatch):
     assert model.forward_loss is replacement and wrapper.model is source
 
 
-def test_foundation_replay_across_validation(monkeypatch):
+def test_atomfuse_replay_across_validation(monkeypatch):
     from types import SimpleNamespace
 
     from lightning.pytorch.callbacks import Callback
     from torch_geometric.loader import DataLoader
 
-    from equivariantx_foundation.models.tace.replay_loss import (
+    from atomfuse.models.tace.replay_loss import (
         OnlineTrainingLoss,
         _loss_signature,
     )
     from tace.dataset.datamodule import GraphDataModule
-    from tace.lightning.foundation import FoundationTrainingCallback
+    from tace.lightning.atomfuse import AtomFuseTrainingCallback
     from tace.utils.callbacks import EMACallback
     from tace.utils.loss.normal import NormalLoss
 
-    callback = FoundationTrainingCallback()
+    callback = AtomFuseTrainingCallback()
     wrapper = torch.nn.Module()
     model = wrapper.model = torch.nn.Linear(2, 1)
     objective = wrapper.loss_fn = NormalLoss(
@@ -1214,27 +1210,27 @@ def test_foundation_replay_across_validation(monkeypatch):
             ema.on_validation_end(trainer, wrapper)
             torch.testing.assert_close(model.weight, initial)
 
-    explicit = FoundationTrainingCallback(replay_bucket=(4, 8))
+    explicit = AtomFuseTrainingCallback(replay_bucket=(4, 8))
     explicit._step = model, step
     step.clear.reset_mock()
     explicit.on_validation_start(trainer, wrapper)
     step.clear.assert_called_once()
 
 
-def test_foundation_native_ema_validation_retention(monkeypatch):
+def test_atomfuse_native_ema_validation_retention(monkeypatch):
     from types import SimpleNamespace
 
     from torch_geometric.loader import DataLoader
 
-    from equivariantx_foundation.models.tace.replay_loss import OnlineTrainingLoss
+    from atomfuse.models.tace.replay_loss import OnlineTrainingLoss
     from tace.dataset.datamodule import GraphDataModule
-    from tace.lightning.foundation import (
-        FoundationTrainingCallback,
+    from tace.lightning.atomfuse import (
+        AtomFuseTrainingCallback,
         _profile_validation,
     )
     from tace.utils.callbacks import EMACallback
 
-    plan, ema = FoundationTrainingCallback(), EMACallback()
+    plan, ema = AtomFuseTrainingCallback(), EMACallback()
     module = torch.nn.Module()
     module.device = torch.device("cpu")
     model = module.model = torch.nn.Linear(2, 1)
@@ -1337,15 +1333,15 @@ def test_foundation_native_ema_validation_retention(monkeypatch):
             assert _profile_validation(trainer, plan, module) is None
 
 
-def test_foundation_ddp_auto_admission(monkeypatch):
+def test_atomfuse_ddp_auto_admission(monkeypatch):
     from types import SimpleNamespace
 
     from lightning.pytorch.plugins.precision import Precision
     from lightning.pytorch.strategies import DDPStrategy
     from torch.nn.parallel import DistributedDataParallel
 
-    from equivariantx_foundation.models.tace.replay_loss import OnlineTrainingLoss
-    from tace.lightning import foundation
+    from atomfuse.models.tace.replay_loss import OnlineTrainingLoss
+    from tace.lightning import atomfuse
 
     model = torch.nn.Linear(2, 1)
     optimizer = torch.optim.AdamW(model.parameters())
@@ -1385,7 +1381,7 @@ def test_foundation_ddp_auto_admission(monkeypatch):
     monkeypatch.setattr(dist, "get_world_size", lambda: 2)
     admit = Mock(return_value=Mock())
     monkeypatch.setattr(OnlineTrainingLoss, "try_create", admit)
-    agree = foundation._agree_ddp_replay
+    agree = atomfuse._agree_ddp_replay
     peer = []
 
     def reduce(vote, op):
@@ -1402,10 +1398,10 @@ def test_foundation_ddp_auto_admission(monkeypatch):
         cpu_trainer.strategy = SimpleNamespace(root_device="cpu")
         return agree(cpu_trainer, objective, step, remaining)
 
-    monkeypatch.setattr(foundation, "_agree_ddp_replay", cpu_vote)
+    monkeypatch.setattr(atomfuse, "_agree_ddp_replay", cpu_vote)
 
     def run(expected_admit, expected_install, expected_votes=1):
-        callback = foundation.FoundationTrainingCallback()
+        callback = atomfuse.AtomFuseTrainingCallback()
         callback._defer_auto_ddp = True
         callback._source = torch.nn.Identity()
         admit.reset_mock()
@@ -1463,12 +1459,12 @@ def test_foundation_ddp_auto_admission(monkeypatch):
         run(False, False, expected_votes=0)
 
 
-def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_path):
+def test_atomfuse_callback_ordinary_fit_and_native_load(precision_model, tmp_path):
     """Exercise real E/F/S training, EMA evaluation and native checkpoint loading."""
     import lightning as L
     from torch.utils.data import DataLoader
 
-    from tace.utils.callbacks import EMACallback, FoundationTrainingCallback
+    from tace.utils.callbacks import AtomFuseTrainingCallback, EMACallback
 
     model = precision_model.train()
     device = next(model.parameters()).device
@@ -1498,7 +1494,7 @@ def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_p
         def on_fit_start(self, trainer, mod):
             assert (
                 mod.model is not model
-                and mod.model.readout_fn.representation._foundation_regional
+                and mod.model.readout_fn.representation._atomfuse_regional
             )
             assert all(
                 a is b
@@ -1518,7 +1514,7 @@ def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_p
         devices=1,
         max_epochs=1,
         inference_mode=False,
-        callbacks=[FoundationTrainingCallback(), ema, Audit()],
+        callbacks=[AtomFuseTrainingCallback(), ema, Audit()],
         logger=False,
         enable_checkpointing=False,
         enable_progress_bar=False,
@@ -1531,17 +1527,15 @@ def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_p
 
     if device.type == "cpu":
         with pytest.raises(RuntimeError, match="requires an NVIDIA CUDA device"):
-            FoundationTrainingCallback().setup(trainer, wrapped, "fit")
+            AtomFuseTrainingCallback().setup(trainer, wrapped, "fit")
         return
     simple = Mock(
         strategy=SimpleDDPStrategy(parallel_devices=[device]),
         precision_plugin=trainer.precision_plugin,
     )
-    deferred = FoundationTrainingCallback()
+    deferred = AtomFuseTrainingCallback()
     with pytest.raises(ValueError, match="single-device CUDA"):
-        FoundationTrainingCallback(replay_bucket=[24, 700]).setup(
-            simple, wrapped, "fit"
-        )
+        AtomFuseTrainingCallback(replay_bucket=[24, 700]).setup(simple, wrapped, "fit")
     from lightning.pytorch.strategies import DDPStrategy
 
     gpu = [torch.device("cuda:0"), torch.device("cuda:1")]
@@ -1549,7 +1543,7 @@ def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_p
         strategy=DDPStrategy(parallel_devices=gpu),
         precision_plugin=trainer.precision_plugin,
     )
-    replay = FoundationTrainingCallback(replay_bucket=[24, 700])
+    replay = AtomFuseTrainingCallback(replay_bucket=[24, 700])
     replay.setup(ddp, wrapped, "fit")
     assert replay._source is None and wrapped.model is model
     with pytest.raises(ValueError, match="default DDP reducer"):
@@ -1570,14 +1564,14 @@ def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_p
     assert wrapped.model is model
 
     with pytest.raises(ValueError, match="backend must be"):
-        FoundationTrainingCallback("typo").setup(trainer, wrapped, "fit")
+        AtomFuseTrainingCallback("typo").setup(trainer, wrapped, "fit")
     with pytest.raises(ValueError, match="without AMP"):
-        FoundationTrainingCallback().setup(
+        AtomFuseTrainingCallback().setup(
             Mock(strategy=trainer.strategy, precision_plugin=object()), wrapped, "fit"
         )
     wrapped.model = CompileTensorModel(model.readout_fn)
     with pytest.raises(ValueError, match="not XL-v2 or compile"):
-        FoundationTrainingCallback().setup(trainer, wrapped, "fit")
+        AtomFuseTrainingCallback().setup(trainer, wrapped, "fit")
     wrapped.model = model
     batch = {
         k: v.cpu() if torch.is_tensor(v) else v for k, v in model_batch(model).items()
@@ -1609,7 +1603,7 @@ def test_foundation_callback_ordinary_fit_and_native_load(precision_model, tmp_p
                 assert mod.model is not model
                 raise RuntimeError("intentional interrupted fit")
 
-        callback = FoundationTrainingCallback()
+        callback = AtomFuseTrainingCallback()
         interrupted = L.Trainer(
             accelerator=device.type,
             devices=1,
@@ -1915,7 +1909,6 @@ def make_model(
         config["product_basis"]["nonlinear"] = "bilinear_gate"
     elif interaction == "uv_o2_mag":
         config["parity"] = True
-        config["node_update"]["magnetic_type"] = "element2"
         config["angular_basis"]["magnetic_Lmax"] = 1
         config["fidelity"][0]["magnetic_scale"] = {1: 2.0, 6: 3.0, 8: 4.0}
         config["fidelity"][1]["magnetic_scale"] = {1: 3.0, 6: 4.0, 8: 5.0}

@@ -205,7 +205,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         num_head: Union[int, None] = None,
         gate_m0: bool = True,
         num_mag_radial_basis: int = 8,
-        magnetic_node_info_channel: int = 0,
         magnetic_edge_irreps: o3.Irreps = None,
         magnetic_node_irreps: o3.Irreps | None = None,
         magnetic_edge_feats_channel: int = 0,
@@ -281,7 +280,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.parity = parity
         self.num_head = num_head or 1
         self.num_mag_radial_basis = num_mag_radial_basis
-        self.magnetic_node_info_channel = magnetic_node_info_channel
         self.magnetic_edge_irreps = magnetic_edge_irreps
         self.magnetic_node_irreps = magnetic_node_irreps
         self.magnetic_edge_feats_channel = magnetic_edge_feats_channel

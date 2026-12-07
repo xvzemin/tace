@@ -24,7 +24,7 @@ from ..utils.callbacks import PrintMetricsCallback
 from ..utils.env import acceleration_enabled
 from ..utils.logger import log_parameters
 from ..utils.precision import resolve_precision
-from .foundation import FoundationTrainingCallback
+from .atomfuse import AtomFuseTrainingCallback
 from .lit_model import LightningWrapperModel
 
 
@@ -42,18 +42,18 @@ def check_training_entry(cfg, *, fast):
             for key in ("training_package", "replay_bucket"):
                 if key in callback:
                     raise ValueError(
-                        f"{key} requires _target_: tace.utils.callbacks.FoundationTrainingCallback"
+                        f"{key} requires _target_: tace.utils.callbacks.AtomFuseTrainingCallback"
                     )
         if not fast and (
-            isinstance(callback, FoundationTrainingCallback)
+            isinstance(callback, AtomFuseTrainingCallback)
             or target
             in (
-                "tace.utils.callbacks.FoundationTrainingCallback",
-                "tace.lightning.foundation.FoundationTrainingCallback",
-                FoundationTrainingCallback,
+                "tace.utils.callbacks.AtomFuseTrainingCallback",
+                "tace.lightning.atomfuse.AtomFuseTrainingCallback",
+                AtomFuseTrainingCallback,
             )
         ):
-            raise ValueError("Use tace-fast-train for a FoundationTrainingCallback.")
+            raise ValueError("Use tace-fast-train for a AtomFuseTrainingCallback.")
 
 
 def _maybe_start_wsd_decay_on_resume(cfg: Dict, resume_ckpt: str) -> None:
@@ -136,7 +136,7 @@ def build_trainer(
     # === User Callbacks Configuration ===
     initialized_callbacks = []
     for cb_name, cb_config in cfg.get("callbacks", {}).items():
-        if isinstance(cb_config, FoundationTrainingCallback):
+        if isinstance(cb_config, AtomFuseTrainingCallback):
             initialized_callbacks.append(cb_config)
             continue
         target = cb_config.get("_target_") if isinstance(cb_config, Mapping) else None
@@ -162,18 +162,18 @@ def build_trainer(
             logging.error(error_msg, exc_info=True)
 
     providers = [
-        c for c in initialized_callbacks if isinstance(c, FoundationTrainingCallback)
+        c for c in initialized_callbacks if isinstance(c, AtomFuseTrainingCallback)
     ]
     if providers and not fast:
-        raise ValueError("Use tace-fast-train for a FoundationTrainingCallback.")
+        raise ValueError("Use tace-fast-train for a AtomFuseTrainingCallback.")
     if providers and not generic_fast:
         raise ValueError(
-            "The specialized fast schedule cannot also use FoundationTrainingCallback."
+            "The specialized fast schedule cannot also use AtomFuseTrainingCallback."
         )
     if len(providers) > 1:
-        raise ValueError("Configure at most one FoundationTrainingCallback.")
+        raise ValueError("Configure at most one AtomFuseTrainingCallback.")
     if generic_fast and not providers:
-        initialized_callbacks.insert(0, FoundationTrainingCallback())
+        initialized_callbacks.insert(0, AtomFuseTrainingCallback())
 
     # === Built-in callbacks ===
     initialized_callbacks += [

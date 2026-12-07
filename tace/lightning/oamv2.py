@@ -8,17 +8,17 @@ import gc
 
 import torch
 
-from equivariantx_foundation.models.tace.tace_oam_xl_v2 import TACEOAMXLV2
-from equivariantx_foundation.models.tace.tace_oam_xl_v2.capture import CapturedTraining
-from equivariantx_foundation.models.tace.tace_oam_xl_v2.padding import (
+from atomfuse.models.tace.tace_oam_xl_v2 import TACEOAMXLV2
+from atomfuse.models.tace.tace_oam_xl_v2.capture import CapturedTraining
+from atomfuse.models.tace.tace_oam_xl_v2.padding import (
     pad_batch,
     padded_force_loss,
 )
-from equivariantx_foundation.models.tace.tace_oam_xl_v2.precision import (
+from atomfuse.models.tace.tace_oam_xl_v2.precision import (
     require_tensors,
     validate_environment,
 )
-from equivariantx_foundation.models.tace.tace_oam_xl_v2.training import (
+from atomfuse.models.tace.tace_oam_xl_v2.training import (
     GradientWorkspace,
 )
 from tace.lightning.lit_model import LightningWrapperModel
@@ -91,7 +91,7 @@ class OAMLightningModule(LightningWrapperModel):
             )
         require_tensors((*self.model.parameters(), *self.model.buffers()))
         original = self.model
-        from equivariantx_foundation import optimize
+        from atomfuse import optimize
 
         self.model = optimize(
             original, family="tace", task="joint_training", backend="cuda"

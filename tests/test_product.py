@@ -40,8 +40,8 @@ pytestmark = pytest.mark.usefixtures("double_precision")
 
 
 def test_cartesian_stage_requires_stf_projection():
+    from atomfuse.models.tace.nonlinear_ace import build_product
     from equivariantx import co3
-    from equivariantx_foundation.models.tace.nonlinear_ace import build_product
 
     product = co3.TensorProduct(
         "1o", "1o", "2e", [(0, 0, 0, "uuu", False)], backend="torch"
@@ -55,7 +55,7 @@ def test_cartesian_stage_requires_stf_projection():
 
 
 def test_cartesian_high_rank_keeps_factored_projector(monkeypatch):
-    from equivariantx_foundation.models.tace.nonlinear_ace import projector_matrix
+    from atomfuse.models.tace.nonlinear_ace import projector_matrix
     from tace.models.cartesian.prod import NonlinearIctdACE
 
     monkeypatch.setenv("TACE_USE_EQX", "1")
@@ -807,7 +807,7 @@ def test_nonlinear_product_without_eqx(monkeypatch):
     from tace.models.cartesian.layers import cartesian_modules
 
     def unexpected(*args):
-        pytest.fail("native product setup attempted to prepare a Foundation program")
+        pytest.fail("native product setup attempted to prepare a AtomFuse program")
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
     monkeypatch.setattr(
@@ -872,9 +872,7 @@ def test_native_full_model_trains_on_cpu(
         for p in host.readout_fn.representation.products
     )
     assert host.readout_fn.representation.interactions[-1].use_eqx
-    assert not any(
-        type(p).__module__.startswith("equivariantx_foundation") for p in host.modules()
-    )
+    assert not any(type(p).__module__.startswith("atomfuse") for p in host.modules())
     path = tmp_path / "standard.pt"
     torch.save(host, path)
 

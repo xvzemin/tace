@@ -29,7 +29,7 @@ from tace.models.spherical.base import EdgeInteraction, NodeEmbedding
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_config
 from tace.models.spherical.edge import Element2EdgeUpdate, ElementEdgeEmbedding
 from tace.models.spherical.fused import UvO2TensorProduct
-from tace.models.spherical.node import NODE_EMBEDDING, NODE_UPDATE, LinearNodeEmbedding
+from tace.models.spherical.node import NODE_EMBEDDING, LinearNodeEmbedding
 from tace.models.spherical.readout import EdgeReadOut
 from tace.models.spherical.representation import PairRepresentation
 from tace.models.spherical.scatter_norm import (
@@ -1453,6 +1453,7 @@ def test_tensor_embedding_constructions(
         "atomic_basis.edge_ace_hidden",
         "atomic_basis.use_asymmetric_contraction",
         "product_basis.num_gates_channel",
+        "node_update.magnetic_type",
         "special.direct_hessian.cutof",
         "universal_embedding.initial_noncollinear_magmoms",
     ],
@@ -1469,39 +1470,6 @@ def test_unknown_model_option_reports_path(path):
 def test_unknown_gate_is_not_silently_enabled(section):
     with pytest.raises(ValueError, match=f"{section}.nonlinear"):
         check_model_config({section: {"nonlinear": "gat"}})
-
-
-@pytest.mark.parametrize("magnetic_type", ["identity", "element", "element2"])
-def test_node_update_returns_source_and_target_info(magnetic_type):
-    update = NODE_UPDATE[magnetic_type](
-        num_elements=2,
-        num_radial_basis=3,
-        num_channel=5,
-    ).to(DEVICE, DTYPE)
-    magnetic_radial_basis = torch.randn(4, 3, dtype=DTYPE, device=DEVICE)
-    node_type = torch.tensor([0, 1, 0, 1], dtype=torch.long, device=DEVICE)
-    output = update(magnetic_radial_basis, node_type)
-    if magnetic_type == "identity":
-        source_info = target_info = magnetic_radial_basis
-    elif magnetic_type == "element":
-        source_info = target_info = update.embedding(
-            magnetic_radial_basis,
-            node_type,
-        )
-    else:
-        source_info = update.source_embedding(
-            magnetic_radial_basis,
-            node_type,
-        )
-        target_info = update.target_embedding(
-            magnetic_radial_basis,
-            node_type,
-        )
-
-    assert output[0].shape == (magnetic_radial_basis.size(0), update.out_dim)
-    assert output[1].shape == (magnetic_radial_basis.size(0), update.out_dim)
-    torch.testing.assert_close(output[0], source_info)
-    torch.testing.assert_close(output[1], target_info)
 
 
 @pytest.mark.parametrize("cls", [MergeRmsNorm, MergeLayerNorm])

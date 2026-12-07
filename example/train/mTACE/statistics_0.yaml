@@ -1,0 +1,122 @@
+data_schema: 3
+data_dtype: float64
+data_fingerprint: c7de98043eb9e854389b
+fidelity_idx: 0
+available: true
+num_graphs: 27382
+num_atoms: 438112
+atomic_numbers:
+- 26
+avg_num_neighbors: 51.299370937111966
+avg_neighbors_by_element:
+  26: 51.299370937111966
+mean_noncollinear_magmoms_xyz:
+- -0.4990907420855625
+- -0.5433660595598613
+- -0.2735471693025527
+std_noncollinear_magmoms_xyz:
+- 1.1775594735797448
+- 1.1755138421165232
+- 1.430311967041776
+rms_noncollinear_magmoms_xyz:
+- 1.2789596876574818
+- 1.2950210298250608
+- 1.4562350005738616
+mean_noncollinear_magmoms_norm: 2.263653672046851
+std_noncollinear_magmoms_norm: 0.5561562552621793
+max_noncollinear_magmoms_norm: 4.270788570840955
+mean_noncollinear_magmoms_xyz_by_element:
+  26:
+  - -0.4990907420855625
+  - -0.5433660595598613
+  - -0.2735471693025527
+std_noncollinear_magmoms_xyz_by_element:
+  26:
+  - 1.1775594735797448
+  - 1.1755138421165232
+  - 1.430311967041776
+rms_noncollinear_magmoms_xyz_by_element:
+  26:
+  - 1.2789596876574818
+  - 1.2950210298250608
+  - 1.4562350005738616
+mean_noncollinear_magmoms_norm_by_element:
+  26: 2.263653672046851
+std_noncollinear_magmoms_norm_by_element:
+  26: 0.5561562552621793
+rms_noncollinear_magmoms:
+  26: 1.3457882110790984
+rms_noncollinear_magmoms_by_element:
+  26: 1.3457882110790984
+rms_noncollinear_magmoms_norm:
+  26: 2.330973557816228
+rms_noncollinear_magmoms_norm_by_element:
+  26: 2.330973557816228
+max_noncollinear_magmoms_norm_by_element:
+  26: 4.270788570840955
+num_noncollinear_magmoms_by_element:
+  26: 438112
+mean_energy: -54545.24955754156
+std_energy: 1.4309881014303403
+atomic_energy:
+  26: -3409.07809734635
+mean_energy_per_atom:
+  26: -3409.0780973463475
+mean_delta_energy_per_atom:
+  26: 2.2414350784498785e-12
+mean_forces_xyz:
+- 1.141261039534271e-13
+- -6.664962520661085e-12
+- 6.893214911093548e-12
+std_forces_xyz:
+- 0.7217221043711564
+- 0.727451721115513
+- 0.7990727217537782
+rms_forces_xyz:
+- 0.7217221043711564
+- 0.727451721115513
+- 0.7990727217537782
+mean_forces_norm: 1.1276699385710012
+std_forces_norm: 0.6457139666958716
+mean_forces_xyz_by_element:
+  26:
+  - 1.141261039534271e-13
+  - -6.664962520661085e-12
+  - 6.893214911093548e-12
+std_forces_xyz_by_element:
+  26:
+  - 0.7217221043711564
+  - 0.727451721115513
+  - 0.7990727217537782
+rms_forces_xyz_by_element:
+  26:
+  - 0.7217221043711564
+  - 0.727451721115513
+  - 0.7990727217537782
+mean_forces_norm_by_element:
+  26: 1.1276699385710012
+std_forces_norm_by_element:
+  26: 0.6457139666958716
+rms_forces:
+  26: 0.750241298326266
+rms_forces_by_element:
+  26: 0.750241298326266
+rms_forces_norm:
+  26: 1.2994560466375316
+rms_forces_norm_by_element:
+  26: 1.2994560466375316
+num_forces_by_element:
+  26: 438112
+mean_squared_forces_xyz_by_element:
+  26: 0.5628620057142811
+recommended_forces_element_weights:
+  alpha_0:
+  - 1.0
+  alpha_0.25:
+  - 1.0
+  alpha_0.5:
+  - 1.0
+  alpha_0.75:
+  - 1.0
+  alpha_1:
+  - 1.0

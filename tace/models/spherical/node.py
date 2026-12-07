@@ -232,20 +232,6 @@ class Element2WignerTensorNodeEmbedding(WignerTensorNodeEmbedding):
     element_dependent = True
 
 
-class IdentityNodeUpdate(NodeUpdate):
-    """Return the magnetic radial node information for both endpoints."""
-
-    def _setup(self) -> None:
-        self.out_dim = self.num_radial_basis
-
-    def forward(
-        self,
-        magnetic_radial_basis: torch.Tensor,
-        node_type: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        return magnetic_radial_basis, magnetic_radial_basis
-
-
 class ElementNodeUpdate(NodeUpdate):
     """Apply one shared element-dependent map to both endpoints."""
 
@@ -267,47 +253,10 @@ class ElementNodeUpdate(NodeUpdate):
         return node_info, node_info
 
 
-class Element2NodeUpdate(NodeUpdate):
-    """Apply independent element-dependent maps to the two endpoints."""
-
-    def _setup(self) -> None:
-        self.out_dim = self.num_channel
-        irreps_in = f"{self.num_radial_basis}x0e"
-        irreps_out = f"{self.num_channel}x0e"
-        self.source_embedding = e3nnElementLinear(
-            irreps_in,
-            irreps_out,
-            num_elements=self.num_elements,
-            bias=self.use_bias,
-        )
-        self.target_embedding = e3nnElementLinear(
-            irreps_in,
-            irreps_out,
-            num_elements=self.num_elements,
-            bias=self.use_bias,
-        )
-
-    def forward(
-        self,
-        magnetic_radial_basis: torch.Tensor,
-        node_type: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        return (
-            self.source_embedding(magnetic_radial_basis, node_type),
-            self.target_embedding(magnetic_radial_basis, node_type),
-        )
-
-
 NODE_EMBEDDING = {
     "linear": LinearNodeEmbedding,
     "spherical_tensor": SphericalTensorNodeEmbedding,
     "spherical_tensor_element2": Element2SphericalTensorNodeEmbedding,
     "wigner_tensor": WignerTensorNodeEmbedding,
     "wigner_tensor_element2": Element2WignerTensorNodeEmbedding,
-}
-
-NODE_UPDATE = {
-    "identity": IdentityNodeUpdate,
-    "element": ElementNodeUpdate,
-    "element2": Element2NodeUpdate,
 }

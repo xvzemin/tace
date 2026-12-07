@@ -22,15 +22,15 @@ def select_schedule(cfg):
     if schedule == "auto":
         from tace.scripts.train_oamv2 import matches_config
 
-        return "oam_v2" if matches_config(cfg) else "foundation"
-    if schedule not in ("foundation", "oam_v2"):
-        raise ValueError("fast_schedule must be 'auto', 'foundation' or 'oam_v2'")
+        return "oam_v2" if matches_config(cfg) else "atomfuse"
+    if schedule not in ("atomfuse", "oam_v2"):
+        raise ValueError("fast_schedule must be 'auto', 'atomfuse' or 'oam_v2'")
     return schedule
 
 
 def launch(cfg, *, schedule=None):
-    """Run the selected Foundation training schedule."""
-    from equivariantx_foundation.registry import require_cuda
+    """Run the selected AtomFuse training schedule."""
+    from atomfuse.registry import require_cuda
 
     if schedule is None:
         schedule = select_schedule(cfg)

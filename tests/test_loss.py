@@ -917,7 +917,6 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     from tace.models.linear import enable_lora, switch_e3nn_weight_layout
     from tace.models.spherical.edge import Element2EdgeUpdate
     from tace.models.spherical.node import (
-        Element2NodeUpdate,
         ElementNodeUpdate,
         SphericalTensorNodeEmbedding,
     )
@@ -941,7 +940,6 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     model.initial = SphericalTensorNodeEmbedding(3, 4, 4, 1, 1, 2.0, bias=True)
     model.endpoints = Element2EdgeUpdate(0, 1, 3, 4, 4, 4, bias=True)
     model.node_update = ElementNodeUpdate(3, 4, 4, bias=True)
-    model.node_update_pair = Element2NodeUpdate(3, 4, 4, bias=True)
     model.invariant = UniversalInvariantEmbedding(
         4, {"energy": {}, "fidelity_idx": {"num_embeddings": 3}}, bias=True
     )
@@ -1051,7 +1049,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         torchLinear,
     )
     from tace.models.spherical.node import (
-        Element2NodeUpdate,
         ElementNodeUpdate,
         SphericalTensorNodeEmbedding,
     )
@@ -1107,7 +1104,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     model.adapter = enable_lora(mlpLinear(4, 6), r=2, freeze_base=False)
     model.initial = SphericalTensorNodeEmbedding(3, 4, 4, 1, 1, 2.0)
     model.node_update = ElementNodeUpdate(3, 4, 6)
-    model.node_update_pair = Element2NodeUpdate(3, 4, 6)
     model.head = ScalarReadOut(
         layer=0,
         num_layers=1,
@@ -1126,7 +1122,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         model.edge_head,
         model.initial,
         model.node_update,
-        model.node_update_pair,
     ):
         switch_e3nn_weight_layout(module, "matrix")
     product_kwargs = dict(
@@ -1181,8 +1176,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         model.head.linear2[0],
         model.edge_head.linear_down,
         model.node_update.embedding,
-        model.node_update_pair.source_embedding,
-        model.node_update_pair.target_embedding,
     ):
         expected.update(id(p) for p in module.weight)
     expected.add(id(model.mace.weight))
@@ -1234,11 +1227,11 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
 def test_optimizer_eqx_parameter_roles(caplog):
     from e3nn import o3
 
-    from equivariantx import co2, co3, o2
-    from equivariantx import o3 as eqx_o3
-    from equivariantx_foundation.adapters.mace.symmetric_contraction import (
+    from atomfuse.adapters.mace.symmetric_contraction import (
         UuuSymmetricContraction,
     )
+    from equivariantx import co2, co3, o2
+    from equivariantx import o3 as eqx_o3
     from tace.lightning.optimizer import get_optimizer_param_groups
 
     class Contraction(torch.nn.Module):
@@ -1917,7 +1910,7 @@ def test_muon_linear_matrices_are_independent(elements, experts):
 
 
 def test_oam_linear_keeps_optimizer_role():
-    from equivariantx_foundation.models.tace.tace_oam_xl_v2.model import (
+    from atomfuse.models.tace.tace_oam_xl_v2.model import (
         LinearMap,
         transplant,
     )

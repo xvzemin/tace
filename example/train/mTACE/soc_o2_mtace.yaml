@@ -61,9 +61,6 @@ model:
 
     parity: true
 
-    node_update:
-      magnetic_type: element
-
     angular_basis:
       magnetic_Lmax: 2
       use_spin_orbit_coupling: true

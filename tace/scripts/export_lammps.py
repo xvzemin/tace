@@ -13,9 +13,9 @@ from tace.lightning import load_tace
 from tace.models.compile import export_lammps_aotinductor
 from tace.utils.env import enable_acceleration
 
-FOUNDATION_BACKENDS = ("eqx-foundation", "eqx-foundation-throughput")
-REGIONAL_MPI = "eqx-regional-mpi"
-ALLOWED_BACKEND = ["mliap", "aoti", REGIONAL_MPI, *FOUNDATION_BACKENDS]
+ATOMFUSE_BACKENDS = ("atomfuse", "atomfuse-throughput")
+REGIONAL_MPI = "atomfuse-regional-mpi"
+ALLOWED_BACKEND = ["mliap", "aoti", REGIONAL_MPI, *ATOMFUSE_BACKENDS]
 
 
 def parse_args():
@@ -92,11 +92,9 @@ def main():
         raise ValueError(
             "The regional MPI loader is eager and does not produce a .pt2 package."
         )
-    if args.backend in FOUNDATION_BACKENDS:
+    if args.backend in ATOMFUSE_BACKENDS:
         if torch.device(args.device).type != "cuda" or args.dtype == "float64":
-            raise ValueError(
-                "The single-rank EQX foundation package requires FP32 on CUDA."
-            )
+            raise ValueError("The single-rank AtomFuse package requires FP32 on CUDA.")
         args.dtype = "float32"
         enable_acceleration(enable_eqx=True, enable_compile=True, force=True)
     elif args.backend == "aoti":
@@ -118,24 +116,24 @@ def main():
         prepare_conv_weights(model, args.conv_weights)
 
     if args.backend == REGIONAL_MPI:
-        from equivariantx_foundation.targets.lammps import export_distributed
+        from atomfuse.targets.lammps import export_distributed
 
         path = export_distributed(
             model, args.output or f"{args.model}-{REGIONAL_MPI}.pt"
         )
-        print(f"[Done] Distributed EQX ML-IAP loader saved to: {path}")
+        print(f"[Done] Distributed AtomFuse ML-IAP loader saved to: {path}")
         return
 
-    if args.backend in FOUNDATION_BACKENDS:
-        from equivariantx_foundation.targets.lammps import export
+    if args.backend in ATOMFUSE_BACKENDS:
+        from atomfuse.targets.lammps import export
 
         path = export(
             model,
             args.output or f"{args.model}-{args.backend}.pt",
-            capacity=args.backend == "eqx-foundation",
+            capacity=args.backend == "atomfuse",
             aoti_package=args.aoti_package,
         )
-        print(f"[Done] Single-rank EQX ML-IAP loader saved to: {path}")
+        print(f"[Done] Single-rank AtomFuse ML-IAP loader saved to: {path}")
         return
 
     try:

@@ -487,7 +487,7 @@ for nodes in (255, 1025) if data['dynamic'] else (data['rows']-1, data['rows']+1
         pass
     else:
         raise AssertionError('The checked package accepted a node count outside its contract')
-assert not any(name.startswith(('equivariantx', 'e3nn', 'tace')) for name in sys.modules)
+assert not any(name.startswith(('atomfuse', 'equivariantx', 'e3nn', 'tace')) for name in sys.modules)
 del runner
 print('AOTI checks complete', flush=True)
 """

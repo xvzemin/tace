@@ -678,9 +678,7 @@ for case in torch.load(sys.argv[2], weights_only=True):
     if device == "cuda":
         script = package_script(script)
     else:
-        script += (
-            "\nassert not any(name.startswith('equivariantx') for name in sys.modules)"
-        )
+        script += "\nassert not any(name.startswith(('atomfuse', 'equivariantx')) for name in sys.modules)"
     result = subprocess.run(
         [sys.executable, "-I", "-c", script, str(package), str(data)],
         cwd=tmp_path,

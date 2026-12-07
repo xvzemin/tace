@@ -121,14 +121,14 @@ tace-average = "tace.scripts.average:main"
 tace-plot-diatom = "tace.scripts.plot_diatom:main"
 
 [tool.setuptools.packages.find]
-include = ["tace", "tace.*", "equivariantx", "equivariantx.*", "equivariantx_foundation", "equivariantx_foundation.*"]
+include = ["tace", "tace.*", "equivariantx", "equivariantx.*", "atomfuse", "atomfuse.*"]
 namespaces = false
-exclude = ["equivariantx.tests", "equivariantx.tests.*", "equivariantx_foundation.tests", "equivariantx_foundation.tests.*"]
+exclude = ["equivariantx.tests", "equivariantx.tests.*", "atomfuse.tests", "atomfuse.tests.*"]
 
 [tool.setuptools.package-data]
 "tace.dataset" = ["stats_yaml/*.yaml"]
 equivariantx = ["LICENSE.md", "ops/common/cuda/csrc/*.cpp", "ops/cuda/co2/*.cu"]
-equivariantx_foundation = ["LICENSE.md", "models/tace/tace_oam_xl_v2/README.rst"]
+atomfuse = ["LICENSE.md", "models/tace/tace_oam_xl_v2/README.rst"]
 
 [tool.ruff]
 target-version = "py310"
@@ -147,7 +147,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["equivariantx", "equivariantx_foundation", "tace"]
+known-first-party = ["equivariantx", "atomfuse", "tace"]
 
 [tool.ruff.format]
 line-ending = "lf"

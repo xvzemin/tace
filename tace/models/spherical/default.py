@@ -43,9 +43,7 @@ DEFAULT_MODEL_CONFIG = {
     "edge_update": {
         "type": "identity",
     },
-    "node_update": {
-        "magnetic_type": "identity",
-    },
+    "node_update": {},
     "radial_basis": {
         "bias": False,
         "radial_basis": "j0",

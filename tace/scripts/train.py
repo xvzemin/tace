@@ -28,7 +28,7 @@ from tace.dataset.statistics import (
     missing_model_statistics,
     prepare_atomic_energies,
 )
-from tace.lightning.foundation import foundation_source
+from tace.lightning.atomfuse import atomfuse_source
 from tace.lightning.lit_model import LightningWrapperModel, finetune, load_tace
 from tace.lightning.torch_model import create_model
 from tace.lightning.trainer import check_training_entry, train
@@ -208,7 +208,7 @@ def train_from_config(
     """Build the dataset and run the shared fit and test lifecycle."""
     check_training_entry(cfg, fast=fast)
     source = (
-        foundation_source(cfg.get("misc", {}).get("env", {}))
+        atomfuse_source(cfg.get("misc", {}).get("env", {}))
         if fast and module_type is LightningWrapperModel
         else nullcontext()
     )

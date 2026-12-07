@@ -16,7 +16,7 @@ Start TACE source files, including tests and runnable examples, with this four-l
 ################################################################################
 ```
 
-Keep any shebang or encoding declaration first. Use the language's comment syntax outside Python. Preserve upstream authors, licenses and notices for adapted code. EquivariantX and EquivariantX Foundation use module docstrings instead.
+Keep any shebang or encoding declaration first. Use the language's comment syntax outside Python. Preserve upstream authors, licenses and notices for adapted code. EquivariantX and AtomFuse use module docstrings instead.
 
 ## Write the interface
 

@@ -42,7 +42,7 @@ For a supported **model-specific CUDA training plan**, use the same YAML:
 This command always enables compilation, matrix weights and EQX; it ignores
 the corresponding three environment switches. Use ``tace-train`` for the
 general training path. For the plan interface,
-see :doc:`foundation_adapters`.
+see :doc:`atomfuse_adapters`.
 
 .. _tace-export-tutorial:
 

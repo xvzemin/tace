@@ -80,10 +80,10 @@ on one node:
 For multiple nodes, use the scheduler's MPI launcher, make the loader and its
 dependencies available to each rank, and set the GPU count per node according
 to the `Kokkos launch guide <https://docs.lammps.org/Speed_kokkos.html>`__.
-For supported regional distributed models, ``--backend eqx-regional-mpi``
-exports a dedicated ML-IAP loader. The FP32 ``eqx-foundation`` (capacity)
-and ``eqx-foundation-throughput`` loaders are **single-rank**, not MPI
-replacements. See the `Foundation backend reference <https://github.com/xvzemin/tace/tree/main/equivariantx_foundation>`__.
+For supported regional distributed models, ``--backend atomfuse-regional-mpi``
+exports a dedicated ML-IAP loader. The FP32 ``atomfuse`` (capacity)
+and ``atomfuse-throughput`` loaders are **single-rank**, not MPI
+replacements. See the `Foundation backend reference <https://github.com/xvzemin/tace/tree/main/atomfuse>`__.
 
 .. dropdown:: Check MPI exchange with only one GPU
 

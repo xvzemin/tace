@@ -1727,7 +1727,7 @@ def test_lightning_model_training_precision(
 
 
 @pytest.mark.parametrize("path_class", [PurePosixPath, PureWindowsPath])
-def test_foundation_aoti_output_keeps_version(monkeypatch, path_class):
+def test_atomfuse_aoti_output_keeps_version(monkeypatch, path_class):
     from tace.scripts import export_eval
 
     monkeypatch.setattr(export_eval, "Path", path_class)

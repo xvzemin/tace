@@ -564,7 +564,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
 
     def build_eqx(self) -> None:
         """Build the fused product from its operators and parameters."""
-        from equivariantx_foundation.models.tace.nonlinear_ace import (
+        from atomfuse.models.tace.nonlinear_ace import (
             build,
             build_product,
         )
@@ -595,7 +595,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
                 has_lora(layer) for layer in (self.linear_up, *self.coefs, self.linear)
             )
         ):
-            from equivariantx_foundation.models.tace.nonlinear_ace import run
+            from atomfuse.models.tace.nonlinear_ace import run
 
             output = run(self, node_feats, node_type)
         else:

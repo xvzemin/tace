@@ -15,9 +15,7 @@ import torch
 from packaging.requirements import Requirement
 
 
-def check_model(
-    device, *, cartesian=False, rotary=False, radial=None, foundation=False
-):
+def check_model(device, *, cartesian=False, rotary=False, radial=None, atomfuse=False):
     from copy import deepcopy
 
     from ase import Atoms
@@ -64,8 +62,8 @@ def check_model(
         neighborlist_backend="ase",
     )
     data = Batch.from_data_list([graph]).to(device).to_dict()
-    if foundation:
-        from equivariantx_foundation import optimize
+    if atomfuse:
+        from atomfuse import optimize
 
         host = model.double()
         model = optimize(host, family="tace", task="training")
@@ -74,7 +72,7 @@ def check_model(
         assert all(params[n] is p for n, p in model.named_parameters())
         expected = host(data)
     outputs = model(data)
-    if foundation:
+    if atomfuse:
         for key in targets:
             torch.testing.assert_close(outputs[key], expected[key])
     assert outputs["forces"].shape == (2, 3)
@@ -88,7 +86,7 @@ def main():
     dist = distribution("tace")
     contents = {p.as_posix() for p in dist.files}
     source = Path(__file__).resolve().parents[1]
-    for package in ("equivariantx_foundation", "equivariantx", "tace"):
+    for package in ("atomfuse", "equivariantx", "tace"):
         path = f"{package}/__init__.py"
         assert path in contents
         module = import_module(package)
@@ -109,11 +107,11 @@ def main():
     } <= contents
     assert not {
         Requirement(r).name.lower().replace("_", "-") for r in dist.requires
-    } & {"equivariantx", "equivariantx-foundation"}
+    } & {"equivariantx", "atomfuse"}
 
+    from atomfuse import optimize
     from equivariantx.o3 import ElementwiseTensorProduct
     from equivariantx.ops import resolve_backend
-    from equivariantx_foundation import optimize
 
     device = "cuda" if torch.version.cuda and torch.cuda.is_available() else "cpu"
     assert resolve_backend() == ("cuda" if device == "cuda" else "torch")
@@ -129,13 +127,13 @@ def main():
     except RuntimeError as error:
         assert "requires an NVIDIA CUDA device" in str(error)
     else:
-        raise AssertionError("Foundation accepted CPU execution")
+        raise AssertionError("AtomFuse accepted CPU execution")
 
     os.environ["TACE_USE_EQX"] = "0"
     check_model(device)
     check_model(device, radial="ejn")
     if device == "cuda":
-        check_model(device, foundation=True)
+        check_model(device, atomfuse=True)
     os.environ["TACE_USE_EQX"] = "1"
     check_model(device, cartesian=True)
     check_model(device, rotary=True)

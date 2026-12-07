@@ -92,7 +92,7 @@ or :doc:`choose training data </start/data>`.
 Run the ``pip install ".[extra]"`` commands below **from the checkout root**.
 For a PyPI installation use ``tace[extra]`` only if that release provides
 the extra. For example, `v0.2.4 <https://pypi.org/project/TACE/0.2.4/>`__
-does not include Foundation or the ``spb`` extra.
+does not include AtomFuse or the ``spb`` extra.
 
 .. _optional-components:
 .. _install-accelerators:
@@ -116,12 +116,12 @@ environment switch is needed. EQX selects CUDA on an available NVIDIA GPU
 and PyTorch otherwise. Native CUDA kernels need a compatible CUDA toolkit
 and C++ compiler; CPU execution needs no CUDA toolkit.
 
-.. _install-foundation:
+.. _install-atomfuse:
 
-EquivariantX Foundation
-^^^^^^^^^^^^^^^^^^^^^^^
+AtomFuse
+^^^^^^^^
 
-`EquivariantX Foundation <https://github.com/xvzemin/tace/tree/main/equivariantx_foundation>`__
+`AtomFuse <https://github.com/xvzemin/tace/tree/main/atomfuse>`__
 provides model-specific training and inference plans. It is **also bundled**.
 It installs on CPU, but executing a plan requires NVIDIA CUDA. Use
 ``tace-fast-train -cn tace.yaml`` for a supported model; ordinary training

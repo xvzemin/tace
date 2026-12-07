@@ -844,8 +844,11 @@ def custom_ops_libs_from_model(model: torch.nn.Module) -> Set[str]:
                 if isinstance(node.target, torch._ops.OpOverload):
                     if node.target.namespace == "eqx":
                         libs.add("equivariantx")
-                    elif node.target.namespace.startswith("eqx_"):
-                        from equivariantx_foundation.registry import registration_module
+                    elif (
+                        node.target.namespace == "atomfuse"
+                        or node.target.namespace.startswith("eqx_")
+                    ):
+                        from atomfuse.registry import registration_module
 
                         libs.add(registration_module(node.target))
     return libs

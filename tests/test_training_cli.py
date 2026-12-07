@@ -25,7 +25,7 @@ def test_recipe_uses_bundled_training_data(recipe):
 
 @pytest.fixture
 def xl_training_recipe():
-    from equivariantx_foundation.models.tace.tace_oam_xl_v2.contract import ARCHITECTURE
+    from atomfuse.models.tace.tace_oam_xl_v2.contract import ARCHITECTURE
 
     cfg = OmegaConf.create(
         {
@@ -73,7 +73,7 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
         True,
         force_add=True,
     )
-    assert train_fast.select_schedule(les) == "foundation"
+    assert train_fast.select_schedule(les) == "atomfuse"
     for key, value in (
         ("model.config.product_basis.correlation", 2),
         ("model.config.product_basis.type", "cgtp"),
@@ -98,14 +98,14 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch):
         ("dtype.matmul", "ieee"),
         (
             "callbacks.custom._target_",
-            "tace.utils.callbacks.FoundationTrainingCallback",
+            "tace.utils.callbacks.AtomFuseTrainingCallback",
         ),
         ("resume_from_model", "another.ckpt"),
-        ("fast_schedule", "foundation"),
+        ("fast_schedule", "atomfuse"),
     ):
         changed = OmegaConf.create(original)
         OmegaConf.update(changed, key, value)
-        assert train_fast.select_schedule(changed) == "foundation", key
+        assert train_fast.select_schedule(changed) == "atomfuse", key
     for name in train_fast.FIXED_ENVIRONMENT:
         monkeypatch.setenv(name, "0")
         cfg.misc.env[name] = "0"
@@ -223,16 +223,16 @@ def test_fast_train_resume_uses_checkpoint_metadata(
     ]:
         with monkeypatch.context() as patch:
             patch.setitem(container, key, value)
-            assert schedule() == "foundation", key
+            assert schedule() == "atomfuse", key
     path.write_bytes(b"not a checkpoint")
-    assert train_fast.select_schedule(cfg) == "foundation"
+    assert train_fast.select_schedule(cfg) == "atomfuse"
     with monkeypatch.context() as patch:
         patch.setattr(
             torch,
             "load",
             lambda *a, **kw: pytest.fail("explicit schedules must not probe the file"),
         )
-        for selected in ("foundation", "oam_v2"):
+        for selected in ("atomfuse", "oam_v2"):
             cfg.fast_schedule = selected
             assert train_fast.select_schedule(cfg) == selected
 
@@ -256,7 +256,7 @@ def test_training_entry_policies(monkeypatch):
         )
     )
     monkeypatch.setattr(train, "train", fit)
-    monkeypatch.setattr("equivariantx_foundation.registry.require_cuda", Mock())
+    monkeypatch.setattr("atomfuse.registry.require_cuda", Mock())
     monkeypatch.setattr(
         train_oamv2, "configure_environment", Mock(side_effect=AssertionError)
     )
@@ -284,12 +284,12 @@ def test_fast_train_without_cuda(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         train_oamv2, "configure_environment", Mock(side_effect=AssertionError)
     )
-    for schedule in ("foundation", "oam_v2"):
+    for schedule in ("atomfuse", "oam_v2"):
         with pytest.raises(RuntimeError, match="requires an NVIDIA CUDA device"):
             train_fast.launch(OmegaConf.create({"fast_schedule": schedule}))
     # Inspecting config outside the source tree never checks for the backend.
     monkeypatch.setattr(
-        "equivariantx_foundation.registry.require_cuda",
+        "atomfuse.registry.require_cuda",
         Mock(side_effect=AssertionError),
     )
     monkeypatch.chdir(tmp_path)
@@ -303,8 +303,7 @@ def test_fast_train_sweep_does_not_mix_process_policies(monkeypatch):
     from tace.scripts import train_fast
 
     jobs = [
-        OmegaConf.create({"fast_schedule": s})
-        for s in ("oam_v2", "oam_v2", "foundation")
+        OmegaConf.create({"fast_schedule": s}) for s in ("oam_v2", "oam_v2", "atomfuse")
     ]
     monkeypatch.setattr(
         train_fast, "training_cli", lambda task: lambda: [task(cfg) for cfg in jobs]
@@ -331,7 +330,7 @@ from unittest.mock import patch
 from tace.scripts import train_fast
 import torch
 assert not torch.cuda.is_initialized()
-assert not {'equivariantx','equivariantx_foundation','e3nn','lightning','torch._inductor.config'} & sys.modules.keys()
+assert not {'equivariantx','atomfuse','e3nn','lightning','torch._inductor.config'} & sys.modules.keys()
 def fit(cfg, module_type, *, fast):
     import torch._inductor.config as inductor
     assert fast and module_type.__name__ == 'OAMLightningModule'
@@ -342,7 +341,7 @@ def fit(cfg, module_type, *, fast):
 stub = ModuleType('tace.scripts.train')
 stub.train_from_config = fit
 sys.modules[stub.__name__] = stub
-with patch('equivariantx_foundation.registry.require_cuda'), patch('torch.cuda.set_device') as select:
+with patch('atomfuse.registry.require_cuda'), patch('torch.cuda.set_device') as select:
     train_fast.main()
     select.assert_called_once_with(0)
 """
@@ -377,7 +376,7 @@ with patch('equivariantx_foundation.registry.require_cuda'), patch('torch.cuda.s
     assert "captured OAM-v2" in result.stdout
 
 
-@pytest.mark.parametrize("schedule", ["foundation", "oam_v2"])
+@pytest.mark.parametrize("schedule", ["atomfuse", "oam_v2"])
 def test_fast_train_fixes_acceleration_flags(monkeypatch, xl_training_recipe, schedule):
     from tace.scripts import train, train_fast, train_oamv2
 
@@ -387,7 +386,7 @@ def test_fast_train_fixes_acceleration_flags(monkeypatch, xl_training_recipe, sc
         monkeypatch.setenv(key, "0")
         cfg.misc.env[key] = "0"
     before = OmegaConf.to_container(cfg)
-    monkeypatch.setattr("equivariantx_foundation.registry.require_cuda", Mock())
+    monkeypatch.setattr("atomfuse.registry.require_cuda", Mock())
     seen = []
 
     def run(selected, **kwargs):

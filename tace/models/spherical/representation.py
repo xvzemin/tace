@@ -39,7 +39,7 @@ from .inter import (
 from .mtace import MagneticBasis, O2MagneticInteraction, O3MagneticWigner6jInteraction
 from .node import (
     NODE_EMBEDDING,
-    NODE_UPDATE,
+    ElementNodeUpdate,
     SphericalTensorNodeEmbedding,
     WignerTensorNodeEmbedding,
 )
@@ -65,7 +65,6 @@ class NodeRepresentation(torch.nn.Module):
         node_embedding: Dict,
         edge_embedding: Dict,
         edge_update: Dict,
-        node_update: Union[Dict, None],
         radial_basis: Dict,
         angular_basis: Union[Dict, None],
         atomic_basis: Dict,
@@ -383,20 +382,18 @@ class NodeRepresentation(torch.nn.Module):
         self.node_updates = (
             torch.nn.ModuleList(
                 [
-                    NODE_UPDATE[
-                        "element"
-                        if issubclass(cls, O3MagneticWigner6jInteraction)
-                        else (node_update or {}).get("magnetic_type", "identity")
-                    ](
+                    ElementNodeUpdate(
                         num_elements=self.num_elements,
                         num_radial_basis=radial_basis["num_mag_radial_basis"],
                         num_channel=num_channel,
                         bias=radial_basis["bias"],
                     )
+                    if issubclass(cls, O3MagneticWigner6jInteraction)
+                    else None
                     for cls in interaction_classes
                 ]
             )
-            if uses_magnetic_interaction
+            if self.use_magnetic_wigner6j
             else None
         )
 
@@ -453,11 +450,6 @@ class NodeRepresentation(torch.nn.Module):
                     layer=layer,
                     num_hidden_channel=atomic_basis["num_hidden_channel"][layer],
                     edge_feats_channel=self.edge_updates[layer].out_dim,
-                    magnetic_node_info_channel=(
-                        self.node_updates[layer].out_dim
-                        if self.node_updates is not None
-                        else 0
-                    ),
                     magnetic_edge_feats_channel=(
                         self.magnetic_edge_updates[layer].out_dim
                         if issubclass(
@@ -694,6 +686,7 @@ class NodeRepresentation(torch.nn.Module):
 
         initial_noncollinear_magmoms = data.get("initial_noncollinear_magmoms")
         magnetic_radial_basis = None
+        magnetic_node_info = None
         magnetic_node_attrs = None
         magnetic_edge_attrs = None
         if self.use_magnetic_interaction:
@@ -715,6 +708,7 @@ class NodeRepresentation(torch.nn.Module):
                 compute_edge=getattr(self, "use_magnetic_edge_attrs", True),
             )
             magnetic_radial_basis = magnetic_radial_basis.to(self.model_dtype)
+            magnetic_node_info = (magnetic_radial_basis, magnetic_radial_basis)
             magnetic_node_attrs = magnetic_node_attrs.to(self.model_dtype)
             if magnetic_edge_attrs is not None:
                 magnetic_edge_attrs = magnetic_edge_attrs.to(self.model_dtype)
@@ -792,26 +786,21 @@ class NodeRepresentation(torch.nn.Module):
                 data["edge_index"],
                 edge_cutoff,
             )
-            magnetic_node_info = (
-                self.node_updates[idx](
-                    magnetic_radial_basis,
-                    node_types,
-                )
-                if self.node_updates is not None
-                else None
-            )
             if graph.lmp and idx > 0:
                 local_node_type = node_type_local
             interaction_inputs = {}
             if pairs is not None:
                 interaction_inputs["edge_pairs"] = pairs
             if isinstance(inter, O3MagneticWigner6jInteraction):
+                source_info, _ = self.node_updates[idx](
+                    magnetic_radial_basis, node_types
+                )
                 interaction_inputs = {
                     "magnetic_node_attrs": magnetic_node_attrs,
                     "magnetic_edge_feats": self.magnetic_edge_updates[idx](
                         node_feats,
                         node_types,
-                        magnetic_node_info[0][data["edge_index"][0]],
+                        source_info[data["edge_index"][0]],
                         data["edge_index"],
                         edge_cutoff,
                     ),

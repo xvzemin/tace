@@ -325,7 +325,7 @@ class Convolution(torch.nn.Module):
                     tuple(ir.l for _, ir in reshape_out.irreps for _ in range(ir.dim)),
                 )
             )
-        from equivariantx_foundation.models.tace.tece_oam_rra.program import metadata
+        from atomfuse.models.tace.tece_oam_rra.program import metadata
 
         self._eqx_metadata = metadata(self)
         if self._eqx_metadata is not None:
@@ -524,7 +524,7 @@ class Convolution(torch.nn.Module):
         hidden = self.EDGE_CHANNELS
         coefs = self.scalar_act(self.linear_coefs(message[:, : self.irreps_in[0].mul]))
         if fused and self._eqx_metadata is not None:
-            from equivariantx_foundation.models.tace.tece_oam_rra import LocalSplit
+            from atomfuse.models.tace.tece_oam_rra import LocalSplit
 
             gate, scalar = LocalSplit.apply(
                 packed, self.projection_slices, self._eqx_split_metadata
@@ -725,7 +725,7 @@ class UvSO2Interaction(O3CgtpInteraction):
         )
         prepared = self._rotary_radial(node_feats, edge_feats, edge_index)
         if prepared is not None:
-            from equivariantx_foundation.models.tace.tece_oam_rra.interaction import (
+            from atomfuse.models.tace.tece_oam_rra.interaction import (
                 stream,
             )
 
