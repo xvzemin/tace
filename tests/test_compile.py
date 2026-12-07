@@ -1934,8 +1934,8 @@ def test_compile_direct_hessian(dtype, interaction_type):
         assert "direct_hessian_pair_index" not in sample
         assert "direct_hessian_edge_pairs" not in sample
         assert actual["direct_hessian"].shape == (8, 3, 3)
-        if distance > 1:
-            assert not actual["direct_hessian"][[1, 2, 5, 6]].any()
+        blocks = actual["direct_hessian"].reshape(2, 2, 2, 3, 3)
+        torch.testing.assert_close(blocks.sum(dim=2), torch.zeros_like(blocks[:, :, 0]))
 
     isolated = {key: value[:2] for key, value in sample.items()}
     isolated["ptr"] = sample["ptr"].new_tensor([0, 1, 2])
@@ -1949,6 +1949,7 @@ def test_compile_direct_hessian(dtype, interaction_type):
     for key in targets:
         torch.testing.assert_close(actual[key], expected[key])
     assert actual["direct_hessian"].shape == (2, 3, 3)
+    assert not actual["direct_hessian"].any()
     isolated = {key: value[:1] for key, value in isolated.items()}
     isolated["ptr"] = sample["ptr"].new_tensor([0, 1])
     isolated["edge_index"] = sample["edge_index"][:, :0]

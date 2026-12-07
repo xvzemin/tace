@@ -104,10 +104,9 @@ class DirectHessianReadout(torch.nn.Module):
 
     Notes
     -----
-    Returns ``(sum_g N_g**2, 3, 3)`` in row-major atom-pair order.
-    Enforces ``H_ij = H_ji.T`` but not energy-derivative consistency or
-    the acoustic sum rule. Periodic image contributions are summed into
-    fixed-cell atom-pair blocks.
+    Returns symmetric blocks of shape ``(sum_g N_g**2, 3, 3)`` in row-major
+    atom-pair order, before the model's acoustic sum rule projection.
+    Periodic image contributions are summed into fixed-cell atom-pair blocks.
     """
 
     float64_buffers = ("basis",)

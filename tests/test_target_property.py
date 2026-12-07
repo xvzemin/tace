@@ -25,12 +25,13 @@ from tace.dataset.quantity import (
 )
 from tace.dataset.read import ASEDatabaseSource, ASEFileSource
 from tace.lightning import create_model, export_tace, load_tace
+from tace.models.hessian import AcousticSumRule, prepare_direct_hessian_inputs
 from tace.models.spherical.basis_change import DirectVirials
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 from tace.models.spherical.les import TACELES, required_les_irreps
 from tace.models.spherical.readout import DirectHessianReadout, _sparse_symmetric_blocks
 from tace.models.spherical.representation import PairRepresentation
-from tace.models.utils import get_target_irreps, prepare_direct_hessian_inputs
+from tace.models.utils import get_target_irreps
 from tace.utils.loss.common import hessian_loss, prepare_tensor_loss_counts
 from tace.utils.loss.normal import NormalLoss
 from tace.utils.loss.uncertainty import UncertaintyLoss
@@ -870,6 +871,49 @@ def test_rank_two_cartesian_readouts(device):
     torch.testing.assert_close(symmetric, (expected + expected.mT) / 2)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_acoustic_sum_rule(device, dtype):
+    sizes = (1, 3, 4)
+    ptr = torch.tensor([0, 1, 4, 8], device=device)
+    data = dict(
+        ptr=ptr,
+        batch=torch.repeat_interleave(torch.arange(3, device=device), ptr.diff()),
+        direct_hessian_pair_index=hessian_pair_indices(ptr),
+    )
+    raw = torch.randn(26, 3, 3, dtype=dtype, device=device, requires_grad=True)
+    project = AcousticSumRule()
+    inputs, reference = [], []
+    for n, chunk in zip(sizes, raw.split([n * n for n in sizes])):
+        blocks = chunk.reshape(n, n, 3, 3)
+        blocks = (blocks + blocks.permute(1, 0, 3, 2)) * 0.5
+        inputs.append(blocks.reshape(-1, 3, 3))
+        p = torch.eye(n, dtype=torch.float64, device=device) - 1 / n
+        expected = torch.einsum("ij,jkab,kl->ilab", p, blocks.double(), p).to(dtype)
+        reference.append(expected.reshape(-1, 3, 3))
+        dense = project(blocks)
+        torch.testing.assert_close(dense, expected)
+        assert torch.equal(dense, dense.permute(1, 0, 3, 2))
+
+    actual = project(torch.cat(inputs), data)
+    expected = torch.cat(reference)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(project(actual, data), actual)
+    for n, chunk in zip(sizes, actual.split([n * n for n in sizes])):
+        blocks = chunk.reshape(n, n, 3, 3)
+        torch.testing.assert_close(blocks.sum(1), torch.zeros_like(blocks[:, 0]))
+        assert torch.equal(blocks, blocks.permute(1, 0, 3, 2))
+
+    probe = torch.randn_like(raw)
+
+    def derivatives(value):
+        grad = torch.autograd.grad((value.sin() * probe).sum(), raw, create_graph=True)[
+            0
+        ]
+        return grad, torch.autograd.grad(grad, raw, probe, retain_graph=True)[0]
+
+    torch.testing.assert_close(derivatives(actual), derivatives(expected))
+
+
 def check_direct_hessian_readout_symmetries(device, interaction_type):
     radial = deepcopy(DEFAULT_MODEL_CONFIG["radial_basis"])
     radial["hidden"] = [4]
@@ -1650,6 +1694,9 @@ def check_direct_hessian_periodic(device, dtype, interaction_type):
 
     output = model(dict(data))
     assert output["direct_hessian"].shape == (5, 3, 3)
+    blocks = output["direct_hessian"][:4].reshape(2, 2, 3, 3)
+    torch.testing.assert_close(blocks.sum(dim=1), torch.zeros_like(blocks[:, 0]))
+    assert not output["direct_hessian"][-1].any()
     assert all(
         key not in data
         for key in (
@@ -1876,7 +1923,9 @@ def test_hessian(device, tmp_path):
             data["positions"],
         ).permute(0, 2, 1, 3)
         source, target = hessian_pair_indices(data["ptr"])
-        torch.testing.assert_close(actual, reference[source, target])
+        # Both Hessians use FP64 geometry, but differentiate at the model precision.
+        tol = {"rtol": 2e-6, "atol": 1e-6} if dtype == torch.float32 else {}
+        torch.testing.assert_close(actual, reference[source, target], **tol)
         assert not reference[:2, 2:].any()
 
         for name in ("mse", "mae", "l2mae", "huber"):

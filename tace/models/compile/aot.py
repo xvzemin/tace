@@ -17,7 +17,7 @@ import torch
 
 from tace.dataset.element import TorchElement
 
-from ..utils import prepare_direct_hessian_inputs
+from ..hessian import prepare_direct_hessian_inputs
 from .compile import inductor_options, trace_to_fx
 from .wrapper import (
     CompileTensorModel,

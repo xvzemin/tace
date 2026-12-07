@@ -13,6 +13,7 @@ from tace.dataset.quantity import PROPERTIES
 from tace.utils.torch_scatter import scatter_sum
 
 from ..blocks import AtomicEnergy, ScaleShift
+from ..hessian import AcousticSumRule
 from ..radial import ZBLBasis
 from ..time_reversal import with_natural_parity
 from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_virials
@@ -239,6 +240,7 @@ class SphericalTACE(torch.nn.Module):
                 tensor_act=cfg["atomic_basis"]["tensor_act"],
                 bias=cfg["readout_emlp"]["bias"],
             )
+            self.acoustic_sum_rule = AcousticSumRule()
 
         # === Energy ===
         if "energy" in self.target_property:
@@ -394,6 +396,7 @@ class SphericalTACE(torch.nn.Module):
                 data["direct_hessian_pair_index"],
                 data["direct_hessian_edge_pairs"],
             )
+            D_H = self.acoustic_sum_rule(D_H, data)
 
         # === Energy ===
         E = None

@@ -17,12 +17,11 @@ from tace.dataset.quantity import (
 )
 from tace.utils.precision import DATA_DTYPE, apply_model_precision
 
+from .hessian import compute_hessians_vmap, prepare_direct_hessian_inputs
 from .lammps import Graph
 from .utils import (
     compute_atomic_virials_stresses,
-    compute_hessians_vmap,
     compute_symmetric_displacement,
-    prepare_direct_hessian_inputs,
     prepare_edge_pairs,
     stress_from_virials,
 )
