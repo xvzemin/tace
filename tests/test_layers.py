@@ -1,8 +1,3 @@
-################################################################################
-# Authors: Zemin Xu
-# License: MIT, see LICENSE.md
-################################################################################
-
 from copy import deepcopy
 from functools import partial
 from types import SimpleNamespace

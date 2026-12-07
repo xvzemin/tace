@@ -1,8 +1,3 @@
-################################################################################
-# Authors: Zemin Xu
-# License: MIT, see LICENSE.md
-################################################################################
-
 """Coverage, distribution, bounded memory and checkpoint semantics of sampling."""
 
 import itertools

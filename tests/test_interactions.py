@@ -1,8 +1,3 @@
-################################################################################
-# Authors: Zemin Xu
-# License: MIT, see LICENSE.md
-################################################################################
-
 """TACE interactions, equivariance and accelerated execution."""
 
 import sys

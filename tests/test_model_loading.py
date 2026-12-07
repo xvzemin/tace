@@ -1,8 +1,3 @@
-################################################################################
-# Authors: Zemin Xu
-# License: MIT, see LICENSE.md
-################################################################################
-
 """Model loading, precision conversion, and element and representation transfer."""
 
 import sys

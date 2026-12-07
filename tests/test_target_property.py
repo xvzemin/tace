@@ -1,8 +1,3 @@
-################################################################################
-# Authors: Zemin Xu
-# License: MIT, see LICENSE.md
-################################################################################
-
 """Data handling, equivariance and training for target properties."""
 
 from copy import deepcopy
