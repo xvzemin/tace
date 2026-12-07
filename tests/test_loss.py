@@ -909,12 +909,13 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
         NO_WEIGHT_DECAY_NAMES,
         get_optimizer_param_groups,
     )
-    from tace.models.linear import enable_lora, switch_e3nn_weight_layout
-    from tace.models.spherical.edge import Element2EdgeUpdate
-    from tace.models.spherical.node import (
-        ElementNodeUpdate,
-        SphericalTensorNodeEmbedding,
+    from tace.models.linear import (
+        ElementEmbedding,
+        enable_lora,
+        switch_e3nn_weight_layout,
     )
+    from tace.models.spherical.edge import Element2EdgeUpdate
+    from tace.models.spherical.node import ElementNodeUpdate
     from tace.models.spherical.readout import (
         DirectHessianReadout,
         EdgeReadOut,
@@ -932,7 +933,7 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     # Names do not make continuous feature maps into lookups or output heads.
     for name in ("node_embedding", "source_embedding", "embedding", "energy_readout"):
         model.add_module(name, torch.nn.Linear(3, 4))
-    model.initial = SphericalTensorNodeEmbedding(3, 4, 4, 1, 1, 2.0, bias=True)
+    model.initial = ElementEmbedding(3, 4, bias=True)
     model.endpoints = Element2EdgeUpdate(0, 1, 3, 4, 4, 4, bias=True)
     model.node_update = ElementNodeUpdate(3, 4, 4, bias=True)
     model.invariant = UniversalInvariantEmbedding(
@@ -978,7 +979,7 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
             model.pair_head.edge_readout.linear_nonlinearity,
         )
     )
-    lookup_maps = (model.initial.node_embedding,)
+    lookup_maps = (model.initial,)
     switch_e3nn_weight_layout(model, "matrix" if matrix_weight == "1" else "flat")
     # LoRA remains regularized even when the base is a lookup or final output map.
     for module in (*output_maps, *lookup_maps):
@@ -1043,10 +1044,7 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         switch_e3nn_weight_layout,
         torchLinear,
     )
-    from tace.models.spherical.node import (
-        ElementNodeUpdate,
-        SphericalTensorNodeEmbedding,
-    )
+    from tace.models.spherical.node import ElementNodeUpdate, LinearNodeEmbedding
     from tace.models.spherical.prod import (
         AsymmetricContraction,
         FullyConnectedAsymmetricContraction,
@@ -1097,7 +1095,7 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     model.router = torch.nn.Linear(4, 4)
     model.density = DensityScatterNorm(2.0, 4, radial_bias=True)
     model.adapter = enable_lora(mlpLinear(4, 6), r=2, freeze_base=False)
-    model.initial = SphericalTensorNodeEmbedding(3, 4, 4, 1, 1, 2.0)
+    model.initial = LinearNodeEmbedding(3, 4)
     model.node_update = ElementNodeUpdate(3, 4, 6)
     model.head = ScalarReadOut(
         layer=0,
@@ -1115,7 +1113,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     for module in (
         model.head,
         model.edge_head,
-        model.initial,
         model.node_update,
     ):
         switch_e3nn_weight_layout(module, "matrix")
@@ -1162,11 +1159,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         for module in (model.dense, model.torch_dense, model.mlp_dense, model.adapter)
     }
     expected.update(id(p) for p in model.fully_connected.parameters())
-    expected.update(
-        id(module.weight)
-        for module in model.initial.edge_info.modules()
-        if isinstance(module, (torch.nn.Linear, mlpLinear, torchLinear))
-    )
     for module in (
         model.head.linear2[0],
         model.edge_head.linear_down,

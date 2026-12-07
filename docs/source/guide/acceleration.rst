@@ -33,16 +33,14 @@ of EQX, install the :doc:`extra </install/install>` and set
 ``TACE_USE_EQX=0 TACE_USE_OEQ=1``. See :doc:`environment_variables` for
 other backends and precision controls.
 
-For a supported **model-specific CUDA training plan**, use the same YAML:
+For a model-specific CUDA plan, see :doc:`atomfuse_adapters`.
+Unlike ``tace-train``, ``tace-fast-train`` always enables EQX, matrix weights
+and compilation.
 
-.. code-block:: bash
+.. toctree::
+   :hidden:
 
-   tace-fast-train -cn tace.yaml
-
-This command always enables compilation, matrix weights and EQX; it ignores
-the corresponding three environment switches. Use ``tace-train`` for the
-general training path. For the plan interface,
-see :doc:`atomfuse_adapters`.
+   atomfuse_adapters
 
 .. _tace-export-tutorial:
 
@@ -91,7 +89,7 @@ Compare forces on the same structure before using the exported model:
    from ase.io import read
    from tace.interface.ase import TACEAseCalc
 
-   atoms = read("example/data/liquid-64.xyz", index=0)
+   atoms = read("examples/data/liquid-64.xyz", index=0)
    atoms.calc = TACEAseCalc("TACE-OAM-L", device="cpu")
    native_forces = atoms.get_forces()
    atoms.calc = TACEAseCalc("model-spline.pt", device="cpu")
@@ -101,14 +99,14 @@ To customize either method, pass its YAML file:
 
 .. code-block:: bash
 
-   tace-export-eval -m TACE-OAM-L --conv-weights example/eval/conv_weights_spline.yaml -o model-spline.pt
-   tace-export-eval -m TACE-OAM-L --conv-weights example/eval/conv_weights_sample.yaml -o model-sample.pt
+   tace-export-eval -m TACE-OAM-L --conv-weights examples/eval/conv_weights_spline.yaml -o model-spline.pt
+   tace-export-eval -m TACE-OAM-L --conv-weights examples/eval/conv_weights_sample.yaml -o model-sample.pt
 
-:download:`conv_weights_spline.yaml <../../../example/eval/conv_weights_spline.yaml>`
-uses a fixed grid. :download:`conv_weights_sample.yaml <../../../example/eval/conv_weights_sample.yaml>`
+:download:`conv_weights_spline.yaml <../../../examples/eval/conv_weights_spline.yaml>`
+uses a fixed grid. :download:`conv_weights_sample.yaml <../../../examples/eval/conv_weights_sample.yaml>`
 also checks a force tolerance against the original checkpoint:
 
-.. literalinclude:: ../../../example/eval/conv_weights_sample.yaml
+.. literalinclude:: ../../../examples/eval/conv_weights_sample.yaml
    :language: yaml
 
 Set ``structures`` to a representative set for your model. Relative paths

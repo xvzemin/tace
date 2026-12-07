@@ -12,7 +12,7 @@ git clone https://github.com/xvzemin/tace.git
 pip install ./tace
 ```
 
-Requires Python >= 3.10, PyTorch >= 2.4, e3nn >= 0.4.4, and SciPy >= 1.15.
+Requires Python >= 3.10, PyTorch >= 2.4, e3nn >= 0.4.4.
 For fused kernels, provide a compatible CUDA toolkit and C++ compiler.
 CUDA kernels compile on first use and are cached.
 
@@ -35,6 +35,9 @@ Use `backend="torch"` to select PyTorch explicitly, including on a GPU.
 Operators support FP32 and FP64 and respect the TF32 matmul setting.
 See [installation and runtime options](docs/source/installation.rst) for time-reversal
 support and loading compiled models.
+
+See the [runnable examples](examples/README.md) for tensor-product timings
+and Tetris classification with independent interaction and product operators.
 
 ## API
 

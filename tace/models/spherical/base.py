@@ -16,34 +16,10 @@ from .paths import to_possible_tp_irreps
 
 
 class NodeEmbedding(torch.nn.Module):
-    def __init__(
-        self,
-        num_elements: int,
-        num_radial_basis: int,
-        num_channel: int,
-        Lmax: int,
-        lmax: int,
-        avg_num_neighbors: float,
-        bias: bool = False,
-        radial_mlp: Union[list[int], None] = None,
-        mlp_type: str = "mlp_v1",
-        radial_mlp_norm: str | None = None,
-    ) -> None:
+    def __init__(self, num_elements: int, num_channel: int) -> None:
         super().__init__()
-
         self.num_elements = num_elements
-        self.num_radial_basis = num_radial_basis
         self.num_channel = num_channel
-        self.use_bias = bias
-        self.Lmax = Lmax
-        self.lmax = lmax
-        self.avg_num_neighbors = avg_num_neighbors
-        self.radial_mlp = (
-            [num_channel, num_channel] if radial_mlp is None else list(radial_mlp)
-        )
-        self.mlp_type = mlp_type
-        self.radial_mlp_norm = radial_mlp_norm
-
         self._setup()
 
     @abc.abstractmethod

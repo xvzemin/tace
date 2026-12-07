@@ -39,7 +39,6 @@ from ..spherical.fused import (
 )
 from ..spherical.les import TACELES
 from ..spherical.mtace import MagneticUvO2TensorProductConv
-from ..spherical.node import SphericalTensorNodeEmbedding
 from ..spherical.o2 import UvO2TensorProductConv
 from ..spherical.prod import (
     AsymmetricContraction,
@@ -394,14 +393,6 @@ def cartesian_modules(module):
         if isinstance(module, ProjectDown):
             irreps_in, irreps_out = irreps_out, irreps_in
         module.idx = ProjectUp._get_indices(irreps_in, irreps_out)
-    if isinstance(module, SphericalTensorNodeEmbedding):
-        module.angular_sections = [
-            slice((3**ir.l - 1) // 2, (3 ** (ir.l + 1) - 1) // 2)
-            for _, ir in module.irreps_out
-        ]
-        module.use_wigner = False
-        if hasattr(module, "frame"):
-            del module.frame
     if isinstance(module, BilinearACE) and module.use_bilinear_gate:
         module._double_hidden_slices = list(module.irreps_double_hidden.slices())
         module._hidden_ir_dims = [ir.dim for _, ir in module.irreps_hidden]

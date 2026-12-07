@@ -614,7 +614,7 @@ def test_plain_element_lookups_checks_only_the_folded_tables(monkeypatch):
     from tace.models.spherical.edge import Element2EdgeUpdate
     from tace.models.spherical.node import LinearNodeEmbedding
 
-    node = LinearNodeEmbedding(3, 2, 4, 0, 0, 1.0)
+    node = LinearNodeEmbedding(3, 4)
     edge = Element2EdgeUpdate(0, 1, 3, 2, 4, 4)
     rep = SimpleNamespace(
         node_embedding=node,

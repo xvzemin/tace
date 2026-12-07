@@ -13,8 +13,8 @@ the lattice stays fixed. With SOC, that rotation can change the energy.
 
       .. code-block:: bash
 
-         python example/data/download_CrN.py
-         cd example/train/mTACE
+         python examples/data/download_CrN.py
+         cd examples/train/mTACE
          tace-train -cn nosoc_o2_mtace.yaml
 
       This construction preserves spin rotations and time reversal with
@@ -27,13 +27,13 @@ the lattice stays fixed. With SOC, that rotation can change the energy.
 
       .. code-block:: bash
 
-         python example/data/download_FeDeepSpin.py
-         cd example/train/mTACE
+         python examples/data/download_FeDeepSpin.py
+         cd examples/train/mTACE
          tace-train -cn soc_o2_mtace.yaml
 
       Use ``soc_w6j_mtace.yaml`` for the Wigner-6j interaction instead.
 
-Keep the `magnetic YAMLs <https://github.com/xvzemin/tace/tree/main/example/train/mTACE>`__
+Keep the `magnetic YAMLs <https://github.com/xvzemin/tace/tree/main/examples/train/mTACE>`__
 and their sibling ``TACE`` directory together. The run writes
 ``checkpoints_epoch/last.ckpt``; use :doc:`magnetic_relax` to pass magnetic
 moments to this model in ASE.

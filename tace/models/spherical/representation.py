@@ -37,12 +37,7 @@ from .inter import (
     UvO2Interaction,
 )
 from .mtace import MagneticBasis, O2MagneticInteraction, O3MagneticWigner6jInteraction
-from .node import (
-    NODE_EMBEDDING,
-    ElementNodeUpdate,
-    SphericalTensorNodeEmbedding,
-    WignerTensorNodeEmbedding,
-)
+from .node import NODE_EMBEDDING, ElementNodeUpdate
 from .prod import PRODUCT, FullyConnectedSymmetricContraction, PathProduct
 from .scatter_norm import CutoffScatterNorm
 from .tece_oam_rra import BilinearACE, BilinearMoEACE, UvSO2Interaction
@@ -117,7 +112,11 @@ class NodeRepresentation(torch.nn.Module):
         widths = self.radial_basis.widths
 
         # === module classes ===
-        node_embedding_cls = NODE_EMBEDDING[node_embedding["type"]]
+        embedding_type = node_embedding["type"]
+        if embedding_type not in NODE_EMBEDDING:
+            raise ValueError(
+                f"Unknown node_embedding.type: {embedding_type!r}. Expected 'linear'."
+            )
         interaction_classes = [
             INTERACTION[interaction] for interaction in atomic_basis["type"]
         ]
@@ -182,10 +181,7 @@ class NodeRepresentation(torch.nn.Module):
             issubclass(interaction_cls, O2CgtpInteraction)
             for interaction_cls in interaction_classes
         )
-        self.use_o3_angular_basis = (
-            issubclass(node_embedding_cls, SphericalTensorNodeEmbedding)
-            and not node_embedding_cls.use_wigner
-        ) or any(
+        self.use_o3_angular_basis = any(
             not issubclass(interaction_cls, (O2CgtpInteraction, O3IctdInteraction))
             and interaction_cls not in (UvO2Interaction, UuO2Interaction)
             for interaction_cls in interaction_classes
@@ -194,23 +190,11 @@ class NodeRepresentation(torch.nn.Module):
             issubclass(cls, O3IctdInteraction) for cls in interaction_classes
         )
         self.use_so2 = uses_so2_interaction
-        self.use_o2 = (
-            issubclass(node_embedding_cls, WignerTensorNodeEmbedding)
-            or uses_o2_interaction
-            or uses_o2_cgtp_interaction
-        )
-        self.use_local_frame = (
-            uses_so2_interaction
-            or uses_o2_interaction
-            or issubclass(node_embedding_cls, WignerTensorNodeEmbedding)
-        )
-        self._can_pack_wigner = not issubclass(
-            node_embedding_cls, WignerTensorNodeEmbedding
-        )
-        self._can_skip_wigner = (
-            self._can_pack_wigner
-            and not uses_so2_interaction
-            and not any(issubclass(cls, UvO2Interaction) for cls in interaction_classes)
+        self.use_o2 = uses_o2_interaction or uses_o2_cgtp_interaction
+        self.use_local_frame = uses_so2_interaction or uses_o2_interaction
+        self._can_pack_wigner = True
+        self._can_skip_wigner = not uses_so2_interaction and not any(
+            issubclass(cls, UvO2Interaction) for cls in interaction_classes
         )
         uses_o2_magnetic_interaction = any(
             issubclass(interaction_cls, O2MagneticInteraction)
@@ -272,11 +256,7 @@ class NodeRepresentation(torch.nn.Module):
             if uses_o2_magnetic_interaction:
                 wigner_lmax = max(wigner_lmax, self.magnetic_edge_irreps_out.lmax)
             self.o2_angular_basis = o2.WignerD(
-                wigner_lmax
-                if uses_o2_cgtp_interaction
-                else mmax
-                if uses_so2_interaction or uses_o2_interaction
-                else 0,
+                wigner_lmax if uses_o2_cgtp_interaction else mmax,
                 wigner_lmax,
                 backend=eqx_backend("conv"),
             )
@@ -289,7 +269,6 @@ class NodeRepresentation(torch.nn.Module):
                 normalization="component",
             )
             if self.use_o3_angular_basis
-            or issubclass(node_embedding_cls, WignerTensorNodeEmbedding)
             else None
         )
         self.co3_angular_basis = (
@@ -311,17 +290,8 @@ class NodeRepresentation(torch.nn.Module):
                 angular_basis.geometry_precision = True
 
         # === node/edge embedding ===
-        self.node_embedding = node_embedding_cls(
-            num_elements=self.num_elements,
-            num_radial_basis=num_radial_basis,
-            num_channel=num_channel,
-            Lmax=Lmax,
-            lmax=lmax,
-            avg_num_neighbors=avg_num_neighbors,
-            bias=False,
-            radial_mlp=radial_basis["hidden"],
-            mlp_type=mlp_type,
-            radial_mlp_norm=radial_basis["mlp_norm"],
+        self.node_embedding = NODE_EMBEDDING[embedding_type](
+            self.num_elements, num_channel
         )
         embed = EDGE_EMBEDDING[edge_embedding["type"]]
         options = dict(
@@ -714,20 +684,7 @@ class NodeRepresentation(torch.nn.Module):
                 magnetic_edge_attrs = magnetic_edge_attrs.to(self.model_dtype)
 
         # === node initialize ===
-        node_feats = self.node_embedding(
-            node_type,
-            edge_radial_basis,
-            data["edge_index"],
-            edge_attrs,
-            edge_cutoff,
-            edge_wigner,
-            edge_wigner_inv,
-            **(
-                {"edge_length": graph.edge_length}
-                if hasattr(self.node_embedding, "conv_weights")
-                else {}
-            ),
-        )
+        node_feats = self.node_embedding(node_type)
         if hasattr(self, "uie_embedding"):
             uie_feats = self.uie_embedding(data)
             node_feats = node_feats + uie_feats

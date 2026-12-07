@@ -36,7 +36,7 @@ def test_hip_pair_path_match_checks_actual_instructions_and_cg(monkeypatch):
 def test_explicit_hip_inference_pair_dispatch_and_live_state(monkeypatch):
     for flag in ACCELERATION_ENV.values():
         monkeypatch.setenv(flag, "0")
-    recipes = Path(__file__).resolve().parents[2] / "example" / "train"
+    recipes = Path(__file__).resolve().parents[2] / "examples" / "train"
     cfg = OmegaConf.to_container(
         OmegaConf.merge(
             OmegaConf.load(recipes / "TACE/tace.yaml").model.config,

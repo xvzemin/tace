@@ -7,7 +7,7 @@ with ``logger._target_``, for example
 `Weights & Biases <https://docs.wandb.ai/>`__, select its logger and set
 ``misc.env.WANDB_MODE`` to ``offline`` or ``online``.
 
-.. literalinclude:: ../../../../example/train/TACE/tace.yaml
+.. literalinclude:: ../../../../examples/train/TACE/tace.yaml
    :language: yaml
    :start-at: # # You can specify the logger here
    :end-before: trainer:

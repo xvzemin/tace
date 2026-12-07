@@ -154,18 +154,6 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
                 and field in {"embedding", "source_embedding", "target_embedding"}
             ) or (isinstance(parent, FactorizedContraction) and not parent.agnostic):
                 element_axes[f"{name}.weight"] = (0, 1.0)
-        elif isinstance(module, e3nnLinear):
-            parent_name, _, field = name.rpartition(".")
-            parent = modules[parent_name]
-            if isinstance(parent, NodeEmbedding) and field == "node_embedding":
-                old_paths = original.linear.instructions
-                new_paths = module.linear.instructions
-                if len(old_paths) != 1 or len(new_paths) != 1:
-                    raise ValueError(f"Unsupported element embedding: {name}")
-                factor = old_paths[0].path_weight / new_paths[0].path_weight
-                for key, _ in module.named_parameters():
-                    if key == "weight" or key.startswith("weight."):
-                        element_axes[f"{name}.{key}"] = (0, factor)
 
     target_state = selected.state_dict()
     if source_state.keys() != target_state.keys():

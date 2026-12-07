@@ -15,7 +15,7 @@ Inherit a configuration
 Keep ``TACE/tace.yaml`` as the base configuration. The example
 ``TACE-LES/tace-les.yaml`` enables LES without repeating the training settings:
 
-.. literalinclude:: ../../../../example/train/TACE-LES/tace-les.yaml
+.. literalinclude:: ../../../../examples/train/TACE-LES/tace-les.yaml
    :language: yaml
 
 - ``../TACE/tace`` selects ``TACE/tace.yaml`` from the sibling directory;
@@ -39,7 +39,7 @@ For the benchmark examples, the files are arranged as follows:
 
 .. code-block:: text
 
-   example/train/
+   examples/train/
      TACE/
        tace.yaml
      TACE-LES/
@@ -53,7 +53,7 @@ For the benchmark examples, the files are arranged as follows:
 
 ``o3.yaml`` loads the base from ``../../TACE/tace.yaml``:
 
-.. yaml-config:: ../../../../example/train/benchmark/3BPA/o3.yaml
+.. yaml-config:: ../../../../examples/train/benchmark/3BPA/o3.yaml
    :path: defaults
 
 The path is relative to the containing configuration; ``../../`` selects
@@ -63,12 +63,12 @@ where the file is found.
 To switch the same run to a local O(2) interaction, change the three
 highlighted values. The angular cutoff ``mmax: 3`` is unchanged.
 
-.. literalinclude:: ../../../../example/train/benchmark/3BPA/uv_o2.yaml
+.. literalinclude:: ../../../../examples/train/benchmark/3BPA/uv_o2.yaml
    :language: yaml
    :emphasize-lines: 10-12
 
 The merge order is ``tace.yaml``, then ``o3.yaml``, then
-``uv_o2.yaml``. The magnetic examples in ``example/train/mTACE`` follow
+``uv_o2.yaml``. The magnetic examples in ``examples/train/mTACE`` follow
 the same pattern: ``soc_o2_mtace.yaml`` inherits ``../TACE/tace.yaml`` and supplies
 the shared magnetic settings. ``nosoc_o2_mtace.yaml`` and
 ``soc_w6j_mtace.yaml`` inherit it and override the non-SOC or interaction settings.
@@ -118,7 +118,7 @@ An empty dictionary ``{}`` does not clear an inherited dictionary. The
 energy/force-only 3BPA benchmark replaces the entire inherited validation-metric
 mapping with a resolver instead:
 
-.. yaml-config:: ../../../../example/train/benchmark/3BPA/o3.yaml
+.. yaml-config:: ../../../../examples/train/benchmark/3BPA/o3.yaml
    :path: synth_metric
 
 Inspect the merged configuration
@@ -129,7 +129,7 @@ configuration:
 
 .. code-block:: bash
 
-   cd example/train/benchmark/3BPA
+   cd examples/train/benchmark/3BPA
    tace-train -cn uv_o2.yaml --cfg job --resolve
 
 This prints the merged configuration with interpolations resolved, without

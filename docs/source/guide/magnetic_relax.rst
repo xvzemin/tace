@@ -52,7 +52,7 @@ calculator interface.
    optimizer.run(steps=1000)
 
 The complete executable example keeps all settings as uppercase constants in
-``example/ase/magnetic_relax.py``.
+``examples/ase/magnetic_relax.py``.
 
 .. autoclass:: tace.interface.ase.optimizer.MagneticFIRE
    :no-members:

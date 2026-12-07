@@ -4,7 +4,6 @@ from functools import wraps
 from weakref import WeakKeyDictionary
 
 import torch
-from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from ...ops import config, resolve_backend
 from ...ops.common.gate import gate_program
@@ -59,11 +58,16 @@ class UvO2TensorProductConv(torch.nn.Module):
         Node input and output representations, in flattened ir_mul layout.
     linears : sequence of equivariantx.o2.Linear
         Channel maps, with one more entry than ``gates``. The first map
-        receives radially weighted, regrouped target, source and edge features.
+        receives the radially weighted local inputs.
     gates : sequence of equivariantx.o2.Gate
         Scalar activations and gates between consecutive channel maps.
     frame_edge : LocalFrame, optional
         Additional edge representation, e.g. magnetic tensor-product features.
+    use_target : bool, optional
+        If True (default), concatenate target and source channels per irrep.
+        If False, gather only the source. Optional edge channels are appended
+        in either case. Radial inputs are independent of this choice;
+        messages are always summed at the target.
     backend : {None, "cuda", "torch"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
         CUDA streams edge tiles and recomputes intermediates for derivatives.
@@ -73,9 +77,11 @@ class UvO2TensorProductConv(torch.nn.Module):
         projection and its pointwise tail into the edge program.
         ``"full"`` (default) streams all radial layers and recomputes their
         activations during differentiation. CUDA remains tiled during compilation.
-    with_transverse : bool, optional
-        Build direction-only transverse couplings. If False, vector inputs
-        use packed Wigner matrices.
+    with_transverse : bool or None, optional
+        Use direction-only transverse couplings (True) or packed Wigner
+        matrices (False). By default, a single source-only Linear without
+        edge features uses packed matrices on the optimized Torch GPU backend.
+        Other configurations default to transverse couplings.
 
     Examples
     --------
@@ -102,6 +108,12 @@ class UvO2TensorProductConv(torch.nn.Module):
     >>> deeper = eqx.o2.UvO2TensorProductConv(
     ...     frame, [up, middle, down], [gate, gate], frame, backend="torch",
     ... )
+    >>> linear = eqx.o2.Linear(frame.irreps_out, frame.irreps_out)
+    >>> source_only = eqx.o2.UvO2TensorProductConv(
+    ...     frame, [linear], [], frame, use_target=False, backend="torch",
+    ... )
+    >>> source_only.weight_numel == frame.irreps_out.num_irreps
+    True
     """
 
     def __init__(
@@ -112,27 +124,36 @@ class UvO2TensorProductConv(torch.nn.Module):
         frame_out,
         *,
         frame_edge=None,
+        use_target=True,
         backend=None,
         radial_mode="full",
-        with_transverse=True,
+        with_transverse=None,
     ):
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
-        self.with_transverse = with_transverse
+        self.use_target = use_target
         if radial_mode not in ("last", "full"):
             raise ValueError("radial_mode must be last or full.")
         self.radial_mode = radial_mode
         linears, gates = tuple(linears), tuple(gates)
         if not linears or len(linears) != len(gates) + 1:
             raise ValueError("Supply one more Linear than Gate.")
-        local_inputs = frame_in.irreps_out + frame_in.irreps_out
+        self.auto_packed = (
+            with_transverse is None
+            and backend == "torch"
+            and not use_target
+            and frame_edge is None
+            and not gates
+        )
+        self.with_transverse = with_transverse is not False
+        local_inputs = frame_in.irreps_out
+        if use_target:
+            local_inputs = local_inputs + frame_in.irreps_out
         if frame_edge is not None:
             local_inputs += frame_edge.irreps_out
         if linears[0].irreps_in != local_inputs.regroup():
-            raise ValueError(
-                "Linear input must regroup target, source and edge irreps."
-            )
+            raise ValueError(f"First Linear input must be {local_inputs.regroup()}.")
         if linears[-1].irreps_out != frame_out.irreps_out or any(
             before.irreps_out != gate.irreps_in or after.irreps_in != gate.irreps_out
             for before, gate, after in zip(linears, gates, linears[1:])
@@ -147,7 +168,7 @@ class UvO2TensorProductConv(torch.nn.Module):
         self.wigner = WignerD(degree, degree, backend=backend)
         self.transverse_frames = torch.nn.ModuleList(
             TransverseFrame(f, backend)
-            if with_transverse and f is not None and f.basis_change
+            if self.with_transverse and f is not None and f.basis_change
             else None
             for f in (frame_in, frame_edge, frame_out)
         )
@@ -177,7 +198,7 @@ class UvO2TensorProductConv(torch.nn.Module):
                 )
         self.transverse_linears = (
             tuple(linear_description(layer, True) for layer in linears)
-            if with_transverse
+            if self.with_transverse
             else ()
         )
         self.gates = tuple(gate_program(gate, blocks=True) for gate in gates)
@@ -189,7 +210,7 @@ class UvO2TensorProductConv(torch.nn.Module):
         )
         self.transverse_gates = (
             tuple(gate_program(gate, True, blocks=True) for gate in gates)
-            if with_transverse
+            if self.with_transverse
             else ()
         )
         self.weight_numel = self.irreps_in.num_irreps
@@ -219,16 +240,16 @@ class UvO2TensorProductConv(torch.nn.Module):
                 dim * mul for dim, mul, _ in irrep_layout(self.node_irreps, True)
             )
             source = program.input(0, "edge", width)
-            target = program.input(1, "edge", width)
+            target = program.input(1, "edge", width) if self.use_target else None
+            edge_slot = 1 + self.use_target
             magnetic = program.input(
-                2,
+                edge_slot,
                 "edge",
                 sum(dim * mul for dim, mul, _ in irrep_layout(self.edge_irreps, True)),
             )
-            weight = program.input(3, "edge", self.weight_numel)
+            weight = program.input(edge_slot + 1, "edge", self.weight_numel)
         else:
             node = program.input(0, "source", self.input_dim)
-            target = program.input(target_slot, "target", self.input_dim)
             edge = program.input(1, "edge", self.edge_dim)
             weight = program.input(2, "edge", self.weight_numel)
             wigner = program.input(3, "edge", local_dim * global_dim)
@@ -242,15 +263,19 @@ class UvO2TensorProductConv(torch.nn.Module):
                 packed=packed,
                 native=self.backend == "cuda",
             )
-            target = rotate(
-                program,
-                self.frames[0],
-                target,
-                wigner,
-                local_dim,
-                global_dim,
-                packed=packed,
-                native=self.backend == "cuda",
+            target = (
+                rotate(
+                    program,
+                    self.frames[0],
+                    program.input(target_slot, "target", self.input_dim),
+                    wigner,
+                    local_dim,
+                    global_dim,
+                    packed=packed,
+                    native=self.backend == "cuda",
+                )
+                if self.use_target
+                else None
             )
             magnetic = (
                 rotate(
@@ -267,25 +292,30 @@ class UvO2TensorProductConv(torch.nn.Module):
                 else None
             )
         outputs, offset = [], 0
-        for ir, mul in self.irreps_in:
-            values = []
-            dim = 2 * ir.m + 1 if transverse else ir.dim
-            for a in range(dim):
-                for feature, irreps in (
-                    (target, self.node_irreps),
-                    (source, self.node_irreps),
-                    (magnetic, self.edge_irreps),
-                ):
-                    if feature is None:
-                        continue
-                    for (ir_in, width), (_, _, start) in zip(
-                        irreps, irrep_layout(irreps, transverse)
-                    ):
-                        if ir_in == ir:
-                            values.append(
-                                program.slice(feature, start + a * width, width)
-                            )
-            value = program.concatenate(values)
+        fields = [
+            (feature, tuple(zip(irreps, irrep_layout(irreps, transverse))))
+            for feature, irreps in (
+                (target, self.node_irreps),
+                (source, self.node_irreps),
+                (magnetic, self.edge_irreps),
+            )
+            if feature is not None and irreps
+        ]
+        for (ir, mul), (dim, _, start) in zip(
+            self.irreps_in, irrep_layout(self.irreps_in, transverse)
+        ):
+            if not self.use_target and not self.edge_irreps:
+                value = program.slice(source, start, dim * mul)
+            else:
+                value = program.concatenate(
+                    [
+                        program.slice(feature, pos + a * width, width)
+                        for a in range(dim)
+                        for feature, blocks_in in fields
+                        for (ir_in, width), (_, _, pos) in blocks_in
+                        if ir_in == ir
+                    ]
+                )
             scale = program.gather(weight, tuple(range(offset, offset + mul)) * dim)
             outputs.append(program.binary("mul", value, scale))
             offset += mul
@@ -360,19 +390,26 @@ class UvO2TensorProductConv(torch.nn.Module):
         if transverse:
             program = Program()
             features = program.input(0, "source", self.input_dim)
-            target = program.input(target_slot, "target", self.input_dim)
             edge = program.input(1, "edge", self.edge_dim)
             radial = program.input(2, "edge", self.weight_numel)
             geometry = program.input(3, "edge", 3)
             node_frame, edge_frame, _ = self.transverse_frames
             local_inputs = [
-                node_frame.program(program, features, geometry, native=native),
-                node_frame.program(program, target, geometry, native=native),
-                edge_frame.program(program, edge, geometry, native=native)
-                if edge_frame
-                else edge,
-                radial,
+                node_frame.program(program, features, geometry, native=native)
             ]
+            if self.use_target:
+                target = program.input(target_slot, "target", self.input_dim)
+                local_inputs.append(
+                    node_frame.program(program, target, geometry, native=native)
+                )
+            local_inputs.extend(
+                (
+                    edge_frame.program(program, edge, geometry, native=native)
+                    if edge_frame
+                    else edge,
+                    radial,
+                )
+            )
             linears = self.transverse_linears
             values = program.compose(
                 self.prepare_program(local_dim, global_dim, packed, True, True),
@@ -521,7 +558,9 @@ class UvO2TensorProductConv(torch.nn.Module):
         if edge_features is not None:
             edge_features = edge_features.to(features)
         if vectors is not None and (
-            vectors.dtype != features.dtype or not self.with_transverse
+            vectors.dtype != features.dtype
+            or not self.with_transverse
+            or (self.auto_packed and features.is_cuda and not config.TORCH_REFERENCE)
         ):
             wigner = (
                 torch_wigner.packed(self.wigner, vectors, "recursive")
@@ -536,14 +575,7 @@ class UvO2TensorProductConv(torch.nn.Module):
             wigner = wigner.to(features)
         if wigner_inv is not None:
             wigner_inv = wigner_inv.to(features)
-        # Distinct slots let the edge program reduce source and target
-        # adjoints into their own row domains. Narrow's backward returns the
-        # target contribution to the original full source table.
-        target_features = None
-        if num_nodes is not None and not statically_known_true(
-            num_nodes == features.shape[0]
-        ):
-            target_features = features.narrow(0, 0, num_nodes)
+        receivers = features.shape[0] if num_nodes is None else num_nodes
         if self.backend == "cuda" and features.is_cuda:
             from ...ops.cuda.o2.uv import convolution as cuda_kernel
 
@@ -559,7 +591,7 @@ class UvO2TensorProductConv(torch.nn.Module):
                 edge_index,
                 vectors,
                 radial_network,
-                target_features,
+                receivers,
             )
         return torch_kernel.evaluate(
             self,
@@ -573,5 +605,5 @@ class UvO2TensorProductConv(torch.nn.Module):
             edge_index,
             vectors,
             radial_network,
-            target_features,
+            receivers,
         )

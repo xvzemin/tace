@@ -195,7 +195,7 @@ def select_method(
                 valid.append(method)
             except (torch.OutOfMemoryError, AssertionError) as error:
                 warnings.warn(
-                    f"O2 CGTP autotuning excluded {method}: {error}",
+                    f"O(2)-CGTP autotuning excluded {method}: {error}",
                     RuntimeWarning,
                     stacklevel=2,
                 )

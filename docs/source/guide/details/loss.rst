@@ -38,5 +38,5 @@ remain connected to the original predictions. No loss-precision option is needed
 
 Example
 -------
-.. yaml-config:: ../../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: loss

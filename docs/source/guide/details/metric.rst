@@ -11,5 +11,5 @@ metric ``val/synth_metric``.
 Example
 -------
 
-.. yaml-config:: ../../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: synth_metric

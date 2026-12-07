@@ -19,7 +19,7 @@ model name, an eager model or a compiled package. For a first prediction see
 For this periodic cell ASE returns a total energy in eV, one force vector in
 eV/Å per atom, and six stress components in eV/Å³. For a multi-fidelity
 model, pass ``fidelity_idx`` to select the fitted head; the index must match
-the training data. Use the `ASE examples <https://github.com/xvzemin/tace/tree/main/example/ase>`__
+the training data. Use the `ASE examples <https://github.com/xvzemin/tace/tree/main/examples/ase>`__
 for molecular vibrations and transition-state searches.
 
 .. dropdown:: Relax the atoms in a fixed cell

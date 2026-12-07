@@ -132,8 +132,6 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "uv_o2",
         "uu_o2",
         "so2",
-        "spherical_tensor",
-        "wigner_tensor",
         "hessian",
         "hessian_o2",
         "tensor_readouts",
@@ -218,15 +216,10 @@ def test_native_cartesian_model(
             magnetic_Lmax=1, use_spin_orbit_coupling=interaction != "uv_o2_mag_non_soc"
         )
         config["target_property"].append("noncollinear_magnetic_forces")
-    if interaction in ("spherical_tensor", "wigner_tensor", "so2"):
-        config["node_embedding"]["type"] = (
-            interaction if interaction != "so2" else "spherical_tensor"
-        )
-        config["atomic_basis"]["type"] = "so2" if interaction == "so2" else "cgtp"
     if interaction == "so2":
         config["parity"] = False
         config["lmax"] = config["Lmax"]
-        config["atomic_basis"]["num_head"] = 1
+        config["atomic_basis"].update(type=["cgtp", "so2"], num_head=1)
         config["resnet"]["linear_type"] = "identity"
     if interaction in ("hessian", "hessian_o2"):
         config["atomic_basis"]["type"] = "cgtp"
@@ -496,7 +489,7 @@ def test_frozen_conv_weights_roundtrip(precision_model, tmp_path, method):
 def test_conv_weights_yaml(tmp_path):
     from tace.models.conv_weights import conv_weights_options
 
-    examples = Path(__file__).resolve().parents[1] / "example" / "eval"
+    examples = Path(__file__).resolve().parents[1] / "examples" / "eval"
     for method in ("spline", "sample"):
         settings = conv_weights_options(examples / f"conv_weights_{method}.yaml")
         validation = settings.pop("validate", None)
@@ -2609,14 +2602,9 @@ def test_average_models_roundtrip(foundation_model, tmp_path, monkeypatch):
         average_models([source, second])
 
 
-@pytest.mark.parametrize(
-    "parity,node_embedding",
-    [(False, "linear"), (True, "linear"), (True, "spherical_tensor")],
-)
+@pytest.mark.parametrize("parity", [False, True])
 @pytest.mark.parametrize("fused", [False, True])
-def test_cartesian_conversion(
-    double_precision, monkeypatch, tmp_path, parity, node_embedding, fused
-):
+def test_cartesian_conversion(double_precision, monkeypatch, tmp_path, parity, fused):
     from tace.models.spherical.inter import O3IctdInteraction
 
     for name in ("TACE_USE_OEQ", "TACE_USE_CUE", "TACE_USE_EQX"):
@@ -2635,17 +2623,11 @@ def test_cartesian_conversion(
         ],
         target_property=["energy", "forces", "stress", "virials"],
     )
-    config["node_embedding"]["type"] = node_embedding
     config["atomic_basis"]["type"] = "cgtp"
     config["readout_emlp"].update(use_one_body_magmoms=False, hidden=[2])
     config["radial_basis"]["hidden"] = [4]
     config["scale_shift"]["enable"] = False
     reference = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
-    if node_embedding == "spherical_tensor":
-        assert (
-            reference.readout_fn.representation.node_embedding.edge_info.dims[1:-1]
-            == config["radial_basis"]["hidden"]
-        )
     module = convert_cgtp(reference, implementation="co3")
     parameters = dict(reference.named_parameters())
     assert parameters.keys() == dict(module.named_parameters()).keys()
@@ -2656,13 +2638,12 @@ def test_cartesian_conversion(
         isinstance(block, O3IctdInteraction) for block in representation.interactions
     )
     assert representation.co3_angular_basis is not None
-    assert representation.use_o3_angular_basis == (node_embedding == "spherical_tensor")
+    assert not representation.use_o3_angular_basis
+    assert representation.o3_angular_basis is None
     for original, converted in zip(
         reference.readout_fn.representation.products, representation.products
     ):
         assert type(original) is type(converted)
-    if node_embedding == "linear":
-        assert representation.o3_angular_basis is None
     data = dict(
         positions=torch.tensor(
             [
@@ -2925,13 +2906,12 @@ def test_convert_cgtp_script_arguments(monkeypatch, tmp_path, arguments, dtype, 
 
 
 @pytest.mark.parametrize(
-    ("interaction", "node_embedding", "Lmax", "lmax"),
+    ("interaction", "Lmax", "lmax"),
     [
-        ("o2_cgtp", "linear", 2, 2),
-        (["cgtp", "o2_cgtp"], "linear", 2, 2),
-        ("o2_cgtp", "spherical_tensor", 2, 2),
-        ("o2_cgtp", "linear", 4, 2),
-        ("o2_cgtp", "linear", 1, 3),
+        ("o2_cgtp", 2, 2),
+        (["cgtp", "o2_cgtp"], 2, 2),
+        ("o2_cgtp", 4, 2),
+        ("o2_cgtp", 1, 3),
     ],
 )
 def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
@@ -2939,7 +2919,6 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
     monkeypatch,
     tmp_path,
     interaction,
-    node_embedding,
     Lmax,
     lmax,
 ):
@@ -2963,7 +2942,6 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         ],
         target_property=["energy", "forces", "stress", "virials"],
     )
-    config["node_embedding"]["type"] = node_embedding
     config["atomic_basis"]["type"] = "cgtp"
     config["readout_emlp"]["use_one_body_magmoms"] = False
     config["radial_basis"]["hidden"] = [4]
@@ -2993,7 +2971,7 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         assert representation.o2_angular_basis.mmax == max(Lmax, lmax)
     else:
         assert representation.o2_angular_basis is None
-    if interaction == "o2_cgtp" and node_embedding == "linear":
+    if interaction == "o2_cgtp":
         assert not representation.use_o3_angular_basis
         assert not representation.use_local_frame
 
@@ -3050,7 +3028,7 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         for key in ("energy", "forces", "stress", "virials"):
             torch.testing.assert_close(output[key], expected[key], atol=2e-9, rtol=2e-8)
 
-    if interaction == "o2_cgtp" and node_embedding == "linear" and Lmax == lmax == 2:
+    if interaction == "o2_cgtp" and Lmax == lmax == 2:
         from tace.models.compile.compile import trace_to_fx
         from tace.models.compile.wrapper import (
             CompileTensorModel,
@@ -3066,7 +3044,7 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         for key, output in zip(output_keys, traced(*inputs)):
             torch.testing.assert_close(output, actual[key], atol=2e-9, rtol=2e-8)
 
-    if interaction == "o2_cgtp" and node_embedding == "linear" and Lmax == lmax == 2:
+    if interaction == "o2_cgtp" and Lmax == lmax == 2:
         from tace.lightning import convert_cgtp, export_tace, load_tace
 
         reference.eval()

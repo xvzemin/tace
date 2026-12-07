@@ -1,7 +1,7 @@
 Train and evaluate
 ==================
 
-Start with a `training YAML <https://github.com/xvzemin/tace/tree/main/example/train>`__
+Start with a `training YAML <https://github.com/xvzemin/tace/tree/main/examples/train>`__
 that predicts the quantities in your dataset. Set :doc:`the structure paths,
 label names and validation split <data>`. Use a separate run directory for
 each experiment so its checkpoints and split files stay together. If you
@@ -25,7 +25,7 @@ to the second command. To keep that change, put it in a small YAML that
 :doc:`inherits the base <details/defaults>`. Use ``null`` for an unset value,
 not the string ``"None"``.
 
-The `standard TACE example <https://github.com/xvzemin/tace/blob/main/example/train/TACE/tace.yaml>`__
+The `standard TACE example <https://github.com/xvzemin/tace/blob/main/examples/train/TACE/tace.yaml>`__
 produces the following files:
 
 .. list-table::

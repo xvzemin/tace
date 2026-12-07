@@ -7,5 +7,5 @@ Set ``scheduler._target_`` to the schedule and ``extra.interval`` to
 set ``extra.monitor`` to a logged validation metric. The YAML below also shows
 step-based options.
 
-.. yaml-config:: ../../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: scheduler

@@ -2,6 +2,7 @@
 
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
+from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from ...utils.metadata import static_dimensions
 from .. import config
@@ -12,6 +13,13 @@ def rotation_layout(wigner):
     """Specialize rotation block widths without specializing the edge count."""
     dims = static_dimensions(wigner, range(1, wigner.ndim))
     return (dims[0], 1, True) if len(dims) == 1 else (*dims, False)
+
+
+def target_prefix(module, features, receivers):
+    """Separate the target adjoint only for a compact two-endpoint graph."""
+    if module.use_target and not statically_known_true(receivers == features.shape[0]):
+        return features.narrow(0, 0, receivers)
+    return None
 
 
 def prepare(
@@ -67,8 +75,8 @@ def program_inputs(
     vectors,
     radial_network,
     expanded,
+    receivers,
     normalized=False,
-    target_features=None,
 ):
     """Construct the local convolution program and its tensor operands."""
     transverse = vectors is not None
@@ -100,6 +108,7 @@ def program_inputs(
     inputs = [features, edge_features, conv_weights, geometry, inverse, cutoff]
     inputs.extend(value.reshape(1, -1) for value in parameters)
     target_slot = 0
+    target_features = target_prefix(module, features, receivers)
     if target_features is not None:
         target_slot = len(inputs)
         inputs.append(target_features)
@@ -120,6 +129,6 @@ def program_inputs(
             inputs,
             2,
             radial_network,
-            num_targets=None if target_features is None else target_features.shape[0],
+            num_targets=receivers,
         )
     return (metadata, inputs)

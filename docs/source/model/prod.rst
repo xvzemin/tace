@@ -51,7 +51,7 @@ width enables it even when it equals the model width.
      correlation: 3
      num_hidden_channel: 64
 
-The `3BPA examples <https://github.com/xvzemin/tace/tree/main/example/train/benchmark/3BPA>`__
+The `3BPA examples <https://github.com/xvzemin/tace/tree/main/examples/train/benchmark/3BPA>`__
 include spherical and Cartesian nonlinear products.
 
 .. autoclass:: tace.models.spherical.prod.FullyConnectedSymmetricContraction

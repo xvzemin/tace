@@ -2,7 +2,7 @@ Build LAMMPS for TACE
 =====================
 
 Use the `LAMMPS build documentation <https://docs.lammps.org/Build.html>`__ or
-the `example build script <https://github.com/xvzemin/tace/blob/main/example/lammps/install.sh>`__.
+the `example build script <https://github.com/xvzemin/tace/blob/main/examples/lammps/install.sh>`__.
 Choose the architecture of the target GPU and match the Python and CUDA
 installations used by TACE. For deployment, return to :doc:`/guide/lammps`.
 

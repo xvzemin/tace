@@ -39,7 +39,7 @@ or irreducible Cartesian tensors, with an optional attention architecture.
 git clone https://github.com/xvzemin/tace
 cd tace
 pip install .
-cd example/train/TACE
+cd examples/train/TACE
 tace-train -cn tace.yaml
 ```
 

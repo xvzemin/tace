@@ -2,7 +2,7 @@ Model recipes
 =============
 
 Use the ordinary :doc:`training` workflow. The dataset and target determine
-which `example YAML <https://github.com/xvzemin/tace/tree/main/example/train>`__ to start from.
+which `example YAML <https://github.com/xvzemin/tace/tree/main/examples/train>`__ to start from.
 
 .. list-table::
    :header-rows: 1

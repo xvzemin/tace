@@ -628,8 +628,8 @@ class UvSO2Interaction(O3CgtpInteraction):
             raise ValueError("UvSO2Interaction does not support O(3).")
         if self.irreps_in.lmax <= 0:
             raise ValueError(
-                "UvSO2Interaction requires irreps_in.lmax > 0. Use it after "
-                "the first layer or provide a node embedding with l > 0."
+                "UvSO2Interaction requires irreps_in.lmax > 0. "
+                "Use it after an interaction that produces non-scalar features."
             )
         if self.edge_nonlinear is None:
             raise ValueError("UvSO2Interaction requires edge_nonlinear to be set.")

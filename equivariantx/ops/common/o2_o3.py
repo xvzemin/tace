@@ -1,12 +1,12 @@
-"""O2 o3 operations."""
+"""Shared operations for aligned O(3) tensor products in O(2)."""
 
 import torch
 
 from ...utils.autograd import gradient_mask
 from ...utils.metadata import kernel_plan, parse_metadata
 from ...utils.outputs import contraction_outputs
-from .contraction import adjoint_program, project_radial
 from ..precision import validate_uniform
+from .contraction import adjoint_program, project_radial
 
 
 @torch.library.custom_op("eqx::contraction", mutates_args=(), device_types="cuda")

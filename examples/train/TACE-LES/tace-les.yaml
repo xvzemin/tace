@@ -1,5 +1,5 @@
 # TACE-LES shares the complete training workflow with TACE and only overrides
-# architecture parameters that differ from example/train/TACE/tace.yaml.
+# architecture parameters that differ from examples/train/TACE/tace.yaml.
 defaults:
   - ../TACE/tace@_global_
   - _self_

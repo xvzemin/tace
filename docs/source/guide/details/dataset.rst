@@ -330,5 +330,5 @@ For TorchSim boundary-condition requirements, see :doc:`../torchSim`.
 Example
 -------
 
-.. yaml-config:: ../../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: dataset

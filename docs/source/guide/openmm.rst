@@ -8,7 +8,7 @@ toluene example from the checkout root:
 
 .. code-block:: bash
 
-   python example/openmm/openmm_ase.py example/data/toluene/toluene.pdb --model TACE-OAM-L
+   python examples/openmm/openmm_ase.py examples/data/toluene/toluene.pdb --model TACE-OAM-L
 
 The script passes the PDB topology and calculator to
 ``MLPotential("ase").createSystem``, sets the atomic positions, and prints
@@ -23,7 +23,7 @@ to OpenMM's kJ/mol:
    from openmm import unit
    from tace.interface.ase import TACEAseCalc
 
-   atoms = read("example/data/toluene/toluene.pdb")
+   atoms = read("examples/data/toluene/toluene.pdb")
    atoms.calc = TACEAseCalc("TACE-OAM-L", device="cpu")
    energy = atoms.get_potential_energy() * unit.ev
    print((energy * unit.AVOGADRO_CONSTANT_NA).value_in_unit(unit.kilojoules_per_mole))

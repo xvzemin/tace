@@ -12,7 +12,9 @@ from equivariantx.tests.utils.convolution import assert_native_autograd
 class RadialConvolution(torch.nn.Module):
     """Small UV operator with explicit learned radial layers."""
 
-    def __init__(self, backend="torch", radial_mode="last", channels=2):
+    def __init__(
+        self, backend="torch", radial_mode="last", channels=2, *, use_target=True
+    ):
         super().__init__()
         frame = o2.LocalFrame(f"{channels}x0e+{channels}x1e+{channels}x1o")
         gate = o2.Gate(
@@ -22,7 +24,9 @@ class RadialConvolution(torch.nn.Module):
             [torch.nn.Tanh()],
             f"{channels}x1m",
         )
-        self.up = o2.Linear((frame.irreps_out * 2).regroup(), gate.irreps_in)
+        self.up = o2.Linear(
+            (frame.irreps_out * (1 + use_target)).regroup(), gate.irreps_in
+        )
         self.down = o2.Linear(gate.irreps_out, frame.irreps_out)
         self.conv = eqx.o2.UvO2TensorProductConv(
             frame,
@@ -31,6 +35,7 @@ class RadialConvolution(torch.nn.Module):
             frame,
             backend=backend,
             radial_mode=radial_mode,
+            use_target=use_target,
         )
         self.radial = torch.nn.Sequential(
             torch.nn.Linear(3, 8),
@@ -110,17 +115,26 @@ def test_equal_receivers_share_feature_gradient(double_precision):
         ("cuda", "cuda", False),
     ],
 )
-@pytest.mark.parametrize("geometry", ["vectors", "packed", "dense"])
+@pytest.mark.parametrize(
+    "geometry,use_target",
+    [
+        ("vectors", True),
+        ("packed", True),
+        ("dense", True),
+        ("vectors", False),
+        ("packed", False),
+    ],
+)
 def test_bipartite_uv_o2(
-    device, backend, reference, geometry, monkeypatch, double_precision
+    device, backend, reference, geometry, use_target, monkeypatch, double_precision
 ):
-    """Both branches read the same node table; only the destination is compact."""
+    """Use a compact receiver table, including for target-conditioned radial inputs."""
     from equivariantx.ops import config
 
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
-    model = RadialConvolution(backend, "full").to(device)
-    oracle = RadialConvolution("torch", "full").to(device)
+    model = RadialConvolution(backend, "full", use_target=use_target).to(device)
+    oracle = RadialConvolution("torch", "full", use_target=use_target).to(device)
     oracle.load_state_dict(model.state_dict())
     index = torch.tensor([[6, 5, 6, 0, 1, 3], [0, 0, 1, 2, 2, 1]], device=device)
 
@@ -167,6 +181,8 @@ def test_bipartite_uv_o2(
         variables = (x, vectors, src, dst, *layer.parameters())
         first = torch.autograd.grad(y.square().sum(), variables, create_graph=True)
         assert first[0][6].abs().sum() > 0
+        if not use_target:
+            assert not first[0][2].count_nonzero()  # Node 2 only receives.
         assert first[2][6].abs().sum() > 0 and not first[3][4:].count_nonzero()
         mixed = torch.autograd.grad(first[1].square().sum(), variables)
         results.append((y, first, mixed))
@@ -217,8 +233,12 @@ def test_transverse_functional(backend, radial_mode, monkeypatch, double_precisi
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA AOTInductor package")
-@pytest.mark.parametrize("radial_mode", ["last", "full"])
-def test_transverse_aoti(radial_mode, tmp_path, monkeypatch, double_precision):
+@pytest.mark.parametrize(
+    "radial_mode,use_target", [("last", True), ("full", True), ("full", False)]
+)
+def test_transverse_aoti(
+    radial_mode, use_target, tmp_path, monkeypatch, double_precision
+):
     import os
     import subprocess
     import sys
@@ -227,7 +247,7 @@ def test_transverse_aoti(radial_mode, tmp_path, monkeypatch, double_precision):
 
     from equivariantx.ops import config
 
-    module = RadialConvolution("cuda", radial_mode).cuda()
+    module = RadialConvolution("cuda", radial_mode, use_target=use_target).cuda()
     index = torch.tensor([[0, 1, 1, 2, 0], [1, 2, 0, 1, 0]], device="cuda")
     x = torch.randn(3, module.conv.input_dim, device="cuda", requires_grad=True)
     vectors = torch.randn(5, 3, device="cuda", requires_grad=True)
@@ -294,8 +314,9 @@ for case in torch.load(sys.argv[2], weights_only=True):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA tiled compilation")
+@pytest.mark.parametrize("use_target", [True, False])
 def test_bipartite_uv_o2_dynamic_aoti(
-    tmp_path, monkeypatch, double_precision, aoti_threads
+    use_target, tmp_path, monkeypatch, double_precision, aoti_threads
 ):
     from torch.fx.experimental.dynamic_spec import (
         ParamsSpec,
@@ -307,8 +328,8 @@ def test_bipartite_uv_o2_dynamic_aoti(
 
     from equivariantx.ops import config
 
-    layer = RadialConvolution("cuda", channels=1).cuda()
-    oracle = RadialConvolution("torch", channels=1).cuda()
+    layer = RadialConvolution("cuda", channels=1, use_target=use_target).cuda()
+    oracle = RadialConvolution("torch", channels=1, use_target=use_target).cuda()
     oracle.load_state_dict(layer.state_dict())
 
     def run(m, compact, x, owned, v, idx):
@@ -454,7 +475,7 @@ def test_full_radial_native_joint(compiler, tmp_path, monkeypatch, double_precis
     "backend,reference", [("torch", False), ("torch", True), ("cuda", False)]
 )
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("depth", [1, 3])
+@pytest.mark.parametrize("depth,use_target", [(1, True), (3, True), (0, False)])
 @pytest.mark.parametrize(
     "mmax,magnetic,odd",
     [
@@ -472,6 +493,7 @@ def test_uv_o2_transverse(
     magnetic,
     odd,
     depth,
+    use_target,
     double_precision,
     monkeypatch,
 ):
@@ -511,7 +533,7 @@ def test_uv_o2_transverse(
         ).to(device)
         for width in range(1, depth + 1)
     ]
-    inputs = (frame.irreps_out * (3 if magnetic else 2)).regroup()
+    inputs = (frame.irreps_out * (1 + use_target + magnetic)).regroup()
     linears, hidden = [], inputs
     for gate in nonlinearities:
         linears.append(o2.Linear(hidden, gate.irreps_in, biases=True).to(device))
@@ -523,13 +545,14 @@ def test_uv_o2_transverse(
         nonlinearities,
         frame,
         frame_edge=frame if magnetic else None,
+        use_target=use_target,
         backend=backend,
     ).to(device)
     if backend == "cuda" and device == "cuda":
         from equivariantx.ops.torch.o2.uv import convolution as uv_convolution
 
         def no_full_edge_linear(*args, **kwargs):
-            raise AssertionError("O2 must keep channel maps inside edge tiles")
+            raise AssertionError("O(2) must keep channel maps inside edge tiles")
 
         monkeypatch.setattr(uv_convolution, "linear_blocks", no_full_edge_linear)
     parameters = tuple(p for module in linears for p in (module.weight, module.bias))
@@ -541,7 +564,7 @@ def test_uv_o2_transverse(
 
         # Exercise optional edge (e.g. magnetic) feature slots with halo-node
         # input, independently of the receiver count and edge count.
-        owners = 4 if magnetic and depth == 1 else None
+        owners = 4 if (magnetic and depth == 1) or not use_target else None
         senders = 6 if owners is not None else 4
         index = torch.stack(
             (
@@ -554,7 +577,14 @@ def test_uv_o2_transverse(
             rand(edges, frame.input_dim) if magnetic else None,
         )
         vectors = (
-            torch.cat((torch.eye(3), -torch.eye(3), torch.randn(2, 3)))
+            torch.cat(
+                (
+                    torch.eye(3),
+                    -torch.eye(3),
+                    torch.tensor([[1e-6, 1.0, -2e-6]]),
+                    torch.randn(1, 3),
+                )
+            )
             .to(device)[:edges]
             .requires_grad_()
         )
@@ -563,11 +593,9 @@ def test_uv_o2_transverse(
             rand(edges, 1).sigmoid(),
         )
         wigner, inverse = rotation(vectors)
-        source, target = (
-            frame.to_local(x[index[0]], wigner),
-            frame.to_local(x[index[1]], wigner),
-        )
-        local = [(frame.irreps_out, target), (frame.irreps_out, source)]
+        local = [(frame.irreps_out, frame.to_local(x[index[0]], wigner))]
+        if use_target:
+            local.insert(0, (frame.irreps_out, frame.to_local(x[index[1]], wigner)))
         if magnetic:
             local.append((frame.irreps_out, frame.to_local(extra, wigner)))
         parts, offset = [], 0
@@ -598,12 +626,23 @@ def test_uv_o2_transverse(
             cutoff,
             *((extra,) if magnetic else ()),
         ) + tuple(p for p in parameters if p.requires_grad)
-        frames = [(wigner, inverse), (None, None)]
+        frames = [(conv, wigner, inverse), (conv, None, None)]
         if backend == "torch" and device == "cuda" and not reference:
-            frames.append((rotation.forward_packed(vectors), None))
-        for rotation_in, rotation_out in frames:
+            frames.append((conv, rotation.forward_packed(vectors), None))
+            if not use_target and not nonlinearities and not magnetic:
+                forced = o2.UvO2TensorProductConv(
+                    frame,
+                    linears,
+                    [],
+                    frame,
+                    use_target=False,
+                    backend=backend,
+                    with_transverse=True,
+                ).to(device)
+                frames.append((forced, None, None))
+        for layer, rotation_in, rotation_out in frames:
             transverse = rotation_in is None
-            actual = conv(
+            actual = layer(
                 x,
                 extra,
                 weights,

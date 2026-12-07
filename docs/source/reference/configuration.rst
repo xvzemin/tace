@@ -1,7 +1,7 @@
 Training YAML
 =============
 
-The `base training configuration <https://github.com/xvzemin/tace/blob/main/example/train/TACE/tace.yaml>`__
+The `base training configuration <https://github.com/xvzemin/tace/blob/main/examples/train/TACE/tace.yaml>`__
 is the starting point for all examples. To inspect a composed configuration
 without starting training, run ``tace-train -cn tace.yaml --cfg job``.
 
@@ -44,5 +44,5 @@ network operations; ``dtype.matmul`` selects IEEE or TF32 FP32 matrix
 multiplication. Do not set ``trainer.precision`` independently.
 See :doc:`/guide/environment_variables` for environment overrides.
 
-.. yaml-config:: ../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../examples/train/TACE/tace.yaml
    :path: dtype

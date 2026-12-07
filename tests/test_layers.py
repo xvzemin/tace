@@ -24,7 +24,7 @@ from tace.models.spherical.base import EdgeInteraction, NodeEmbedding
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_config
 from tace.models.spherical.edge import Element2EdgeUpdate, ElementEdgeEmbedding
 from tace.models.spherical.fused import UvO2TensorProduct
-from tace.models.spherical.node import NODE_EMBEDDING, LinearNodeEmbedding
+from tace.models.spherical.node import LinearNodeEmbedding
 from tace.models.spherical.readout import EdgeReadOut
 from tace.models.spherical.representation import PairRepresentation
 from tace.models.spherical.scatter_norm import (
@@ -195,10 +195,7 @@ def test_element_edge_path_lookup():
 
 @pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
 @pytest.mark.parametrize("norm", [None, "identity", "layer_norm", "rms_norm"])
-@pytest.mark.parametrize(
-    "embedding", ["linear", "spherical_tensor_element2", "wigner_tensor_element2"]
-)
-def test_radial_mlp_configuration(mlp_type, norm, embedding):
+def test_radial_mlp_configuration(mlp_type, norm):
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
     from tace.models.spherical.tace import SphericalTACE
 
@@ -219,7 +216,6 @@ def test_radial_mlp_configuration(mlp_type, norm, embedding):
             )
         ],
     )
-    config["node_embedding"]["type"] = embedding
     config["edge_update"]["type"] = "element2"
     config["mlp_type"] = mlp_type
     config["radial_basis"].update(
@@ -230,18 +226,15 @@ def test_radial_mlp_configuration(mlp_type, norm, embedding):
     config["atomic_basis"]["scatter_norm"] = "density"
     config["scale_shift"]["enable"] = False
     representation = SphericalTACE(**config).to(DEVICE).representation
-    networks = [representation.interactions[0].edge_info]
-    if hasattr(representation.node_embedding, "edge_info"):
-        networks.append(representation.node_embedding.edge_info)
+    network = representation.interactions[0].edge_info
     expected_norm = norm or ("layer_norm" if mlp_type == "mlp_v1" else None)
-    for network in networks:
-        assert type(network) is MLP[mlp_type]
-        assert any(isinstance(m, torch.nn.LayerNorm) for m in network.mlp) == (
-            expected_norm == "layer_norm"
-        )
-        assert any(isinstance(m, torch.nn.RMSNorm) for m in network.mlp) == (
-            expected_norm == "rms_norm"
-        )
+    assert type(network) is MLP[mlp_type]
+    assert any(isinstance(m, torch.nn.LayerNorm) for m in network.mlp) == (
+        expected_norm == "layer_norm"
+    )
+    assert any(isinstance(m, torch.nn.RMSNorm) for m in network.mlp) == (
+        expected_norm == "rms_norm"
+    )
     density = representation.interactions[0].scatter_norm.edge_density
     assert type(density) is MLP[mlp_type]
     assert any(isinstance(m, torch.nn.LayerNorm) for m in density.mlp)
@@ -421,21 +414,10 @@ def test_mlp_v2_activation_scaled_once():
 
 @pytest.mark.parametrize("num_elements", [4, 80])
 def test_embedding_second_moment(num_elements):
-    model = LinearNodeEmbedding(
-        num_elements=num_elements,
-        num_radial_basis=4,
-        num_channel=1024,
-        Lmax=0,
-        lmax=0,
-        avg_num_neighbors=1.0,
-    ).to(DEVICE)
+    model = LinearNodeEmbedding(num_elements, 1024).to(DEVICE)
     assert isinstance(model, NodeEmbedding)
     indices = torch.arange(num_elements, device=DEVICE)
-    radial = torch.empty(0, 4, device=DEVICE)
-    edges = torch.empty(2, 0, dtype=torch.long, device=DEVICE)
-    angular = torch.empty(0, 1, device=DEVICE)
-    args = (indices, radial, edges, angular, None, None, None)
-    output = model(*args)
+    output = model(indices)
     assert 0.9 < output.square().mean().item() < 1.1
     torch.testing.assert_close(output, model.embedding.weight, atol=0, rtol=0)
     output.sum().backward()
@@ -447,14 +429,7 @@ def test_embedding_second_moment(num_elements):
 @pytest.mark.parametrize("matrix", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_embedding_legacy_state_dict(matrix, dtype):
-    model = LinearNodeEmbedding(
-        num_elements=7,
-        num_radial_basis=4,
-        num_channel=5,
-        Lmax=0,
-        lmax=0,
-        avg_num_neighbors=1.0,
-    ).to(device=DEVICE, dtype=dtype)
+    model = LinearNodeEmbedding(7, 5).to(device=DEVICE, dtype=dtype)
     legacy = e3nnLinear(
         "7x0e", "5x0e", bias=False, use_matrix_weight="1" if matrix else "0"
     ).to(device=DEVICE, dtype=torch.float32)
@@ -464,7 +439,7 @@ def test_embedding_legacy_state_dict(matrix, dtype):
     indices = torch.tensor([6, 0, 2, 2, 4], device=DEVICE)
     attrs = torch.nn.functional.one_hot(indices, 7).to(dtype=dtype)
     expected = legacy.to(dtype=dtype)(attrs)
-    actual = model(indices, None, None, None, None, None, None)
+    actual = model(indices)
     torch.testing.assert_close(actual, expected)
     assert state.keys() == original.keys()
     for key in state:
@@ -1301,143 +1276,6 @@ def test_element2_projects_nodes_before_gather(
             for values in gradients
         ]
         torch.testing.assert_close(actual, expected, rtol=1e-10, atol=1e-10)
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "spherical_tensor",
-        "spherical_tensor_element2",
-        "wigner_tensor",
-        "wigner_tensor_element2",
-    ],
-)
-@pytest.mark.parametrize("determinant", [-1, 1])
-def test_tensor_node_embedding_is_equivariant(name, determinant, double_precision):
-    embedding = NODE_EMBEDDING[name](
-        num_elements=2,
-        num_radial_basis=4,
-        num_channel=3,
-        Lmax=2,
-        lmax=2,
-        avg_num_neighbors=2.0,
-        bias=False,
-    ).to(DEVICE, DTYPE)
-    node_type = torch.tensor([0, 1, 0], dtype=torch.long, device=DEVICE)
-    edge_index = torch.tensor(
-        [[0, 1, 2, 0], [1, 2, 0, 2]],
-        device=DEVICE,
-    )
-    edge_vectors = torch.randn(4, 3, dtype=DTYPE, device=DEVICE)
-    edge_feats = torch.randn(4, 4, dtype=DTYPE, device=DEVICE)
-    edge_cutoff = torch.rand(4, 1, dtype=DTYPE, device=DEVICE)
-    wigner_module = o2.WignerD(2, 2).to(DEVICE, DTYPE)
-    wigner, wigner_inv = wigner_module(edge_vectors)
-    output = embedding(
-        node_type,
-        edge_feats,
-        edge_index,
-        o3.spherical_harmonics(
-            list(range(3)), edge_vectors, True, normalization="component"
-        ),
-        edge_cutoff,
-        wigner,
-        wigner_inv,
-    )
-
-    rotation = determinant * o3.rand_matrix(dtype=DTYPE, device=DEVICE)
-    rotated_wigner, rotated_wigner_inv = wigner_module(edge_vectors @ rotation.T)
-    rotated_output = embedding(
-        node_type,
-        edge_feats,
-        edge_index,
-        o3.spherical_harmonics(
-            list(range(3)), edge_vectors @ rotation.T, True, normalization="component"
-        ),
-        edge_cutoff,
-        rotated_wigner,
-        rotated_wigner_inv,
-    )
-
-    assert embedding.irreps_out == o3.Irreps("3x0e+3x1o+3x2e")
-    assert torch.isfinite(
-        embedding(
-            node_type,
-            edge_feats,
-            edge_index,
-            o3.spherical_harmonics(
-                list(range(3)), edge_vectors, True, normalization="component"
-            ),
-            None,
-            wigner,
-            wigner_inv,
-        )
-    ).all()
-    torch.testing.assert_close(
-        rotated_output,
-        output @ embedding.irreps_out.D_from_matrix(rotation.cpu()).to(output).T,
-        atol=1.0e-6,
-        rtol=1.0e-5,
-    )
-
-
-@pytest.mark.parametrize("element_dependent", [False, True])
-@pytest.mark.parametrize("mmax", [0, 2])
-@pytest.mark.parametrize("edges", [0, 5])
-@pytest.mark.parametrize("hidden", [None, [], [7, 5]])
-@pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
-def test_tensor_embedding_constructions(
-    element_dependent, mmax, edges, hidden, mlp_type, double_precision
-):
-    suffix = "_element2" if element_dependent else ""
-    spherical = NODE_EMBEDDING[f"spherical_tensor{suffix}"](
-        2, 4, 3, 2, 2, 2.0, radial_mlp=hidden, mlp_type=mlp_type
-    ).to(DEVICE)
-    wigner = NODE_EMBEDDING[f"wigner_tensor{suffix}"](
-        2, 4, 3, 2, 2, 2.0, radial_mlp=hidden, mlp_type=mlp_type
-    ).to(DEVICE)
-    wigner.load_state_dict(spherical.state_dict(), strict=True)
-    positions = torch.randn(edges, 3, device=DEVICE, requires_grad=True)
-    radial = torch.randn(edges, 4, device=DEVICE, requires_grad=True)
-    index = torch.randint(3, (2, edges), device=DEVICE)
-    attrs = torch.tensor([0, 1, 0], device=DEVICE)
-    rotation, inverse = o2.WignerD(mmax, 2).to(DEVICE)(positions)
-    harmonics = o3.spherical_harmonics(
-        list(range(3)), positions, True, normalization="component"
-    )
-    actual = wigner(attrs, radial, index, None, None, rotation, inverse)
-    expected = spherical(attrs, radial, index, harmonics, None, None, None)
-    widths = [3, 3] if hidden is None else hidden
-    for embedding in (spherical, wigner):
-        assert embedding.edge_info.dims == [4 + 6 * element_dependent, *widths, 9]
-        norms = [
-            layer.normalized_shape
-            for layer in embedding.edge_info.mlp
-            if isinstance(layer, torch.nn.LayerNorm)
-        ]
-        assert norms == (
-            [(width,) for width in widths]
-            if element_dependent and mlp_type == "mlp_v1"
-            else []
-        )
-    for order in range(3):
-        torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
-        if order < 2:
-            seed = torch.randn_like(actual)
-            actual, expected = (
-                torch.cat(
-                    [
-                        g.flatten()
-                        for g in torch.autograd.grad(
-                            (value * seed).sum(),
-                            (positions, radial),
-                            create_graph=True,
-                        )
-                    ]
-                )
-                for value in (actual, expected)
-            )
-    assert "tensor" not in NODE_EMBEDDING and "o2_tensor" not in NODE_EMBEDDING
 
 
 @pytest.mark.parametrize(

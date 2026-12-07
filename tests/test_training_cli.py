@@ -12,7 +12,7 @@ from omegaconf import OmegaConf
 def test_recipe_uses_bundled_training_data(recipe):
     from hydra import compose, initialize_config_dir
 
-    path = Path(__file__).resolve().parents[1] / "example" / "train" / recipe
+    path = Path(__file__).resolve().parents[1] / "examples" / "train" / recipe
     with initialize_config_dir(version_base="1.3", config_dir=str(path.parent)):
         cfg = compose(config_name=path.name)
     assert (path.parent / cfg.dataset.train_file).is_file()

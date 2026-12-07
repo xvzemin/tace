@@ -9,5 +9,5 @@ and the settings that must be supplied before Python starts.
 Example
 -------
 
-.. yaml-config:: ../../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: misc

@@ -1061,14 +1061,14 @@ def test_pure_o2_mixed_stack_shares_only_the_measured_training_frame(monkeypatch
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="mixed canonical CUDA stream")
 @pytest.mark.parametrize(
-    "kinds,node_kind,dtype",
+    "kinds,dtype",
     [
-        (("cgtp", "uu_o2"), "linear", torch.float32),
-        (("uv_o2", "cgtp"), "linear", torch.float64),
-        (("cgtp", "uv_o2", "uu_o2", "cgtp"), "spherical_tensor", torch.float64),
+        (("cgtp", "uu_o2"), torch.float32),
+        (("uv_o2", "cgtp"), torch.float64),
+        (("cgtp", "uv_o2", "uu_o2", "cgtp"), torch.float64),
     ],
 )
-def test_mixed_angular_consumers(kinds, node_kind, dtype, monkeypatch):
+def test_mixed_angular_consumers(kinds, dtype, monkeypatch):
     from contextlib import ExitStack
     from unittest.mock import patch
 
@@ -1096,7 +1096,6 @@ def test_mixed_angular_consumers(kinds, node_kind, dtype, monkeypatch):
     def build(**cfg):
         cfg.update(mmax=1, num_layers=len(kinds))
         cfg["atomic_basis"]["type"] = list(kinds)
-        cfg["node_embedding"]["type"] = node_kind
         cfg["radial_basis"]["apply_cutoff"] = False
         return SphericalTACE(**cfg)
 

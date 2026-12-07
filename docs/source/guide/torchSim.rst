@@ -36,7 +36,7 @@ Neighbor lists
 A custom callable takes ``(positions, cell, pbc, cutoff, system_idx)``
 and returns ``(edge_index, system_mapping, unit_shifts)``.
 See :doc:`neighbor_list` and the
-`TorchSim examples <https://github.com/xvzemin/tace/tree/main/example/torchSim>`_.
+`TorchSim examples <https://github.com/xvzemin/tace/tree/main/examples/torchSim>`_.
 
 .. autoclass:: tace.interface.torchsim.TACETorchSimCalc
    :no-members:

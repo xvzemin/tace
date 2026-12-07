@@ -4,7 +4,7 @@ LAMMPS ML-IAP
 Use a CUDA-enabled `LAMMPS ML-IAP <https://docs.lammps.org/pair_mliap.html>`__
 build and the Python environment in which TACE is installed. If you need
 to build one, see :doc:`/install/lammps`. The following check uses the
-`bundled periodic H/C/N cell <https://github.com/xvzemin/tace/tree/main/example/lammps/md-cof>`__.
+`bundled periodic H/C/N cell <https://github.com/xvzemin/tace/tree/main/examples/lammps/md-cof>`__.
 
 Check a single configuration
 ----------------------------
@@ -13,7 +13,7 @@ From the repository root, export an eager ML-IAP loader next to the structure:
 
 .. code-block:: bash
 
-   cd example/lammps/md-cof
+   cd examples/lammps/md-cof
    tace-export-lammps -m TACE-OAM-7M --backend mliap --device cuda -o model-lammps.pt
 
 Save the following as ``in.check`` in the same directory:
@@ -83,7 +83,7 @@ to the `Kokkos launch guide <https://docs.lammps.org/Speed_kokkos.html>`__.
 For supported regional distributed models, ``--backend atomfuse-regional-mpi``
 exports a dedicated ML-IAP loader. The FP32 ``atomfuse`` (capacity)
 and ``atomfuse-throughput`` loaders are **single-rank**, not MPI
-replacements. See the `Foundation backend reference <https://github.com/xvzemin/tace/tree/main/atomfuse>`__.
+replacements. See :doc:`AtomFuse deployment targets <atomfuse_adapters>`.
 
 .. dropdown:: Check MPI exchange with only one GPU
 

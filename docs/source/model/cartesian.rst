@@ -2,7 +2,7 @@ Cartesian TACE
 ==============
 
 Set ``model.config._target_: tace.models.CartesianTACE``. See the
-`Cartesian training example <https://github.com/xvzemin/tace/blob/main/example/train/benchmark/3BPA/co3.yaml>`__.
+`Cartesian training example <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/co3.yaml>`__.
 Cartesian support is under refactoring. For supported matching architectures,
 :doc:`/guide/conversion` converts the complete eager model in either direction.
 

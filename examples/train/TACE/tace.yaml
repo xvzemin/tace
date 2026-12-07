@@ -378,7 +378,7 @@ model:
       }
 
     node_embedding:
-      type: linear # [linear, spherical_tensor, spherical_tensor_element2, wigner_tensor, wigner_tensor_element2]
+      type: linear # element-index lookup
 
     edge_embedding:
       type: identity # [identity, element, element2, linear, nonlinear]
@@ -502,7 +502,7 @@ model:
         normalizer: 1.0 # (float)
 
     special: # optional heads; ordinary energy/forces/stress training does not need them
-      # Requires direct_hessian labels and a matching loss; see example/train/HIP-TACE.
+      # Requires direct_hessian labels and a matching loss; see examples/train/HIP-TACE.
       # direct_hessian:
       #   cutoff: 16.0 # Hessian edge cutoff
       #   interaction_type: cgtp

@@ -19,7 +19,7 @@ From the repository root, read one frame with `ASE <https://docs.ase-lib.org/>`_
 
    from ase.io import read
 
-   atoms = read("example/data/BaTiO3.xyz", index=0)
+   atoms = read("examples/data/BaTiO3.xyz", index=0)
    print(len(atoms), atoms.get_potential_energy())          # atoms, total eV
    print(atoms.get_forces().shape, atoms.get_stress().shape)
 
@@ -33,7 +33,7 @@ the training config as shown in :doc:`/guide/data`.
    .. dropdown:: Explore the 59 BaTiO₃ structures
 
       Select a point or use the frame control. Arrows show projected reference
-      forces at the same scale across frames. :download:`Download the XYZ <../../../example/data/BaTiO3.xyz>`.
+      forces at the same scale across frames. :download:`Download the XYZ <../../../examples/data/BaTiO3.xyz>`.
 
       .. raw:: html
 
@@ -53,7 +53,7 @@ Choose a dataset before training
 --------------------------------
 
 If you just want a first run, the repository already contains
-`BaTiO3.xyz <https://github.com/xvzemin/tace/blob/main/example/data/BaTiO3.xyz>`__
+`BaTiO3.xyz <https://github.com/xvzemin/tace/blob/main/examples/data/BaTiO3.xyz>`__
 from `Allegro-pol <https://github.com/mir-group/allegro-pol>`__. It has
 energies, forces and stresses; continue with :doc:`train`.
 For a benchmark, **download the data first**, then run the corresponding
@@ -67,22 +67,22 @@ below from the root of the `TACE checkout <https://github.com/xvzemin/tace>`__.
      - Command
      - Where to find the data
    * - `3BPA <https://doi.org/10.1021/acs.jctc.1c00647.s002>`__ — molecular energies and forces
-     - ``python example/data/download_3BPA.py``
+     - ``python examples/data/download_3BPA.py``
      - ``~/dataset/3BPA/``
    * - `CrN <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__ — collinear magnetism
-     - ``python example/data/download_CrN.py``
+     - ``python examples/data/download_CrN.py``
      - ``~/dataset/CrN/``
    * - `FeAl <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__ — magnetic forces
-     - ``python example/data/download_FeAl.py``
+     - ``python examples/data/download_FeAl.py``
      - ``~/dataset/FeAl/``
    * - `Fe-DeepSpin <https://www.aissquare.com/datasets/detail?id=386&name=Fe-DeepSpin&pageType=datasets>`__ — noncollinear magnetism
-     - ``python example/data/download_FeDeepSpin.py``
+     - ``python examples/data/download_FeDeepSpin.py``
      - ``~/dataset/Fe-DeepSpin/``
    * - `HORM <https://www.kaggle.com/datasets/yunhonghan/hessian-dataset-for-optimizing-reactive-mliphorm>`__ — energies, forces and full Hessians
-     - ``python example/data/download_HORM.py``
+     - ``python examples/data/download_HORM.py``
      - ``~/dataset/HORM/`` (``train.db``, ``valid.db``, ``test.db``)
    * - `MatPES <https://huggingface.co/datasets/materialyze/matpes>`__ — PBE and r²SCAN materials data
-     - ``python example/data/download_MatPES.py``
+     - ``python examples/data/download_MatPES.py``
      - ``~/dataset/MatPES/``, including ``atomic_energies.yaml``
 
 For HORM only, install ``kagglehub>=1.0.2`` before running the script.
@@ -93,12 +93,12 @@ From download to training: 3BPA
 
 .. code-block:: bash
 
-   python example/data/download_3BPA.py
-   cd example/train/benchmark/3BPA
+   python examples/data/download_3BPA.py
+   cd examples/train/benchmark/3BPA
    tace-train -cn o3.yaml
 
 The `3BPA benchmark paper <https://pubs.acs.org/doi/10.1021/acs.jctc.1c00647>`__
-uses different temperatures to test extrapolation. The `3BPA config <https://github.com/xvzemin/tace/blob/main/example/train/benchmark/3BPA/o3.yaml>`__
+uses different temperatures to test extrapolation. The `3BPA config <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/o3.yaml>`__
 reads ``~/dataset/3BPA/train_300K.xyz``. Use :doc:`/guide/mTACE` for CrN
 and Fe-DeepSpin, :doc:`/guide/hip_tace` for HORM, or :doc:`/guide/data`
 to point a config at your own files.

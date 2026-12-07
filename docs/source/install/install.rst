@@ -121,11 +121,9 @@ and C++ compiler; CPU execution needs no CUDA toolkit.
 AtomFuse
 ^^^^^^^^
 
-`AtomFuse <https://github.com/xvzemin/tace/tree/main/atomfuse>`__
-provides model-specific training and inference plans. It is **also bundled**.
-It installs on CPU, but executing a plan requires NVIDIA CUDA. Use
-``tace-fast-train -cn tace.yaml`` for a supported model; ordinary training
-continues to use ``tace-train``. See :doc:`/guide/acceleration`.
+:doc:`AtomFuse </guide/atomfuse_adapters>` is included in the same source
+installation as EQX. You can inspect a TACE plan on CPU. Executing the plan
+requires an NVIDIA GPU and CUDA-enabled PyTorch.
 
 .. _install-oeq:
 

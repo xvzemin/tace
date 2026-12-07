@@ -8,7 +8,7 @@ from .....utils.autograd import forward_ad_active
 from .... import config, get_kernel
 from ....common.edge import EdgeProgram
 from ....common.torch.linear import linear as linear_blocks
-from ....common.uv_o2 import prepare, program_inputs, rotation_layout
+from ....common.uv_o2 import prepare, program_inputs, rotation_layout, target_prefix
 from ...nn.activation import scalar_blocks, scalar_values
 from . import transverse as transverse_kernel
 
@@ -79,12 +79,9 @@ def evaluate(
     edge_index,
     vectors,
     radial_network,
-    target_features=None,
+    receivers,
 ):
     """Execute ordinary Torch or the differentiated expression schedule."""
-    receivers = (
-        features.shape[0] if target_features is None else target_features.shape[0]
-    )
     edge_features, conv_weights, radial_network, expanded = prepare(
         module,
         features,
@@ -110,7 +107,7 @@ def evaluate(
             vectors,
             radial_network,
             True,
-            target_features=target_features,
+            receivers,
         )
         return evaluate_torch(metadata, inputs, *edge_index, receivers, optimized=True)[
             0
@@ -146,7 +143,7 @@ def evaluate(
                 vectors,
                 radial_network,
                 True,
-                target_features=target_features,
+                receivers,
             )
             return execute(metadata, inputs, *edge_index, receivers)[0]
     return staged(
@@ -162,7 +159,7 @@ def evaluate(
         vectors,
         radial_network,
         execute,
-        target_features,
+        receivers,
     )
 
 
@@ -179,13 +176,11 @@ def staged(
     vectors,
     radial_network,
     execute,
-    target_features,
+    receivers,
 ):
     """Evaluate channel maps and gates with ordinary Torch autograd."""
     source, target = edge_index
-    receivers = (
-        features.shape[0] if target_features is None else target_features.shape[0]
-    )
+    target_features = target_prefix(module, features, receivers)
     target_slot = 0
     transverse = vectors is not None
     if transverse:
@@ -208,25 +203,23 @@ def staged(
                 )
             return frame(features, direction, source, target, count, inverse=inverse)
 
-        projected_source = project(node_frame, features, source, edge_ids, edges)
-        projected_target = project(
-            node_frame,
-            features if target_features is None else target_features,
-            target,
-            edge_ids,
-            edges,
-        )
+        local_inputs = [project(node_frame, features, source, edge_ids, edges)]
+        if module.use_target:
+            local_inputs.append(
+                project(
+                    node_frame,
+                    features if target_features is None else target_features,
+                    target,
+                    edge_ids,
+                    edges,
+                )
+            )
         projected_edge = (
             project(edge_frame, edge_features, edge_ids, edge_ids, edges)
             if edge_frame is not None
             else edge_features
         )
-        local_inputs = [
-            projected_source,
-            projected_target,
-            projected_edge,
-            conv_weights,
-        ]
+        local_inputs.extend((projected_edge, conv_weights))
         local_dim = global_dim = 0
         packed = False
         linears = module.transverse_linears
@@ -253,9 +246,9 @@ def staged(
         metadata, local_inputs = compose_radial(
             metadata,
             local_inputs,
-            3 if transverse else 2,
+            len(local_inputs) - 1 if transverse else 2,
             radial_network,
-            num_targets=None if target_features is None else receivers,
+            num_targets=receivers,
         )
     local = execute(metadata, local_inputs, source, target, receivers)
     pieces = (

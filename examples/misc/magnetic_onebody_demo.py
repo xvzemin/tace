@@ -12,7 +12,7 @@ The synthetic collinear model is
 
 Run with::
 
-    python example/magnetic_onebody_demo.py --output /tmp/onebody.png
+    python examples/misc/magnetic_onebody_demo.py --output /tmp/onebody.png
 """
 
 from __future__ import annotations

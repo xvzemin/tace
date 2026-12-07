@@ -22,7 +22,7 @@ Run one epoch
 -------------
 
 From the repository root, open the directory containing the
-`example YAML <https://github.com/xvzemin/tace/blob/main/example/train/TACE/tace.yaml>`__.
+`example YAML <https://github.com/xvzemin/tace/blob/main/examples/train/TACE/tace.yaml>`__.
 It reads energies, forces and stresses from ``../../data/BaTiO3.xyz``.
 With the supplied split, 54 structures are used for training and five
 for validation. The overrides below use eight channels and one CPU process
@@ -30,7 +30,7 @@ to keep this first run small:
 
 .. code-block:: bash
 
-   cd example/train/TACE
+   cd examples/train/TACE
    tace-train -cn tace.yaml \
      misc.device=cpu trainer.accelerator=cpu trainer.devices=1 \
      trainer.max_epochs=1 model.config.num_channel=8 \

@@ -19,7 +19,7 @@ Script Overview
    * - ``tace-train``
      - Standard training, including generic EQX and joint AOTInductor training
    * - ``tace-fast-train``
-     - Train with a AtomFuse model-specific or regional plan, or the OAM-v2 capture schedule
+     - Train with an :doc:`AtomFuse execution plan <atomfuse_adapters>`
    * - ``tace-eval``
      - Predict from structures or cached graph shards
    * - ``tace-export-train``

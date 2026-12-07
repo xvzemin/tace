@@ -3,11 +3,11 @@ TACE-LES: train long-range interactions
 
 TACE includes its own latent multipole Ewald solver; no additional LES package
 is required. Start with the
-`TACE-LES YAML <https://github.com/xvzemin/tace/blob/main/example/train/TACE-LES/tace-les.yaml>`__:
+`TACE-LES YAML <https://github.com/xvzemin/tace/blob/main/examples/train/TACE-LES/tace-les.yaml>`__:
 
 .. code-block:: bash
 
-   cd example/train/TACE-LES
+   cd examples/train/TACE-LES
    tace-train -cn tace-les.yaml
 
 The example inherits the BaTiO3 dataset from the base YAML. Keep energy in

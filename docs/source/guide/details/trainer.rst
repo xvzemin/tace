@@ -11,5 +11,5 @@ the network precision independently.
 Example
 -------
 
-.. yaml-config:: ../../../../example/train/TACE/tace.yaml
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: trainer

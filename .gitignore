@@ -53,7 +53,7 @@ _cart/
 !cartesian/README.md
 !tace/models/cartesian/
 !tace/models/cartesian/*.py
-!example/data/liquid-64.xyz
+!examples/data/liquid-64.xyz
 !figures/arch.svg
 !docs/source/_static/acceleration.svg
 !docs/source/_static/silicon-cell.svg
