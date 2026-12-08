@@ -592,6 +592,8 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("legacy", "empty"),
         ("current", "directed"),
         ("current", "empty"),
+        ("current_no_norm", "directed"),
+        ("current_no_norm", "empty"),
         ("pair_energy", "directed"),
         ("pair_energy", "pairs"),
         ("pair_energy", "empty"),
@@ -627,7 +629,9 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             for part in parents:
                 target = target.setdefault(part, {})
             target[key] = deepcopy(value)
-        if recipe in ("current", "pair_energy", "pair_energy_residual"):
+        if recipe in (
+            "current", "current_no_norm", "pair_energy", "pair_energy_residual"
+        ):
             config["edge_embedding"]["type"] = "linear"
             config["edge_update"]["type"] = "element2"
             config["radial_basis"].update(radial_basis="j0", mlp_norm=None, bias=True)
@@ -661,8 +665,12 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["readout_emlp"]["hidden"] = [1024]
             config["layer_norm"]["eps"] = 0.1
             config["long_range"]["les"] = {"enable": False}
-            config["short_range"]["two_body_energy"] = {"enable": True}
+            config["readout_emlp"]["two_body_energy"]["enable"] = True
+            config["readout_emlp"]["three_body_energy"]["enable"] = True
         config["layer_norm"]["use_first_pre_norm"] = first_pre_norm
+        if recipe == "current_no_norm":
+            config["num_layers"] = 6
+            config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
         config.update(cutoff=6.0, max_neighbors=None, parity=None)
         config["scale_shift"].update(
             enable=True,
@@ -686,9 +694,16 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             )
         ]
         source = create_model(config, stats, targets, []).double().cuda().train()
-        first_interaction = source.readout_fn.representation.interactions[0]
-        assert hasattr(first_interaction, "norm1") == first_pre_norm
-        assert hasattr(first_interaction, "norm2") == first_pre_norm
+        representation = source.readout_fn.representation
+        first_interaction = representation.interactions[0]
+        use_first_norm = (
+            first_pre_norm and config["layer_norm"]["pre_norm_type"] is not None
+        )
+        assert hasattr(first_interaction, "norm1") == use_first_norm
+        assert hasattr(first_interaction, "norm2") == use_first_norm
+        assert hasattr(representation, "final_norm") == (
+            config["layer_norm"]["final_norm_type"] is not None
+        )
         candidate = TACEOAMXLV2.from_tace(source)
         original = dict(source.named_parameters())
         converted = dict(candidate.named_parameters())
@@ -765,13 +780,14 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe in ("pair_energy", "pair_energy_residual") and topology != "empty":
             names = tuple(original)
             for key in (
-                "readout_fn.two_body_energy.projection.weight",
+                "readout_fn.atomic_energy_layer.two_body_projection.weight",
+                "readout_fn.atomic_energy_layer.three_body_projection.weight",
                 "readout_fn.representation.node_embedding.embedding.weight",
             ):
                 gradient = results[1][1][names.index(key)]
                 assert gradient is not None and gradient.isfinite().all()
                 assert gradient.count_nonzero(), key
-        if first_pre_norm and topology != "empty":
+        if use_first_norm and topology != "empty":
             names = tuple(original)
             for norm in ("norm1", "norm2"):
                 name = f"readout_fn.representation.interactions.0.{norm}.weight"

@@ -549,6 +549,7 @@ def test_configured_property_heads_match_called_modules_and_retargeting(
         heads = [r for r in report.regions if r.scope == "readout_fn"]
         assert {r.path.split(".")[0] for r in heads} == {
             "energy_readouts",
+            "atomic_energy_layer",
             "direct_forces_readouts",
             "direct_virials_readout0s",
             "direct_virials_readout2s",
@@ -567,11 +568,9 @@ def test_configured_property_heads_match_called_modules_and_retargeting(
         assert calls == {r.path for r in heads}
     adapted.reset_target_property(["energy"])
     energy_only = plan(adapted, backend="torch")
-    assert all(
-        r.path.startswith("energy_readouts.")
-        for r in energy_only.regions
-        if r.scope == "readout_fn"
-    )
+    assert {
+        r.path.split(".")[0] for r in energy_only.regions if r.scope == "readout_fn"
+    } == {"energy_readouts", "atomic_energy_layer"}
     assert lower_model(adapted, backend="torch") is adapted
 
 

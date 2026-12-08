@@ -64,6 +64,9 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
     layered = OmegaConf.create(original)
     layered.model.config.product_basis.type = ["nl_cgtp"] * 10
     assert train_fast.select_schedule(layered) == "oam_v2"
+    unnormalized = OmegaConf.create(original)
+    del unnormalized.model.config.layer_norm
+    assert train_fast.select_schedule(unnormalized) == "oam_v2"
     les = OmegaConf.create(original)
     OmegaConf.update(les, "model.config.long_range.les.enable", True, force_add=True)
     assert train_fast.select_schedule(les) == "oam_v2"
@@ -81,12 +84,12 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
         ("model.config.product_basis.type", ["nl_cgtp"] * 9),
         ("model.config.product_basis.type", ["nl_cgtp"] * 9 + ["mace"]),
         ("model.config.product_basis.use_reduced_path", False),
-        ("model.config.product_basis.num_hidden_channel", 32),
-        ("model.config.atomic_basis.num_hidden_channel", 64),
+        ("model.config.product_basis.num_hidden_channel", 0),
+        ("model.config.atomic_basis.num_hidden_channel", 0),
         ("model.config.atomic_basis.type", "uu_o2"),
         ("model.config.atomic_basis.type", "uv_o2"),
-        ("model.config.num_layers", 8),
-        ("model.config.num_channel", 256),
+        ("model.config.num_layers", 0),
+        ("model.config.num_channel", 0),
         ("model.config.radial_basis.radial_basis", "j0"),
         ("model.config.radial_basis.bias", 0),
         ("model.config.resnet.use_first_resnet", 1),
@@ -117,20 +120,39 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
 
 
 @pytest.mark.parametrize(
-    "channels,bias,product_channels,readout",
-    [(128, True, 256, [512]), (256, False, None, [1024]), (256, True, 256, [1024])],
+    "layers,channels,interaction_channels,product_channels,bias,readout",
+    [
+        (10, 128, 64, 256, True, [512]),
+        (8, 256, None, None, False, [1024]),
+        (2, 256, 128, 256, True, [1024]),
+        (6, 512, 64, 256, False, [2048]),
+        (3, 192, [32, None, 96], [None, 384, 64], False, [512]),
+    ],
 )
 @pytest.mark.parametrize("first_resnet", [None, False, True])
 @pytest.mark.parametrize("first_pre_norm", [None, False, True])
+@pytest.mark.parametrize(
+    "pre_norm,final_norm",
+    [
+        ("merge_rms_norm", "merge_rms_norm"),
+        (None, "merge_rms_norm"),
+        ("merge_rms_norm", None),
+        (None, None),
+    ],
+)
 def test_fast_train_current_architecture(
     xl_training_recipe,
     monkeypatch,
+    layers,
     channels,
-    bias,
+    interaction_channels,
     product_channels,
+    bias,
     readout,
     first_resnet,
     first_pre_norm,
+    pre_norm,
+    final_norm,
 ):
     from tace.scripts import train_fast, train_oamv2
 
@@ -138,22 +160,26 @@ def test_fast_train_current_architecture(
         monkeypatch.delenv(name, raising=False)
     cfg = xl_training_recipe
     updates = {
+        "num_layers": layers,
         "num_channel": channels,
         "edge_embedding.type": "linear",
         "edge_update.type": "element2",
         "radial_basis.radial_basis": "j0",
         "radial_basis.mlp_norm": None,
         "radial_basis.bias": bias,
-        "atomic_basis.num_hidden_channel": 64,
+        "atomic_basis.num_hidden_channel": interaction_channels,
         "atomic_basis.nonlinear": None,
         "product_basis.num_hidden_channel": product_channels,
         "product_basis.correlation": 2,
         "product_basis.use_reduced_path": False,
         "resnet.use_first_resnet": first_resnet,
+        "layer_norm.pre_norm_type": pre_norm,
+        "layer_norm.final_norm_type": final_norm,
         "layer_norm.use_first_pre_norm": first_pre_norm,
         "layer_norm.eps": 0.1,
         "readout_emlp.hidden": readout,
-        "short_range.two_body_energy.enable": True,
+        "readout_emlp.two_body_energy.enable": True,
+        "readout_emlp.three_body_energy.enable": True,
     }
     for path, value in updates.items():
         OmegaConf.update(cfg.model.config, path, value, force_add=True)
@@ -165,11 +191,34 @@ def test_fast_train_current_architecture(
     assert train_fast.select_schedule(cfg) == "oam_v2"
     assert OmegaConf.to_container(cfg) == original
     for key, value in (
+        ("num_layers", 0),
+        ("num_layers", -1),
+        ("num_layers", True),
+        ("num_layers", 2.5),
         ("num_channel", 0),
+        ("num_channel", -1),
+        ("num_channel", True),
+        ("num_channel", 64.5),
+        ("atomic_basis.num_hidden_channel", 0),
+        ("atomic_basis.num_hidden_channel", -1),
+        ("atomic_basis.num_hidden_channel", True),
+        ("atomic_basis.num_hidden_channel", 64.5),
+        ("atomic_basis.num_hidden_channel", [64] * (layers - 1)),
+        ("atomic_basis.num_hidden_channel", [None] * (layers - 1) + [0]),
+        ("product_basis.num_hidden_channel", 0),
+        ("product_basis.num_hidden_channel", -1),
+        ("product_basis.num_hidden_channel", True),
+        ("product_basis.num_hidden_channel", 64.5),
+        ("product_basis.num_hidden_channel", [256] * (layers + 1)),
+        ("product_basis.num_hidden_channel", [None] * (layers - 1) + [0]),
         ("radial_basis.bias", "false"),
         ("radial_basis.bias", 1),
         ("resnet.use_first_resnet", "false"),
         ("resnet.use_first_resnet", 0),
+        ("layer_norm.pre_norm_type", "unknown"),
+        ("layer_norm.pre_norm_type", False),
+        ("layer_norm.final_norm_type", "unknown"),
+        ("layer_norm.final_norm_type", False),
         ("layer_norm.use_first_pre_norm", "false"),
         ("layer_norm.use_first_pre_norm", 0),
         ("readout_emlp.hidden", [0]),
@@ -471,13 +520,13 @@ def test_fast_train_fixes_acceleration_flags(monkeypatch, xl_training_recipe, sc
     assert OmegaConf.to_container(cfg) == before
 
 
-def test_explicit_oam_rejects_old_architecture_before_data(
+def test_explicit_oam_rejects_invalid_architecture_before_data(
     monkeypatch, xl_training_recipe
 ):
     from tace.scripts import train, train_oamv2
 
     cfg = xl_training_recipe
-    cfg.model.config.num_layers = 8
+    cfg.model.config.num_layers = 0
     monkeypatch.setattr(train, "train_from_config", Mock(side_effect=AssertionError))
     with pytest.raises(ValueError, match="Unsupported OAM-v2 architecture: num_layers"):
         train_oamv2.launch(cfg)

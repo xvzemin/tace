@@ -457,6 +457,10 @@ model:
       hidden: [16]
       use_alllayer: false # (bool) recommended false
       use_one_body_magmoms: true
+      two_body_energy:
+        enable: false # learn a radial pair energy
+      three_body_energy:
+        enable: false # learn a cosine-weighted energy for distinct neighbor pairs
 
     scale_shift:
       enable: true
@@ -468,8 +472,6 @@ model:
       scale_zbl: false
 
     short_range:
-      two_body_energy:
-        enable: false # learned Gaussian pair energy, independent of ZBL
       zbl: # metal units
         enable: false    # recommended true
         trainable: false # true: learn the screening-length exponent and prefactor

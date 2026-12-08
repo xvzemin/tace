@@ -60,7 +60,7 @@ DEFAULTS = {
 
 
 def architecture_mismatches(config):
-    """List fields outside the supported ten-layer OAM-v2 architectures.
+    """List fields outside the supported OAM-v2 architectures.
 
     Parameters
     ----------
@@ -86,10 +86,8 @@ def architecture_mismatches(config):
             "radial_basis.radial_basis": "j0",
             "radial_basis.mlp_norm": None,
             "radial_basis.bias": True,
-            "atomic_basis.num_hidden_channel": 64,
             "atomic_basis.nonlinear": None,
             "product_basis.type": "asymmetric_contraction",
-            "product_basis.num_hidden_channel": 256,
             "product_basis.use_reduced_path": False,
             "resnet.use_first_resnet": False,
         }
@@ -112,6 +110,27 @@ def architecture_mismatches(config):
                 value = DEFAULTS.get(path)
                 break
             value = value[part]
+        if path in ("layer_norm.pre_norm_type", "layer_norm.final_norm_type"):
+            if value not in (None, expected):
+                mismatches.append(path)
+            continue
+        if path in ("num_layers", "num_channel"):
+            if type(value) is not int or value <= 0:
+                mismatches.append(path)
+            continue
+        if path.endswith(".num_hidden_channel"):
+            per_layer = isinstance(value, Sequence) and not isinstance(
+                value, (str, bytes)
+            )
+            widths = value if per_layer else (value,)
+            if (
+                per_layer and len(widths) != config.get("num_layers")
+            ) or any(
+                width is not None and (type(width) is not int or width <= 0)
+                for width in widths
+            ):
+                mismatches.append(path)
+            continue
         if isinstance(expected, bool):
             configurable = path == "layer_norm.use_first_pre_norm" or (
                 modern and path in ("radial_basis.bias", "resnet.use_first_resnet")
@@ -120,8 +139,6 @@ def architecture_mismatches(config):
                 mismatches.append(path)
             continue
         if modern:
-            if path == "num_channel" and type(value) is int and value > 0:
-                continue
             if (
                 path == "readout_emlp.hidden"
                 and isinstance(value, Sequence)
@@ -132,23 +149,14 @@ def architecture_mismatches(config):
                 continue
             if path == "product_basis.correlation" and value in (2, 3):
                 continue
-        if path == "product_basis.type" or path.endswith(".num_hidden_channel"):
-            names = (
-                (expected,)
-                if path == "product_basis.type"
-                else (
-                    (expected, config.get("num_channel"), None)
-                    if modern
-                    else (expected, ARCHITECTURE["num_channel"])
-                )
-            )
-            if value in names or (
-                isinstance(value, Sequence)
-                and not isinstance(value, str)
-                and len(value) == ARCHITECTURE["num_layers"]
-                and all(name in names for name in value)
-            ):
-                continue
+        if (
+            path == "product_basis.type"
+            and isinstance(value, Sequence)
+            and not isinstance(value, (str, bytes))
+            and len(value) == config.get("num_layers")
+            and all(name == expected for name in value)
+        ):
+            continue
         if value != expected:
             mismatches.append(path)
     return mismatches

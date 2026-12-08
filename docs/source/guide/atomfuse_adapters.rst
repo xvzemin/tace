@@ -60,11 +60,21 @@ The startup log reports the selected schedule. For this example, check
 ``val/forces_rmse`` in the validation log. For ordinary TACE training, use
 :doc:`tace-train <acceleration>`.
 
-A matching TACE-OAM-XL-v2 configuration instead reports ``Fast training
-schedule: oam_v2``. That schedule trains the ten-layer, 128-channel model
-jointly on energy, forces and stress using FP32 model tensors and TF32
-matrix multiplication. The match uses the architecture, loss and optimizer,
-not the YAML filename.
+A matching TACE-OAM-XL-v2 configuration reports ``Fast training schedule:
+oam_v2``. This schedule trains jointly on energy, forces and stress using
+FP32 model tensors and TF32 matrix multiplication. The architecture, loss
+and optimizer determine the match.
+
+Under ``model.config``, configure depth with ``num_layers`` and node width
+with ``num_channel``. Set ``atomic_basis.num_hidden_channel`` for the CGTP
+interaction width and ``product_basis.num_hidden_channel`` for the product
+width. Each internal width accepts a positive integer, ``null`` to follow
+``num_channel``, or a list with one entry per layer. These fields retain the
+configured interaction and product types.
+
+``layer_norm.pre_norm_type`` and ``layer_norm.final_norm_type`` each accept
+``merge_rms_norm`` or ``null``. Set either to ``null`` to omit that
+normalization; setting both to ``null`` disables both stages.
 
 Deployment targets
 ------------------

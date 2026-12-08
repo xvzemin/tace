@@ -105,6 +105,8 @@ DEFAULT_MODEL_CONFIG = {
         "hidden": [16],
         "use_alllayer": False,
         "use_one_body_magmoms": True,
+        "two_body_energy": {"enable": False},
+        "three_body_energy": {"enable": False},
     },
     "scale_shift": {
         "enable": True,
@@ -116,7 +118,6 @@ DEFAULT_MODEL_CONFIG = {
         "scale_zbl": True,
     },
     "short_range": {
-        "two_body_energy": {"enable": False},
         "zbl": {
             "enable": False,
             "trainable": False,
@@ -326,15 +327,12 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     atomic_basis, product_basis = resolve_layer_options(
         atomic_basis, product_basis, cfg["num_layers"]
     )
-    two_body_energy = cfg["short_range"]["two_body_energy"]
-    if not isinstance(two_body_energy, Mapping) or not isinstance(
-        two_body_energy["enable"], bool
-    ):
-        raise ValueError("short_range.two_body_energy.enable must be true or false.")
-    if two_body_energy["enable"] and "energy" not in cfg["target_property"]:
-        raise ValueError(
-            "short_range.two_body_energy requires energy in target_property."
-        )
+    for name in ("two_body_energy", "three_body_energy"):
+        option = cfg["readout_emlp"][name]
+        if not isinstance(option, Mapping) or not isinstance(option["enable"], bool):
+            raise ValueError(f"readout_emlp.{name}.enable must be true or false.")
+        if option["enable"] and "energy" not in cfg["target_property"]:
+            raise ValueError(f"readout_emlp.{name} requires energy in target_property.")
     cfg["atomic_basis"], cfg["product_basis"] = atomic_basis, product_basis
     if radial["mlp_norm"] not in (None, "identity", "layer_norm", "rms_norm"):
         raise ValueError(

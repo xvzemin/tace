@@ -14,7 +14,7 @@ from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
 from tace.dataset.element import atomic_numbers, chemical_symbols
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.adapter import TensorModel
-from tace.models.blocks import OneBodyEnergy, ScaleShift
+from tace.models.blocks import BodyEnergy, ScaleShift
 from tace.models.linear import (
     e3nnElementLinear,
     e3nnLinear,
@@ -136,7 +136,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
                 element_axes[f"{name}.{key}"] = (0, 1.0)
         elif isinstance(module, SymmetricContraction) and not module.agnostic:
             element_axes[f"{name}.weight"] = (0, 1.0)
-        elif isinstance(module, OneBodyEnergy):
+        elif isinstance(module, BodyEnergy):
             element_axes[f"{name}.atomic_energy"] = (1, 1.0)
         elif isinstance(module, ScaleShift):
             for key in ("scale", "shift"):

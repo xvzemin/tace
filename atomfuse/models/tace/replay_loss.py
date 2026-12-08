@@ -71,7 +71,7 @@ def _validate_model(model, *, properties=None):
 
     from equivariantx import co3
     from tace.models.adapter import TensorModel
-    from tace.models.blocks import OneBodyEnergy, ScaleShift
+    from tace.models.blocks import BodyEnergy, ScaleShift
     from tace.models.cartesian.tace import CartesianTACE
     from tace.models.mlp import ACTIVATION
     from tace.models.radial import C2PolynomialCutoff, ZBLBasis
@@ -134,7 +134,8 @@ def _validate_model(model, *, properties=None):
         }.intersection(vars(model))
         and set(host._modules) - {"zbl", "scale_shift"}
         == {"representation", "energy_readouts", "atomic_energy_layer"}
-        and type(host.atomic_energy_layer) is OneBodyEnergy
+        and type(host.atomic_energy_layer) is BodyEnergy
+        and host.atomic_energy_layer.radial_basis is None
         and type(host.energy_readouts) is nn.ModuleList
         and len(host.energy_readouts) > 0
         and all(

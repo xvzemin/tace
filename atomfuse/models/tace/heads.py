@@ -273,7 +273,14 @@ def pair_interaction_region(host, *, backend, task, automatic):
 def _active_slots(host):
     targets = set(host.target_property)
     for target, slots in (
-        ("energy", ("energy_readouts", "one_body_magmoms_readout")),
+        (
+            "energy",
+            (
+                "energy_readouts",
+                "one_body_magmoms_readout",
+                "atomic_energy_layer",
+            ),
+        ),
         ("direct_hessian", ("direct_hessian_readout",)),
         ("direct_forces", ("direct_forces_readouts",)),
         ("direct_dipole", ("dipole_readouts",)),

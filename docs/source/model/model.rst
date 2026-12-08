@@ -21,20 +21,36 @@ model objects; new code uses the names above.
    prod.rst
    cartesian.rst
 
-Short-range energy
-------------------
+Body energies
+-------------
 
-Set ``model.config.short_range.two_body_energy.enable: true`` to add a
-learned two-body energy after the atomic scale and shift, as in
-`HyFF Mat-Pro <https://github.com/Tencent-Hunyuan/Hyra-results/tree/c418ac717723e5d85bbfc80aa9e24d126dfe947a/AI4Science/hyff>`_.
-For each unordered element pair, ``TwoBodyEnergy`` uses the initial element
-embeddings and 16 Gaussians. Its radial argument is constant below 0.55 Å and
-returns smoothly to the true distance at 0.95 Å. The energy switches off over
-the last 1 Å of the model cutoff. The convolution radial basis is unchanged.
-This term does not enforce repulsion and can be used with or without ZBL.
+``BodyEnergy`` always includes the element- and fidelity-dependent one-body
+reference. Its ``repr`` lists the enabled orders, for example ``bodies=[1, 3]``,
+and the atomic reference energies for each fidelity in element-table order.
+Under ``model.config.readout_emlp``, set ``two_body_energy.enable`` or
+``three_body_energy.enable`` to add the corresponding atomic energy after scale
+and shift. Both default to ``false`` and are independent of ZBL. Each projects
+the initial node embeddings with its own bias-free linear layer to obtain
+symmetric bond coefficients. They share 16 fixed Gaussian functions of the true
+bond length, regardless of the convolution basis or its size.
+Each bond is multiplied once by the model's ``radial_basis.cutoff_fn``
+envelope, independently of ``radial_basis.apply_cutoff``. Neither readout uses
+the convolution's distance transform or a separate switching radius.
+
+The two-body energy counts each undirected bond once. The three-body energy
+uses an independently learned scalar amplitude :math:`a_{ij}` on each bond:
+
+.. math::
+
+   E_i^{(3)} = \sum_{j<k} a_{ij}a_{ik}\cos\theta_{jik}
+   = \tfrac12\left(\left\|\sum_j a_{ij}\hat{\mathbf r}_{ij}\right\|^2
+     - \sum_j a_{ij}^2\right).
+
+The sums run over neighbors of atom :math:`i`, including periodic images.
+An atom with fewer than two neighbors has zero three-body energy.
 
 ZBL repulsion
-~~~~~~~~~~~~~
+-------------
 
 Set ``short_range.zbl.enable: true`` to add the per-atom repulsion.
 With ``short_range.zbl.trainable: false`` (default), the screening parameters

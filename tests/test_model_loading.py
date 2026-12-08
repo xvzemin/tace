@@ -1911,6 +1911,7 @@ def make_model(
     scatter_norm=None,
     radial=None,
     short_range=None,
+    readout=None,
 ):
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config.update(
@@ -1946,6 +1947,8 @@ def make_model(
         config["edge_embedding"]["type"] = edge_embedding
         config["edge_update"]["type"] = "identity"
     config["readout_emlp"]["hidden"] = [4]
+    if readout is not None:
+        config["readout_emlp"].update(readout)
     config["scale_shift"].update(
         scale_type="rms_forces",
         shift_type="mean_energy_per_atom",
@@ -2095,16 +2098,44 @@ def evaluate(model, fidelity=0, numbers=(1, 1, 8)):
     )
 
 
-def test_two_body_model_energy_forces_stress(double_precision, tmp_path):
+@pytest.mark.parametrize("pair,triplet", [(True, False), (False, True), (True, True)])
+def test_body_readouts_model_energy_forces_stress(
+    double_precision, tmp_path, pair, triplet
+):
     zbl = {"enable": True}
-    baseline = make_model(short_range={"zbl": zbl})
-    model = make_model(short_range={"zbl": zbl, "two_body_energy": {"enable": True}})
-    missing, unexpected = model.load_state_dict(baseline.state_dict(), strict=False)
-    assert (
-        missing == ["readout_fn.two_body_energy.projection.weight"] and not unexpected
+    radial_options = (
+        {
+            "num_radial_basis": 5,
+            "cutoff_fn": "cosine",
+            "apply_cutoff": True,
+            "distance_transform": "Agnesi",
+        }
+        if pair and triplet
+        else {}
     )
+    baseline = make_model(short_range={"zbl": zbl}, radial=radial_options)
+    config = {
+        "two_body_energy": {"enable": pair},
+        "three_body_energy": {"enable": triplet},
+    }
+    model = make_model(short_range={"zbl": zbl}, readout=config, radial=radial_options)
+    missing, unexpected = model.load_state_dict(baseline.state_dict(), strict=False)
+    terms = [
+        name.removesuffix("_energy") + "_projection"
+        for name, option in config.items()
+        if option["enable"]
+    ]
+    assert missing == [
+        f"readout_fn.atomic_energy_layer.{name}.weight" for name in terms
+    ]
+    assert not unexpected
     model.train()
-    atoms = Atoms("HO", positions=[[0, 0, 0], [9.23, 0.2, 0]], cell=[10] * 3, pbc=True)
+    atoms = Atoms(
+        "HOC",
+        positions=[[0, 0, 0], [9.23, 0.2, 0], [0.4, 1.12, 0.35]],
+        cell=[10] * 3,
+        pbc=True,
+    )
     graph = from_atoms(
         model.get_torch_element(),
         atoms,
@@ -2117,31 +2148,77 @@ def test_two_body_model_energy_forces_stress(double_precision, tmp_path):
         neighborlist_backend="ase",
     )
     data = Batch.from_data_list([graph]).to(DEVICE).to_dict()
-    expected, result = baseline(dict(data)), model(dict(data))
     head = model.readout_fn
+    bodies = [1] + ([2] if pair else []) + ([3] if triplet else [])
+    assert "bodies=[1]" in repr(baseline.readout_fn.atomic_energy_layer)
+    summary = repr(head.atomic_energy_layer)
+    assert f"bodies={bodies}" in summary
+    for fidelity in range(2):
+        assert f"fidelity {fidelity}: [-1.0000, -2.0000, -3.0000]" in summary
+    expected = baseline(dict(data))
+    widths, embeddings = [], []
+    with (
+        head.atomic_energy_layer.radial_basis.register_forward_hook(
+            lambda module, inputs, output: widths.append(output.size(-1))
+        ),
+        head.representation.node_embedding.register_forward_hook(
+            lambda module, inputs, output: embeddings.append(output)
+        ),
+        head.atomic_energy_layer.register_forward_pre_hook(
+            lambda module, inputs: embeddings.append(inputs[3])
+        ),
+    ):
+        result = model(dict(data))
+    assert widths == [16]
+    assert len(embeddings) == 2 and embeddings[0] is embeddings[1]
     table = head.representation.node_embedding.embedding.weight
-    vec = table.new_tensor(
-        atoms.get_distance(0, 1, mic=True, vector=True), requires_grad=True
+    index = data["edge_index"]
+    src, dst = index
+    vec = table.new_tensor(atoms.get_all_distances(mic=True, vector=True))[
+        src, dst
+    ].requires_grad_()
+    length = vec.norm(dim=-1, keepdim=True)
+    types = torch.tensor([0, 2, 1], device=DEVICE)
+    envelope = head.representation.radial_basis.cutoff_fn(length)
+    centers = torch.linspace(0, model.get_cutoff(), 16, device=DEVICE)
+    gaussians = (
+        torch.exp(-0.5 * ((length - centers) / (centers[1] - centers[0])).square())
+        * envelope
     )
-    e = head.two_body_energy(
-        vec.norm().expand(2),
-        table,
-        data["edge_index"],
-        torch.tensor([0, 2], device=DEVICE),
-    )
+    e = table.new_zeros(3)
+    parameters = [table]
+    for name in terms:
+        projection = getattr(head.atomic_energy_layer, name)
+        u, v = (table[types] @ projection.weight.T / table.shape[1] ** 0.5).chunk(
+            2, dim=-1
+        )
+        a = ((u[src] * v[dst] + v[src] * u[dst]) * gaussians).sum(-1) / 2
+        if name == "two_body_projection":
+            e = e.index_add(0, dst, a / 2)
+        else:
+            j, k = torch.triu_indices(src.numel(), src.numel(), offset=1, device=DEVICE)
+            same = dst[j] == dst[k]
+            j, k = j[same], k[same]
+            directions = vec / length
+            cosine = (directions[j] * directions[k]).sum(-1)
+            e = e.index_add(0, dst[j], a[j] * a[k] * cosine)
+        parameters.append(projection.weight)
     force = torch.autograd.grad(e.sum(), vec)[0]
+    forces = (
+        torch.zeros_like(data["positions"])
+        .index_add(0, src, force)
+        .index_add(0, dst, -force)
+    )
     for key, contribution in (
         ("energy", e.sum().reshape(1)),
         ("node_energy", e),
-        ("forces", torch.stack((force, -force))),
-        ("stress", torch.outer(vec, force).unsqueeze(0) / atoms.get_volume()),
+        ("forces", forces),
+        ("stress", (vec.T @ force).unsqueeze(0) / atoms.get_volume()),
     ):
         torch.testing.assert_close(
             result[key] - expected[key], contribution, rtol=1e-8, atol=1e-12
         )
-    for grad in torch.autograd.grad(
-        result["forces"].square().sum(), (table, head.two_body_energy.projection.weight)
-    ):
+    for grad in torch.autograd.grad(result["forces"].square().sum(), parameters):
         assert grad.isfinite().all() and grad.count_nonzero()
     path = tmp_path / "pair.pt"
     export_tace(model.eval(), str(path))

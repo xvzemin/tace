@@ -10,7 +10,7 @@ import torch
 from tace.utils.torch_scatter import scatter_sum
 
 from .linear import torchLinear
-from .radial import C3PolynomialCutoff, GaussianBasis
+from .radial import GaussianBasis
 
 
 def format_list(obj, ndigits=4):
@@ -24,139 +24,176 @@ def format_list(obj, ndigits=4):
         return str(obj)
 
 
-class OneBodyEnergy(torch.nn.Module):
-    """Look up element- and fidelity-dependent atomic reference energies.
+class BodyEnergy(torch.nn.Module):
+    """Atomic reference energies and optional two- and three-body energies.
 
     Parameters
     ----------
     atomic_energies : list of dict
-        Atomic-number-to-energy mapping for each fidelity.
+        Atomic-number-to-energy mapping in eV for each fidelity.
     atomic_numbers : list of int
         Atomic numbers in element-table order.
+    in_features : int, optional
+        Width of the initial scalar node embedding.
+    cutoff : float, optional
+        Model cutoff in angstroms for the 16 fixed Gaussian centers.
+    two_body, three_body : bool, default False
+        Enable the pair energy or the cosine-weighted neighbor-pair energy.
 
     Examples
     --------
     >>> import torch
-    >>> from tace.models.blocks import OneBodyEnergy
-    >>> reference = OneBodyEnergy([{1: -0.5, 8: -2.0}], [1, 8])
-    >>> reference(torch.tensor([1, 0])).shape
-    torch.Size([2, 1])
+    >>> from tace.models.blocks import BodyEnergy
+    >>> energy = BodyEnergy([{1: -0.5, 8: -2.0}], [1, 8])
+    >>> print(energy)
+    BodyEnergy(
+      bodies=[1]
+      atomic_energies = {
+        fidelity 0: [-0.5000, -2.0000]
+      }
+    )
+    >>> reference, pair, triplet = energy(torch.tensor([1, 0]))
+    >>> reference.tolist()
+    [[-2.0], [-0.5]]
     """
 
     float64_buffers = ("atomic_energy",)
 
     def __init__(
         self,
-        atomic_energies: List[Dict[int, float]],
-        atomic_numbers: List[int],
+        atomic_energies: list[dict[int, float]],
+        atomic_numbers: list[int],
+        *,
+        in_features: int | None = None,
+        cutoff: float | None = None,
+        two_body: bool = False,
+        three_body: bool = False,
     ) -> None:
         super().__init__()
-        assert atomic_energies is not None
-        atomic_energy_list = []
-        for atomic_energy in atomic_energies:
-            atomic_energy = {int(z): float(value) for z, value in atomic_energy.items()}
-            atomic_energy_list.append(
-                [atomic_energy.get(int(z), 0.0) for z in atomic_numbers]
-            )
+        energies = []
+        for mapping in atomic_energies:
+            by_number = {int(z): float(value) for z, value in mapping.items()}
+            energies.append([by_number.get(int(z), 0.0) for z in atomic_numbers])
         self.register_buffer(
-            "atomic_energy",
-            torch.tensor(
-                atomic_energy_list,
-                dtype=torch.float64,
-            ),
+            "atomic_energy", torch.tensor(energies, dtype=torch.float64)
         )
+        self.radial_basis = None
+        self.two_body_projection = None
+        self.three_body_projection = None
+        if two_body or three_body:
+            if in_features is None or in_features <= 0 or cutoff is None or cutoff <= 0:
+                raise ValueError(
+                    "Bond energies require positive in_features and cutoff."
+                )
+            self.radial_basis = GaussianBasis(cutoff, num_basis=16, width=1.0)
+            self.radial_basis.geometry_precision = True
 
-    def forward(self, node_type: torch.Tensor) -> torch.Tensor:
-        # Indexing preserves reference energies regardless of matmul precision.
-        return self.atomic_energy.T[node_type]
+            out_features = 2 * self.radial_basis.num_basis
+            if two_body:
+                self.two_body_projection = torchLinear(
+                    in_features, out_features, bias=False
+                )
+            if three_body:
+                self.three_body_projection = torchLinear(
+                    in_features, out_features, bias=False
+                )
 
-    def __repr__(self):
-        s = f"{self.__class__.__name__}(\n"
-        s += "  atomic_energies = {\n"
-
-        data = self.atomic_energy.detach().cpu().numpy()
-
-        for i in range(data.shape[0]):
-            s += f"    fidelity {i}: {format_list(data[i].tolist(), 4)}\n"
-
-        s += "  }\n"
-        s += ")"
-        return s
-
-
-class TwoBodyEnergy(torch.nn.Module):
-    """Learn a distance-dependent pair energy from shared element embeddings.
-
-    Parameters
-    ----------
-    in_features : int
-        Width of the scalar element embedding.
-    cutoff : float
-        Pair cutoff in angstroms, greater than the 1 Å switching width.
-
-    Examples
-    --------
-    >>> import torch
-    >>> from tace.models.blocks import TwoBodyEnergy
-    >>> pair = TwoBodyEnergy(8, 6.0)
-    >>> pair(torch.tensor([1.4, 1.4]), torch.randn(2, 8),
-    ...      torch.tensor([[0, 1], [1, 0]]), torch.tensor([0, 1])).shape
-    torch.Size([2])
-    """
-
-    def __init__(self, in_features: int, cutoff: float):
-        super().__init__()
-        if cutoff <= 1.0:
-            raise ValueError("TwoBodyEnergy requires cutoff > 1 Å.")
-        self.cutoff = float(cutoff)
-        self.radial_basis = GaussianBasis(cutoff, num_basis=16, width=1.0)
-        self.radial_basis.geometry_precision = True
-        self.projection = torchLinear(
-            in_features, 2 * self.radial_basis.num_basis, bias=False
+    def extra_repr(self) -> str:
+        bodies = [1]
+        if self.two_body_projection is not None:
+            bodies.append(2)
+        if self.three_body_projection is not None:
+            bodies.append(3)
+        energies = "\n".join(
+            f"  fidelity {index}: {format_list(values)}"
+            for index, values in enumerate(self.atomic_energy.tolist())
         )
-        self.projection.alpha = 1.0
-        torch.nn.init.normal_(self.projection.weight, std=0.05 * in_features**-0.5)
+        return f"bodies={bodies}\natomic_energies = {{\n{energies}\n}}"
+
+    def compute_coefficients(
+        self,
+        node_embedding: torch.Tensor,
+        edge_index: torch.Tensor,
+        projection: torchLinear,
+    ) -> torch.Tensor:
+        u, v = projection(node_embedding).chunk(2, dim=-1)
+        source, target = edge_index
+        return 0.5 * (u[source] * v[target] + v[source] * u[target])
 
     def forward(
         self,
-        edge_length: torch.Tensor,
-        element_features: torch.Tensor,
-        edge_index: torch.Tensor,
         node_type: torch.Tensor,
-    ) -> torch.Tensor:
-        """Return the half-pair energy assigned to each receiving atom.
+        edge_index: torch.Tensor | None = None,
+        edge_length: torch.Tensor | None = None,
+        node_embedding: torch.Tensor | None = None,
+        envelope: torch.Tensor | None = None,
+        edge_vector: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Evaluate the enabled energies before the graph reduction.
 
         Parameters
         ----------
-        edge_length : torch.Tensor
-            True distances in angstroms, shape ``(E,)`` or ``(E, 1)``.
-        element_features : torch.Tensor
-            Scalar element lookup table, shape ``(num_elements, in_features)``.
-        edge_index : torch.Tensor
-            Directed source and receiver indices, shape ``(2, E)``.
         node_type : torch.Tensor
-            Element-table indices, shape ``(N,)``.
+            Element-table indices of shape ``(N,)``.
+        edge_index, edge_length : torch.Tensor, optional
+            Directed source and receiver indices ``(2, E)`` and true bond
+            lengths in angstroms, shape ``(E,)`` or ``(E, 1)``.
+        node_embedding, envelope : torch.Tensor, optional
+            Initial scalar node embeddings ``(N, in_features)`` and the model
+            cutoff envelope evaluated at each bond length.
+        edge_vector : torch.Tensor, optional
+            Image-resolved bond vectors in angstroms, shape ``(E, 3)``.
+            Required only for the three-body term.
 
         Returns
         -------
-        torch.Tensor
-            Atomic contributions in eV, shape ``(N,)``.
+        tuple
+            Reference energies ``(N, num_fidelities)``, pair and three-body
+            energies ``(N,)``, in eV. Disabled terms are ``None``.
         """
-        r = edge_length.reshape(-1, 1)
-        # C3 bridge from a constant 0.55 Å to the true distance at 0.95 Å.
-        t = ((r - 0.55) / 0.4).clamp(0.0, 1.0)
-        bridge = 0.55 + 0.4 * t.pow(4) * (20 + t * (-45 + t * (36 - 10 * t)))
-        radial = self.radial_basis(
-            torch.where(r >= 0.95, r, bridge), node_type, edge_index
-        )
-        switch = C3PolynomialCutoff.calculate_envelope(
-            (r[:, 0] - (self.cutoff - 1.0)).clamp_min(0), 1.0, 4
-        )
-        u, v = self.projection(element_features)[node_type].chunk(2, dim=-1)
-        i, j = edge_index
-        coeff = u[i] * v[j] + v[i] * u[j]
-        energy = 0.25 * (coeff * radial.to(coeff.dtype)).sum(dim=-1) * switch
-        return scatter_sum(energy, j, dim=0, dim_size=node_type.numel())
+        reference = self.atomic_energy.T[node_type]
+        if self.radial_basis is None:
+            return reference, None, None
+        if (
+            edge_index is None
+            or edge_length is None
+            or node_embedding is None
+            or envelope is None
+        ):
+            raise ValueError(
+                "Bond energies require edge_index, edge_length, node_embedding and envelope."
+            )
+        length = edge_length.reshape(-1, 1)
+        gaussians = self.radial_basis(
+            length, node_type, edge_index
+        ) * envelope.reshape_as(length)
+        target = edge_index[1]
+        pair = triplet = None
+        if self.two_body_projection is not None:
+            coefficients = self.compute_coefficients(
+                node_embedding, edge_index, self.two_body_projection
+            )
+            weight = (coefficients * gaussians).sum(dim=-1)
+            pair = scatter_sum(0.5 * weight, target, dim=0, dim_size=node_type.numel())
+        if self.three_body_projection is not None:
+            if edge_vector is None:
+                raise ValueError("Three-body energy requires edge_vector.")
+            coefficients = self.compute_coefficients(
+                node_embedding, edge_index, self.three_body_projection
+            )
+            weight = (coefficients * gaussians).sum(dim=-1)
+            vector = weight[:, None] * (
+                edge_vector / torch.where(length > 0, length, 1.0)
+            )
+            # Subtract the same vector norms to cancel single-neighbor self terms.
+            moments = scatter_sum(
+                torch.cat((vector, vector.square().sum(dim=-1, keepdim=True)), dim=-1),
+                target,
+                dim=0,
+                dim_size=node_type.numel(),
+            )
+            triplet = 0.5 * (moments[:, :3].square().sum(dim=-1) - moments[:, 3])
+        return reference, pair, triplet
 
 
 class ScaleShift(torch.nn.Module):
