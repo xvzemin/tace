@@ -7,9 +7,9 @@ in the product independently of the interaction and readout.
 
 * ``cgtp`` (fully connected symmetric): recursively couple a repeated input.
   Each order has a linear map that mixes retained paths and channels.
-* ``nl_cgtp`` (fully connected asymmetric): a single input projection produces
-  one factor per order and one invariant scalar per path and hidden channel.
-  Scaled SiLU gates the ordered products before their linear maps.
+* ``nl_cgtp`` (fully connected asymmetric): ``linear_up`` produces one factor
+  per order; ``linear_gate`` produces one invariant scalar per path and hidden
+  channel. Ordinary SiLU gates the ordered products before their linear maps.
   For both CGTP types, ``agnostic: false`` selects element-dependent coefficient
   maps at each order; the input and output projections are element-independent.
   The Cartesian counterpart of ``nl_cgtp`` is ``nonlinear_ictd``;
@@ -20,7 +20,7 @@ in the product independently of the interaction and readout.
   ``(elements, paths, hidden_channels)``; ``agnostic: true`` uses one row.
 * ``asymmetric_contraction`` (alias ``tace``): a single input projection
   produces independent ordered factors and invariant coefficients of shape
-  ``(nodes, paths, hidden_channels)``. The coefficients pass through scaled
+  ``(nodes, paths, hidden_channels)``. The coefficients pass through ordinary
   SiLU and are divided by the path count for their output irrep and order.
 
 The two MACE-path contractions use the same generalized CG paths and Horner

@@ -480,6 +480,36 @@ class Product(torch.nn.Module):
 
 
 class ReadOut(torch.nn.Module):
+    """Base class for equivariant property readouts.
+
+    Parameters
+    ----------
+    layer, num_layers : int
+        Representation layer index and total number of layers.
+    hidden_channel : list of int
+        Hidden channels per fidelity, after activation or gating.
+    bias : bool
+        Include even-scalar biases in the linear maps.
+    num_elements, num_fidelities : int
+        Number of chemical elements and property heads.
+    parity : bool or None
+        Replace output parity by natural parity when False.
+    irreps_in, irreps_out : e3nn.o3.Irreps
+        Input and single-fidelity output representations.
+    readout_type : {"mlp", "glu"}, optional
+        Hidden-layer activation. GLU multiplies values by SiLU-activated
+        invariant gates; the final output map remains linear.
+        Tensor and odd-scalar hidden layers retain invariant gate channels
+        as inputs to the following hidden layer.
+
+    Examples
+    --------
+    >>> from tace.models.spherical.readout import ScalarReadOut
+    >>> head = ScalarReadOut(0, 1, [8], False, 1, 1, True, "4x0e", "0e", "glu")
+    >>> head(torch.ones(2, 4)).shape
+    torch.Size([2, 1])
+    """
+
     def __init__(
         self,
         layer: int,
@@ -491,6 +521,7 @@ class ReadOut(torch.nn.Module):
         parity: bool | None,
         irreps_in: o3.Irreps,
         irreps_out: o3.Irreps,
+        readout_type: str = "mlp",
     ) -> None:
         super().__init__()
 
@@ -500,6 +531,9 @@ class ReadOut(torch.nn.Module):
         self.num_elements = num_elements
         self.num_fidelities = num_fidelities
         self.parity = parity
+        if readout_type not in ("mlp", "glu"):
+            raise ValueError("readout_type must be 'mlp' or 'glu'.")
+        self.readout_type = readout_type
         self.irreps_in = o3.Irreps(irreps_in)
         irreps_out = o3.Irreps(irreps_out)
         if parity is False:
@@ -539,8 +573,13 @@ class ReadOut(torch.nn.Module):
         raise NotImplementedError
 
     def extra_repr(self) -> str:
+        activation = (
+            "gate_act=silu"
+            if self.readout_type == "glu"
+            else f"scalar_act={self.scalar_act}, tensor_act={self.tensor_act}"
+        )
         return (
-            f"scalar_act={self.scalar_act}, "
-            f"tensor_act={self.tensor_act}, "
+            f"type={self.readout_type}, "
+            f"{activation}, "
             f"num_fidelities={self.num_fidelities}"
         )

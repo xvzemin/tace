@@ -68,6 +68,7 @@ class TACELES(torch.nn.Module):
         parity: bool | None,
         irreps_in: List[Any],
         atomic_numbers: Optional[torch.Tensor] = None,
+        readout_type: str = "mlp",
     ) -> None:
         super().__init__()
         readout_options = {
@@ -113,6 +114,7 @@ class TACELES(torch.nn.Module):
         self.register_buffer("charge_reference", reference)
 
         readout_kwargs = {
+            "readout_type": readout_type,
             "num_layers": num_layers,
             "hidden_channel": hidden_channel,
             "bias": bias,

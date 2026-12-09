@@ -1297,6 +1297,8 @@ def test_bucketed_loss_rejects_cross_node_head_and_tracks_objective():
     assert _local_readout(head, Linear)
     head.acts[0] = torch.nn.Softmax(dim=0)
     assert not _local_readout(head, Linear)
+    glu = ScalarReadOut(0, 1, [4], False, 2, 1, True, "4x0e", "1x0e", "glu")
+    assert _local_readout(glu, Linear)
     obj = NormalLoss(
         ["energy", "forces", "stress"],
         ["mse_energy", "mae_forces", "mae_voigt_stress"],

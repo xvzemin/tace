@@ -453,6 +453,7 @@ model:
       agnostic: false
 
     readout_emlp:
+      type: mlp # [mlp, glu]
       bias: false # recommended always false
       hidden: [16]
       use_alllayer: false # (bool) recommended false

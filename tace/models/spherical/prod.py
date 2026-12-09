@@ -6,6 +6,7 @@
 from collections.abc import Mapping, Sequence
 
 import torch
+import torch.nn.functional as F
 from e3nn import o3
 
 from equivariantx.nn.linear import flat_weights
@@ -243,7 +244,6 @@ class AsymmetricContraction(Product):
         self.linear_up = e3nnLinear(
             self.irreps_in.simplify(), grouped.irreps.simplify(), bias=self.use_bias
         )
-        self.gate = ACTIVATION["scaled_silu"]()
         self.reshape = TransposeIrrepsLayout(
             self.irreps_coefs_out,
             source="ir_mul",
@@ -269,7 +269,7 @@ class AsymmetricContraction(Product):
             .unbind(1)
         )
         weights = (
-            self.gate(projected[:, self.gate_slice]).unflatten(
+            F.silu(projected[:, self.gate_slice]).unflatten(
                 -1, (self.num_paths, self.num_hidden_channel)
             )
             / self.path_counts[:, None]
@@ -457,7 +457,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
     Notes
     -----
     ``linear_up`` projects the product factors. ``linear_gate`` independently
-    projects one invariant gate per path and channel before scaled SiLU.
+    projects one invariant gate per path and channel before SiLU.
 
     Examples
     --------
@@ -523,7 +523,6 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             f"{self.weight_numel}x0e",
             bias=self.use_bias,
         )
-        self.gate = ACTIVATION["scaled_silu"]()
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
         )
@@ -610,7 +609,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             output = run(self, node_feats, node_type)
         else:
             projected = self.linear_up(node_feats).index_select(-1, self.factor_index)
-            weight = self.gate(self.linear_gate(node_feats))
+            weight = F.silu(self.linear_gate(node_feats))
             factors = projected.reshape(
                 node_feats.shape[0], self.num_inputs, self.factor_dim
             )

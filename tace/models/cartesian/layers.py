@@ -28,6 +28,7 @@ from ..linear import (
     set_scalar_bias_layout,
 )
 from ..merge import LayerScale
+from ..spherical.base import ReadOut
 from ..spherical.basis_change import SymmetricRankTwoBasisChange
 from ..spherical.edge_inter import RowwisePairProduct
 from ..spherical.fused import (
@@ -385,6 +386,9 @@ def cartesian_modules(module):
     for name, value in list(vars(module).items()):
         if isinstance(value, o3.Irreps):
             setattr(module, name, co3.Irreps(value))
+    if isinstance(module, ReadOut):
+        module.irreps_hidden = [co3.Irreps(irreps) for irreps in module.irreps_hidden]
+        module.irreps_gates = [co3.Irreps(irreps) for irreps in module.irreps_gates]
     if isinstance(module, FullyConnectedAsymmetricContraction):
         module.__class__ = NonlinearIctdACE
         module._set_product_indices(module.factor_index.device)

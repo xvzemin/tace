@@ -23,7 +23,7 @@ class NonlinearIctdACE(FullyConnectedAsymmetricContraction):
     Features use flattened ``mul_ir`` storage with ``3**l`` Cartesian entries
     per channel. Paths, parameters and normalization match
     ``FullyConnectedAsymmetricContraction``. Separate input projections produce
-    the factors and one scalar per path and channel. Scaled SiLU maps these
+    the factors and one scalar per path and channel. SiLU maps these
     scalars to the gates.
     """
 

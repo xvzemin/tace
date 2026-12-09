@@ -1,4 +1,5 @@
 import itertools
+from contextlib import ExitStack
 from copy import deepcopy
 from functools import partial
 
@@ -7,7 +8,6 @@ import torch
 from e3nn import o3
 
 from tace.models.linear import e3nnElementLinear, e3nnMoEElementLinear
-from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuTensorProduct, UvuTensorProduct
 from tace.models.spherical.paths import (
     SymmetricProductPaths,
@@ -779,11 +779,23 @@ def test_nonlinear_projection_supplies_all_gates(monkeypatch, double_precision):
     monkeypatch.setattr(product.linear_up, "forward", lambda _: projected)
     monkeypatch.setattr(product.linear_gate, "forward", lambda _: gates)
     captured = []
-    with product.gate.register_forward_pre_hook(
-        lambda _, args: captured.append(args[0])
-    ):
+    with ExitStack() as hooks:
+        for linear in product.coefs:
+            hooks.enter_context(
+                linear.register_forward_pre_hook(
+                    lambda _, args: captured.append(args[0])
+                )
+            )
         product(x, torch.zeros(3, dtype=torch.long), None, None)
-    torch.testing.assert_close(captured[0], gates)
+    assert not hasattr(product, "gate")
+    factors = factors.unflatten(-1, (3, product.factor_dim)).unbind(1)
+    corr = factors[0]
+    for index, ((start, stop), actual) in enumerate(zip(product.gate_slices, captured)):
+        if index:
+            corr = product.aces[index - 1](corr, factors[index])
+        weight = torch.nn.functional.silu(gates[:, start:stop])
+        gate = weight[:, getattr(product, f"gate_index_{index + 1}")]
+        torch.testing.assert_close(actual, corr * gate)
     assert product.weight_numel == sum(
         order.num_irreps
         for order in (product.irreps_hidden, *(tp.irreps_out for tp in product.aces))
@@ -957,7 +969,7 @@ def test_nonlinear_product(monkeypatch, correlation, dtype, compiled_training):
     )
     assert isinstance(module.linear, e3nnLinear)
     assert module.num_inputs == correlation
-    assert isinstance(module.gate, ScaledSiLU)
+    assert not hasattr(module, "gate")
 
     x = (0.2 * torch.randn(3, module.irreps_in.dim, device=device)).requires_grad_()
     types = torch.tensor([0, 1, 0], device=device)
@@ -1280,7 +1292,8 @@ def test_asymmetric_horner_matches_dense_and_repeated_mace():
     inputs = (
         projected[:, module.factor_index].reshape(3, 4, angular.dim, channels).unbind(1)
     )
-    path_weights = module.gate(projected[:, module.gate_slice]).reshape(
+    assert not hasattr(module, "gate")
+    path_weights = torch.nn.functional.silu(projected[:, module.gate_slice]).reshape(
         3, module.num_paths, channels
     )
     expected = module.linear(

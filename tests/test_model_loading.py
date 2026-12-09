@@ -134,6 +134,7 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "hessian",
         "hessian_o2",
         "tensor_readouts",
+        "tensor_glu_readouts",
         "uv_o2_mag",
         "uv_o2_mag_non_soc",
         "w6j_mag",
@@ -223,7 +224,7 @@ def test_native_cartesian_model(
         config["target_property"].append("direct_hessian")
         if interaction == "hessian_o2":
             config["special"]["direct_hessian"]["interaction_type"] = "o2"
-    if interaction == "tensor_readouts":
+    if interaction in ("tensor_readouts", "tensor_glu_readouts"):
         config["atomic_basis"]["type"] = "cgtp"
         config["target_property"].extend(
             [
@@ -236,6 +237,8 @@ def test_native_cartesian_model(
         )
         config["fidelity"] = [{"name": "first"}, {"name": "second"}]
         config["statistics"] *= 2
+        if interaction == "tensor_glu_readouts":
+            config["readout_emlp"].update(type="glu", hidden=[4, 3])
     if interaction == "uu_o2":
         config["atomic_basis"].update(edge_nonlinear=None)
     config["radial_basis"]["hidden"] = [4]
@@ -288,7 +291,7 @@ def test_native_cartesian_model(
         ptr=torch.tensor([0, 3], device=DEVICE),
         fidelity_idx=torch.zeros(1, dtype=torch.long, device=DEVICE),
     )
-    if interaction == "tensor_readouts":
+    if interaction in ("tensor_readouts", "tensor_glu_readouts"):
         data["charges"] = torch.zeros(3, device=DEVICE)
         data["fidelity_idx"].fill_(1)
     if "mag" in interaction:
@@ -2434,8 +2437,9 @@ def test_attenuation_requires_cgtp(interaction, double_precision):
         "nl_gtp",
     ],
 )
-def test_nonlinear_product_loading(tmp_path, double_precision, product):
-    model = make_model(product).train()
+@pytest.mark.parametrize("readout_type", ["mlp", "glu"])
+def test_nonlinear_product_loading(tmp_path, double_precision, product, readout_type):
+    model = make_model(product, readout={"type": readout_type}).train()
     expected = evaluate(model)
     (expected["energy"].square().sum() + expected["forces"].square().sum()).backward()
     for block in model.readout_fn.representation.products:
@@ -2562,6 +2566,7 @@ def test_legacy_model_defaults(tmp_path, double_precision):
     del checkpoint["cfg"]["radial_basis"]["mlp_norm"]
     del checkpoint["cfg"]["atomic_basis"]["bias"]
     del checkpoint["cfg"]["product_basis"]["bias"]
+    del checkpoint["cfg"]["readout_emlp"]["type"]
     torch.save(checkpoint, path)
     restored = load_tace(path, device=DEVICE, dtype=torch.float64).eval()
     for name, value in model.state_dict().items():

@@ -37,19 +37,27 @@ def _local_readout(head, linear_type):
     if type(head) is not ScalarReadOut or "_apply_linear" in vars(head):
         return False
     if head.last_layer:
-        if not (
-            set(head._modules) == {"linear2", "acts"}
-            and type(head.linear2) is type(head.acts) is torch.nn.ModuleList
-            and len(head.linear2) == len(head.acts) + 1
-            and all(
-                type(act) is Activation
-                and all(
-                    type(norm) is normalize2mom and type(norm.f) is torch.nn.SiLU
-                    for norm in act.acts
-                )
-                for act in head.acts
+        if head.readout_type == "glu":
+            supported = (
+                set(head._modules) == {"linear2"}
+                and type(head.linear2) is torch.nn.ModuleList
+                and len(head.linear2) == len(head.irreps_hidden) + 1
             )
-        ):
+        else:
+            supported = (
+                set(head._modules) == {"linear2", "acts"}
+                and type(head.linear2) is type(head.acts) is torch.nn.ModuleList
+                and len(head.linear2) == len(head.acts) + 1
+                and all(
+                    type(act) is Activation
+                    and all(
+                        type(norm) is normalize2mom and type(norm.f) is torch.nn.SiLU
+                        for norm in act.acts
+                    )
+                    for act in head.acts
+                )
+            )
+        if not supported:
             return False
         linears = head.linear2
     else:

@@ -595,6 +595,8 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("current_no_norm", "empty"),
         ("current_sigma", "directed"),
         ("current_sigma", "empty"),
+        ("current_glu", "directed"),
+        ("current_glu", "empty"),
         ("current_radial_norm", "directed"),
         ("current_radial_norm", "pairs"),
         ("current_radial_norm", "empty"),
@@ -646,6 +648,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             "current",
             "current_no_norm",
             "current_sigma",
+            "current_glu",
             "current_radial_norm",
             "pair_energy",
             "pair_energy_residual",
@@ -689,15 +692,19 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe == "current_no_norm":
             config["num_layers"] = 6
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
-        if recipe in ("current_sigma", "current_radial_norm") or recipe.startswith(
-            "merge_"
-        ):
+        if recipe in (
+            "current_sigma",
+            "current_glu",
+            "current_radial_norm",
+        ) or recipe.startswith("merge_"):
             config.update(num_layers=2, num_channel=16, sigma_reparam=True)
             config["atomic_basis"]["num_hidden_channel"] = 8
             config["product_basis"]["num_hidden_channel"] = 16
             config["readout_emlp"]["hidden"] = [32]
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
             config["long_range"]["les"] = {"enable": False}
+        if recipe == "current_glu":
+            config["readout_emlp"]["type"] = "glu"
         if recipe == "current_radial_norm":
             config["edge_embedding"]["type"] = "identity"
             config["radial_basis"].update(
@@ -766,7 +773,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["layer_norm"]["final_norm_type"] is not None
         )
         candidate = TACEOAMXLV2.from_tace(source)
-        if recipe == "current_sigma":
+        if recipe in ("current_sigma", "current_glu"):
             from tace.models.sigma_reparam import update_sigma_reparam
 
             for model in (source, candidate):
@@ -798,7 +805,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         candidate.load_state_dict(source.state_dict(), strict=True)
         assert get_parameter_roles(source) == get_parameter_roles(candidate)
         assert set(get_parameter_roles(candidate).values()) <= {"matrix", "adam"}
-        if recipe == "current_sigma":
+        if recipe in ("current_sigma", "current_glu"):
             roles = get_parameter_roles(candidate)
             for name in original:
                 if ".linear_gate.weight." in name:
@@ -900,7 +907,11 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 torch.testing.assert_close(
                     reference, actual, rtol=1e-8, atol=1e-8, msg=name
                 )
-        if recipe == "current_sigma" and topology == "directed" and not first_pre_norm:
+        if (
+            recipe in ("current_sigma", "current_glu")
+            and topology == "directed"
+            and not first_pre_norm
+        ):
             from tace.models.compile.wrapper import CompileTensorModel
             from tace.utils.loss.normal import NormalLoss
 

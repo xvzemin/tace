@@ -64,6 +64,11 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
     layered = OmegaConf.create(original)
     layered.model.config.product_basis.type = ["nl_cgtp"] * 10
     assert train_fast.select_schedule(layered) == "oam_v2"
+    glu = OmegaConf.create(original)
+    OmegaConf.update(glu, "model.config.readout_emlp.type", "glu", force_add=True)
+    assert train_fast.select_schedule(glu) == "oam_v2"
+    del glu.model.config.readout_emlp.type
+    assert train_fast.select_schedule(glu) == "oam_v2"
     unnormalized = OmegaConf.create(original)
     del unnormalized.model.config.layer_norm
     assert train_fast.select_schedule(unnormalized) == "oam_v2"

@@ -9,7 +9,7 @@ from equivariantx.co3.ictd_symmetric_contraction import coupling_entries
 from equivariantx.o3.generalized import spherical_rows
 from equivariantx.ops.common.edge import evaluate
 from equivariantx.utils.metadata import numeric_rows
-from equivariantx.utils.program import Program, activate
+from equivariantx.utils.program import Program
 
 MAX_INLINE_STF_RANK = 2
 
@@ -209,7 +209,7 @@ def build(module):
     projected = program.gather(
         linear(features, "linear_up"), module.factor_index.tolist()
     )
-    gates = activate(program, linear(features, "linear_gate"), module.gate)
+    gates = program.unary("silu", linear(features, "linear_gate"))
     factors = [
         program.slice(
             projected,

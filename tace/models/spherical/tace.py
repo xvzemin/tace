@@ -211,6 +211,7 @@ class SphericalTACE(torch.nn.Module):
         if self.representation.use_dens:
             assert self.use_alllayer == False
         for_scalar_readout = {
+            "readout_type": cfg["readout_emlp"]["type"],
             "num_layers": cfg["num_layers"],
             "hidden_channel": cfg["readout_emlp"]["hidden"],
             "bias": cfg["readout_emlp"]["bias"],
@@ -221,6 +222,7 @@ class SphericalTACE(torch.nn.Module):
             "irreps_in": self.representation.irreps_outs,
         }
         for_tensor_readout = {
+            "readout_type": cfg["readout_emlp"]["type"],
             "num_layers": cfg["num_layers"],
             "hidden_channel": cfg["readout_emlp"]["hidden"],
             "bias": cfg["readout_emlp"]["bias"],

@@ -2148,7 +2148,8 @@ def test_required_les_irreps_cover_direct_readouts():
     ) == {"0e", "1o", "2e"}
 
 
-def test_tace_les_reads_out_latent_quantities():
+@pytest.mark.parametrize("readout_type", ["mlp", "glu"])
+def test_tace_les_reads_out_latent_quantities(readout_type):
     model = TACELES(
         {
             "use_dipole": True,
@@ -2167,6 +2168,7 @@ def test_tace_les_reads_out_latent_quantities():
         use_alllayer=False,
         parity=True,
         irreps_in=[o3.Irreps("4x0e+3x1o+2x2e")],
+        readout_type=readout_type,
     )
     configure_model_precision(model, torch.get_default_dtype())
     assert model.scale == {

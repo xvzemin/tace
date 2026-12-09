@@ -42,12 +42,14 @@ ARCHITECTURE = {
     "layer_norm.final_norm_type": "merge_rms_norm",
     "layer_norm.use_first_pre_norm": False,
     "readout_emlp.hidden": [512],
+    "readout_emlp.type": "mlp",
     "readout_emlp.bias": True,
     "readout_emlp.use_alllayer": False,
 }
 
 # Model defaults for omitted options.
 DEFAULTS = {
+    "readout_emlp.type": "mlp",
     "sigma_reparam": False,
     "node_embedding.type": "linear",
     "edge_update.type": "identity",
@@ -114,6 +116,10 @@ def architecture_mismatches(config):
                 value = DEFAULTS.get(path)
                 break
             value = value[part]
+        if path == "readout_emlp.type":
+            if value not in ("mlp", "glu"):
+                mismatches.append(path)
+            continue
         if path in ("layer_norm.pre_norm_type", "layer_norm.final_norm_type"):
             if value not in (None, expected):
                 mismatches.append(path)

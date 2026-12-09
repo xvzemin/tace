@@ -6,6 +6,7 @@
 from typing import List, Union
 
 import torch
+import torch.nn.functional as F
 from e3nn import o3
 from e3nn.nn import Activation, Gate
 from torch.fx.experimental.symbolic_shapes import statically_known_true
@@ -258,15 +259,24 @@ class ScalarReadOut(ReadOut):
 
         if self.layer == self.num_layers - 1:
             self.linear2 = torch.nn.ModuleList()
-            self.acts = torch.nn.ModuleList(
-                Activation(irreps_in=hidden, acts=[ACTIVATION[self.scalar_act]()])
-                for hidden in self.irreps_hidden
-            )
-            for irreps_in, irreps_out in zip(
-                ([self.irreps_in] + self.irreps_hidden + [self.irreps_out])[:-1],
-                ([self.irreps_in] + self.irreps_hidden + [self.irreps_out])[1:],
-            ):
+            if self.readout_type == "mlp":
+                self.acts = torch.nn.ModuleList(
+                    Activation(irreps_in=hidden, acts=[ACTIVATION[self.scalar_act]()])
+                    for hidden in self.irreps_hidden
+                )
+            irreps_in = self.irreps_in
+            for index, hidden in enumerate(self.irreps_hidden + [self.irreps_out]):
+                irreps_out = hidden
+                if self.readout_type == "glu" and index < len(self.irreps_hidden):
+                    irreps_out = (irreps_out + self.irreps_gates[index]).simplify()
                 self.linear2.append(self._make_linear(irreps_in, irreps_out))
+                irreps_in = hidden
+                if (
+                    self.readout_type == "glu"
+                    and not hidden[0].ir.is_scalar()
+                    and index < len(self.irreps_hidden) - 1
+                ):
+                    irreps_in = irreps_out
             self.last_layer = True
         else:
             self.linear1 = torch.nn.ModuleList(
@@ -283,29 +293,33 @@ class ScalarReadOut(ReadOut):
         if not self.last_layer:
             return self._apply_linear(self.linear1[0], x, node_type)
         for idx, linear in enumerate(self.linear2[:-1]):
-            x = self.acts[idx](self._apply_linear(linear, x, node_type))
+            x = self._apply_linear(linear, x, node_type)
+            if self.readout_type == "glu":
+                hidden = self.irreps_hidden[idx]
+                value, gate = x.split((hidden.dim, hidden.num_irreps), dim=-1)
+                value = value.unflatten(-1, (hidden.num_irreps, hidden[0].ir.dim))
+                gate = F.silu(gate)
+                x = (value * gate.unsqueeze(-1)).flatten(-2)
+            else:
+                x = self.acts[idx](x)
             if self.num_fidelities > 1:
                 x = mh_mask(x, node_fidelity, self.num_fidelities)
+            if (
+                self.readout_type == "glu"
+                and not hidden[0].ir.is_scalar()
+                and idx < len(self.irreps_hidden) - 1
+            ):
+                # The next tensor layer still needs invariant gate inputs.
+                if self.num_fidelities > 1:
+                    gate = mh_mask(gate, node_fidelity, self.num_fidelities)
+                x = torch.cat((x, gate), dim=-1)
         return self._apply_linear(self.linear2[-1], x, node_type)
 
 
-class TensorReadOut(ReadOut):
-    def _make_linear(self, irreps_in: o3.Irreps, irreps_out: o3.Irreps):
-        return e3nnLinear(
-            irreps_in,
-            irreps_out,
-            bias=self.use_bias,
-        )
-
-    def _apply_linear(
-        self,
-        linear: torch.nn.Module,
-        x: torch.Tensor,
-        node_type: Union[torch.Tensor, None],
-    ) -> torch.Tensor:
-        return linear(x)
-
+class TensorReadOut(ScalarReadOut):
     def _setup(self):
+        if self.readout_type == "glu":
+            return super()._setup()
 
         if self.layer == self.num_layers - 1:
             self.linear2 = torch.nn.ModuleList()
@@ -340,20 +354,6 @@ class TensorReadOut(ReadOut):
                 [self._make_linear(self.irreps_in, self.irreps_out)]
             )
             self.last_layer = False
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        node_fidelity: Union[torch.Tensor, None] = None,
-        node_type: Union[torch.Tensor, None] = None,
-    ) -> torch.Tensor:
-        if not self.last_layer:
-            return self._apply_linear(self.linear1[0], x, node_type)
-        for idx, linear in enumerate(self.linear2[:-1]):
-            x = self.acts[idx](self._apply_linear(linear, x, node_type))
-            if self.num_fidelities > 1:
-                x = mh_mask(x, node_fidelity, self.num_fidelities)
-        return self._apply_linear(self.linear2[-1], x, node_type)
 
 
 class ElementScalarReadOut(ScalarReadOut):
@@ -406,6 +406,7 @@ def build_scalar_readout(
     parity: bool | None,
     irreps_in: list[o3.Irreps],
     irreps_out: Union[str, o3.Irreps],
+    readout_type: str = "mlp",
 ):
     readouts = torch.nn.ModuleList()
     for layer in range(num_layers):
@@ -420,6 +421,7 @@ def build_scalar_readout(
                 parity=parity,
                 irreps_in=irreps_in[layer],
                 irreps_out=o3.Irreps(irreps_out),
+                readout_type=readout_type,
             )
         )
     if use_alllayer:
@@ -438,6 +440,7 @@ def build_tensor_readout(
     parity: bool | None,
     irreps_in: list[o3.Irreps],
     irreps_out: Union[str, o3.Irreps],
+    readout_type: str = "mlp",
 ):
     readouts = torch.nn.ModuleList()
     for layer in range(num_layers):
@@ -452,6 +455,7 @@ def build_tensor_readout(
                 parity=parity,
                 irreps_in=irreps_in[layer],
                 irreps_out=o3.Irreps(irreps_out),
+                readout_type=readout_type,
             )
         )
     if use_alllayer:
@@ -470,6 +474,7 @@ def build_element_scalar_readout(
     irreps_in: list[o3.Irreps],
     irreps_out: Union[str, o3.Irreps],
     num_elements: int,
+    readout_type: str = "mlp",
 ):
     readouts = torch.nn.ModuleList(
         ElementScalarReadOut(
@@ -482,6 +487,7 @@ def build_element_scalar_readout(
             irreps_in=irreps_in[layer],
             irreps_out=o3.Irreps(irreps_out),
             num_elements=num_elements,
+            readout_type=readout_type,
         )
         for layer in range(num_layers)
     )
@@ -498,6 +504,7 @@ def build_element_tensor_readout(
     irreps_in: list[o3.Irreps],
     irreps_out: Union[str, o3.Irreps],
     num_elements: int,
+    readout_type: str = "mlp",
 ):
     readouts = torch.nn.ModuleList(
         ElementTensorReadOut(
@@ -510,6 +517,7 @@ def build_element_tensor_readout(
             irreps_in=irreps_in[layer],
             irreps_out=o3.Irreps(irreps_out),
             num_elements=num_elements,
+            readout_type=readout_type,
         )
         for layer in range(num_layers)
     )

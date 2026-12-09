@@ -534,7 +534,8 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
         (readout.ElementTensorReadOut, "1o"),
     ],
 )
-def test_readout_head_initialization_and_loading(monkeypatch, cls, irrep):
+@pytest.mark.parametrize("readout_type", ["mlp", "glu"])
+def test_readout_head_initialization_and_loading(monkeypatch, cls, irrep, readout_type):
     kwargs = dict(
         layer=0,
         num_layers=1,
@@ -545,6 +546,7 @@ def test_readout_head_initialization_and_loading(monkeypatch, cls, irrep):
         parity=True,
         irreps_in="128x0e+128x1o",
         irreps_out=f"1x{irrep}",
+        readout_type=readout_type,
     )
     model = cls(**kwargs).to(DEVICE)
     for index, linear in enumerate(model.linear2):
@@ -567,6 +569,113 @@ def test_readout_head_initialization_and_loading(monkeypatch, cls, irrep):
     torch.testing.assert_close(*outputs, atol=0, rtol=0)
     gradients = [torch.autograd.grad(y.square().sum(), x)[0] for y in outputs]
     torch.testing.assert_close(*gradients, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "cls,irrep",
+    [
+        (readout.ScalarReadOut, "0e"),
+        (readout.ScalarReadOut, "0o"),
+        (readout.ElementScalarReadOut, "0e"),
+        (readout.TensorReadOut, "1o"),
+        (readout.TensorReadOut, "2e"),
+        (readout.ElementTensorReadOut, "1o"),
+    ],
+)
+@pytest.mark.parametrize("hidden", [[], [3], [3, 4]])
+@pytest.mark.parametrize("num_heads", [1, 2])
+@pytest.mark.parametrize("storage", ["spherical", "cartesian"])
+def test_glu_readout_formula_and_equivariance(cls, irrep, hidden, num_heads, storage):
+    head = cls(
+        0,
+        1,
+        hidden,
+        False,
+        3,
+        num_heads,
+        True,
+        "3x0e+2x0o+2x1o+2x2e",
+        irrep,
+        "glu",
+    )
+    if storage == "cartesian":
+        from tace.models.cartesian.layers import cartesian_modules
+
+        head = cartesian_modules(head)
+    head = head.to(DEVICE)
+    assert not hasattr(head, "acts")
+    assert "type=glu, gate_act=silu" in head.extra_repr()
+    assert head.linear2[-1].irreps_out == head.irreps_out
+    x = torch.randn(3, head.irreps_in.dim, device=DEVICE, requires_grad=True)
+    types = torch.tensor([1, 0, 2], device=DEVICE)
+    fidelity = types % num_heads
+    mask = torch.nn.functional.one_hot(fidelity, num_heads).to(x)
+
+    def select_head(value):
+        return (value.unflatten(-1, (num_heads, -1)) * mask.unsqueeze(-1)).flatten(-2)
+
+    expected = x
+    for index, (linear, irreps) in enumerate(zip(head.linear2, head.irreps_hidden)):
+        projected = head._apply_linear(linear, expected, types)
+        gate = projected[:, irreps.dim :]
+        gate = gate * gate.sigmoid()
+        values = projected[:, : irreps.dim].unflatten(-1, (irreps.num_irreps, -1))
+        expected = select_head((values * gate.unsqueeze(-1)).flatten(-2))
+        if not irreps[0].ir.is_scalar() and index < len(hidden) - 1:
+            expected = torch.cat((expected, select_head(gate)), dim=-1)
+    expected = head._apply_linear(head.linear2[-1], expected, types)
+    actual = head(x, fidelity, types)
+    assert actual.abs().max() > 0
+    torch.testing.assert_close(actual, expected, atol=1e-12, rtol=1e-12)
+    for output in (actual, expected):
+        gradient = torch.autograd.grad(output.sin().sum(), x, create_graph=True)[0]
+        hessian = torch.autograd.grad(gradient.square().sum(), x)[0]
+        if output is actual:
+            reference = gradient, hessian
+        else:
+            torch.testing.assert_close(
+                (gradient, hessian), reference, atol=1e-10, rtol=1e-10
+            )
+    for matrix in (o3.rand_matrix().to(x), -torch.eye(3, device=DEVICE)):
+        rotated = head(x @ head.irreps_in.D_from_matrix(matrix).T, fidelity, types)
+        torch.testing.assert_close(
+            rotated,
+            actual @ head.irreps_out.D_from_matrix(matrix).T,
+            atol=1e-8,
+            rtol=1e-8,
+        )
+    assert head(x[:0], fidelity[:0], types[:0]).shape == (0, head.irreps_out.dim)
+
+
+def test_readout_type_defaults_and_validation():
+    config = dict(
+        statistics=[
+            dict(atomic_numbers=[1], avg_num_neighbors=2.0, atomic_energy={1: 0.0})
+        ]
+    )
+    assert check_model_config(config)["readout_emlp"]["type"] == "mlp"
+    assert (
+        check_model_config(dict(config, readout_emlp={"type": "glu"}))["readout_emlp"][
+            "type"
+        ]
+        == "glu"
+    )
+    with pytest.raises(ValueError, match="readout_emlp.type"):
+        check_model_config({"readout_emlp": {"type": "gluu"}})
+    args = (0, 1, [3, 4], False, 1, 1, True, "4x0e", "0e")
+    torch.manual_seed(54)
+    default = readout.ScalarReadOut(*args)
+    torch.manual_seed(54)
+    explicit = readout.ScalarReadOut(*args, readout_type="mlp")
+    torch.testing.assert_close(
+        default.state_dict(), explicit.state_dict(), atol=0, rtol=0
+    )
+    x = torch.randn(3, 4)
+    expected = x
+    for linear, activation in zip(default.linear2, default.acts):
+        expected = activation(linear(expected))
+    expected = default.linear2[-1](expected)
+    torch.testing.assert_close(default(x), expected, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -1570,7 +1679,10 @@ def test_sigma_reparam_linear(kind):
 
 
 @pytest.mark.parametrize("use_alllayer", [False, True])
-def test_sigma_reparam_product_branches_and_readouts(monkeypatch, use_alllayer):
+@pytest.mark.parametrize("readout_type", ["mlp", "glu"])
+def test_sigma_reparam_product_branches_and_readouts(
+    monkeypatch, use_alllayer, readout_type
+):
     from tace.lightning.optimizer import get_parameter_roles
     from tace.models.sigma_reparam import enable_sigma_reparam
 
@@ -1578,7 +1690,9 @@ def test_sigma_reparam_product_branches_and_readouts(monkeypatch, use_alllayer):
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config.update(cutoff=4.0, num_layers=2, num_channel=4, Lmax=1, lmax=1, mmax=1)
     config["product_basis"].update(type="nl_cgtp", correlation=2)
-    config["readout_emlp"].update(hidden=[8], use_alllayer=use_alllayer)
+    config["readout_emlp"].update(
+        type=readout_type, hidden=[8], use_alllayer=use_alllayer
+    )
     config["scale_shift"]["enable"] = False
     targets = ["energy", "forces", "stress"]
     config["target_property"] = targets

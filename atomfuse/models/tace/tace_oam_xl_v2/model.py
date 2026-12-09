@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 from e3nn import o3
 
 from equivariantx.nn import SigmaReparam
@@ -264,7 +265,7 @@ class OrderedNodeProduct(torch.nn.Module):
                 gate = values[-1].squeeze(1)
         factors = [torch.cat(parts, dim=1) for parts in factors]
         weights = (
-            self.gate(gate).unflatten(-1, (self.num_paths, self.num_hidden_channel))
+            F.silu(gate).unflatten(-1, (self.num_paths, self.num_hidden_channel))
             / self.path_counts[:, None]
         )
         result = self.linear(self.reshape(self.product(factors, weights)))
@@ -290,7 +291,7 @@ class NodeProduct(torch.nn.Module):
                 node_feats.shape[0], self.num_inputs, self.factor_dim
             )
             factor_blocks = tuple(factors[:, i] for i in range(self.num_inputs))
-        gate = self.gate(self.linear_gate(node_feats))
+        gate = F.silu(self.linear_gate(node_feats))
         if getattr(self, "layout_adjoints", False):
             gate_blocks = ColumnSlices.apply(gate, self.gate_partition_widths)
         else:

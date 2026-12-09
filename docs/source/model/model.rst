@@ -21,6 +21,15 @@ model objects; new code uses the names above.
    prod.rst
    cartesian.rst
 
+Readout
+-------
+
+``model.config.readout_emlp.type`` defaults to ``mlp``. Set it to ``glu``
+for hidden layers of the form ``value * silu(gate)``. Each hidden linear map
+produces both branches; ``hidden`` specifies the width after gating.
+The final output map remains linear. Tensor readouts use invariant scalar
+gates and carry those scalars between hidden layers.
+
 Body energies
 -------------
 

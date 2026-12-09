@@ -104,6 +104,7 @@ DEFAULT_MODEL_CONFIG = {
         "num_hidden_channel": None,
     },
     "readout_emlp": {
+        "type": "mlp",
         "bias": False,
         "hidden": [16],
         "use_alllayer": False,
@@ -310,6 +311,8 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("mlp_type must be 'mlp_v1' or 'mlp_v2'.")
     if not isinstance(cfg["sigma_reparam"], bool):
         raise TypeError("sigma_reparam must be a boolean.")
+    if cfg["readout_emlp"]["type"] not in ("mlp", "glu"):
+        raise ValueError("readout_emlp.type must be 'mlp' or 'glu'.")
     merge_type = cfg["resnet"]["merge_type"]
     if merge_type is not None and (
         not isinstance(merge_type, str) or merge_type not in MERGES

@@ -29,7 +29,6 @@ from tace.models.linear import (
     has_lora,
     linear_weights,
 )
-from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
 from tace.models.spherical.prod import (
     FullyConnectedAsymmetricContraction,
@@ -191,7 +190,7 @@ def node_local_path_gates(module, local_linear, element_linear):
         and not hasattr(module, "eqx_products")
         and local_linear(module.linear)
         and local_linear(module.linear_up)
-        and type(module.gate) is ScaledSiLU
+        and local_linear(module.linear_gate)
         and len(module.coefs) == module.correlation == len(module.aces) + 1
         and all(local_coefficient(c) for c in module.coefs)
         and bool(module.aces)
