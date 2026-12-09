@@ -773,15 +773,17 @@ def test_nonlinear_projection_supplies_all_gates(monkeypatch, double_precision):
         bias=False,
     )
     x = torch.randn(3, 4)
-    packed = torch.randn(3, product.weight_numel + 3 * product.factor_dim)
-    projected = packed.index_select(-1, product.factor_index.argsort())
+    gates = torch.randn(3, product.weight_numel)
+    factors = torch.randn(3, 3 * product.factor_dim)
+    projected = factors.index_select(-1, product.factor_index.argsort())
     monkeypatch.setattr(product.linear_up, "forward", lambda _: projected)
+    monkeypatch.setattr(product.linear_gate, "forward", lambda _: gates)
     captured = []
     with product.gate.register_forward_pre_hook(
         lambda _, args: captured.append(args[0])
     ):
         product(x, torch.zeros(3, dtype=torch.long), None, None)
-    torch.testing.assert_close(captured[0], packed[:, : product.weight_numel])
+    torch.testing.assert_close(captured[0], gates)
     assert product.weight_numel == sum(
         order.num_irreps
         for order in (product.irreps_hidden, *(tp.irreps_out for tp in product.aces))
@@ -940,11 +942,10 @@ def test_nonlinear_product(monkeypatch, correlation, dtype, compiled_training):
     )
     assert isinstance(module.linear_up, e3nnLinear)
     assert module.linear_up.irreps_out == module.linear_up.irreps_out.regroup()
-    irreps_up = (
-        o3.Irreps([(module.weight_numel, "0e")])
-        + module.irreps_hidden * module.num_inputs
-    )
+    irreps_up = module.irreps_hidden * module.num_inputs
     assert module.linear_up.irreps_out == irreps_up.regroup()
+    assert isinstance(module.linear_gate, e3nnLinear)
+    assert module.linear_gate.irreps_out == o3.Irreps(f"{module.weight_numel}x0e")
     for linear, irreps in zip(
         module.coefs, [module.irreps_hidden, *(tp.irreps_out for tp in module.aces)]
     ):

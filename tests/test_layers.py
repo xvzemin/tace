@@ -1569,6 +1569,51 @@ def test_sigma_reparam_linear(kind):
     assert not any("sigma_reparam" in name for name in folded.state_dict())
 
 
+@pytest.mark.parametrize("use_alllayer", [False, True])
+def test_sigma_reparam_product_branches_and_readouts(monkeypatch, use_alllayer):
+    from tace.lightning.optimizer import get_parameter_roles
+    from tace.models.sigma_reparam import enable_sigma_reparam
+
+    monkeypatch.setenv("TACE_USE_EQX", "1")
+    config = deepcopy(DEFAULT_MODEL_CONFIG)
+    config.update(cutoff=4.0, num_layers=2, num_channel=4, Lmax=1, lmax=1, mmax=1)
+    config["product_basis"].update(type="nl_cgtp", correlation=2)
+    config["readout_emlp"].update(hidden=[8], use_alllayer=use_alllayer)
+    config["scale_shift"]["enable"] = False
+    targets = ["energy", "forces", "stress"]
+    config["target_property"] = targets
+    stats = [dict(atomic_numbers=[1], atomic_energy={1: 0.0}, avg_num_neighbors=2.0)]
+    model = create_model(config, stats, targets, [])
+    heads = model.readout_fn.energy_readouts
+    state = deepcopy(heads.state_dict())
+    inputs = [torch.randn(3, head.irreps_in.dim) for head in heads]
+    expected = [head(x) for head, x in zip(heads, inputs)]
+    enable_sigma_reparam(model)
+    assert not any(hasattr(layer, "sigma_reparam") for layer in heads.modules())
+    assert state.keys() == heads.state_dict().keys()
+    for name, value in heads.state_dict().items():
+        torch.testing.assert_close(value, state[name], atol=0, rtol=0)
+    for head, x, value in zip(heads, inputs, expected):
+        torch.testing.assert_close(head(x), value, atol=0, rtol=0)
+
+    for product in model.readout_fn.representation.products:
+        up, gate = product.linear_up, product.linear_gate
+        assert up.sigma_reparam is not gate.sigma_reparam
+        for layer in (up, gate):
+            roles = get_parameter_roles(layer)
+            for name in dict(layer.named_parameters()):
+                if name.startswith("weight."):
+                    assert roles[name] == "matrix"
+                elif name.endswith(".gamma") or name == "bias":
+                    assert roles[name] == "adam"
+        x = torch.randn(3, product.irreps_in.dim)
+        factors, scalars = up(x), gate(x)
+        with torch.no_grad():
+            gate.sigma_reparam.blocks[0].gamma.mul_(2)
+        torch.testing.assert_close(up(x), factors, atol=0, rtol=0)
+        torch.testing.assert_close(gate(x), 2 * scalars, atol=1e-12, rtol=1e-12)
+
+
 def test_sigma_reparam_optimizer_and_ema():
     from tace.lightning.lit_model import LightningWrapperModel
     from tace.models.linear import torchLinear

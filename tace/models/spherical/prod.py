@@ -454,6 +454,11 @@ class FullyConnectedAsymmetricContraction(PathProduct):
         This restricts independent nonlinear factors; it is not an equivalent
         reparameterization of the unreduced model.
 
+    Notes
+    -----
+    ``linear_up`` projects the product factors. ``linear_gate`` independently
+    projects one invariant gate per path and channel before scaled SiLU.
+
     Examples
     --------
     >>> PRODUCT["nl_cgtp"] is FullyConnectedAsymmetricContraction
@@ -513,6 +518,11 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             irreps_up,
             bias=self.use_bias,
         )
+        self.linear_gate = e3nnLinear(
+            self.irreps_in.simplify(),
+            f"{self.weight_numel}x0e",
+            bias=self.use_bias,
+        )
         self.gate = ACTIVATION["scaled_silu"]()
         self.linear = e3nnLinear(
             self.irreps_coefs_out, self.irreps_out, bias=self.use_bias
@@ -523,9 +533,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
 
     def _set_product_indices(self, device=None):
         self.factor_dim = self.irreps_hidden.dim
-        irreps_up = type(self.irreps_hidden)(
-            [(self.weight_numel, "0e"), *(list(self.irreps_hidden) * self.num_inputs)]
-        )
+        irreps_up = type(self.irreps_hidden)(list(self.irreps_hidden) * self.num_inputs)
         grouped, indices = _group_projection(irreps_up, device)
         self.register_buffer("factor_index", indices, persistent=False)
         for degree, irreps in enumerate(
@@ -588,7 +596,13 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             # Inductor reuses the native factors across force derivatives.
             and not (self.training and acceleration_enabled("compile"))
             and not any(
-                has_lora(layer) for layer in (self.linear_up, *self.coefs, self.linear)
+                has_lora(layer)
+                for layer in (
+                    self.linear_up,
+                    self.linear_gate,
+                    *self.coefs,
+                    self.linear,
+                )
             )
         ):
             from atomfuse.models.tace.nonlinear_ace import run
@@ -596,8 +610,8 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             output = run(self, node_feats, node_type)
         else:
             projected = self.linear_up(node_feats).index_select(-1, self.factor_index)
-            weight = self.gate(projected[:, : self.weight_numel])
-            factors = projected[:, self.weight_numel :].reshape(
+            weight = self.gate(self.linear_gate(node_feats))
+            factors = projected.reshape(
                 node_feats.shape[0], self.num_inputs, self.factor_dim
             )
             corr = factors[:, 0]

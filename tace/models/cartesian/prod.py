@@ -22,7 +22,7 @@ class NonlinearIctdACE(FullyConnectedAsymmetricContraction):
     Select ``product_basis.type: nonlinear_ictd`` with ``CartesianTACE``.
     Features use flattened ``mul_ir`` storage with ``3**l`` Cartesian entries
     per channel. Paths, parameters and normalization match
-    ``FullyConnectedAsymmetricContraction``. The input projection produces
+    ``FullyConnectedAsymmetricContraction``. Separate input projections produce
     the factors and one scalar per path and channel. Scaled SiLU maps these
     scalars to the gates.
     """

@@ -282,16 +282,15 @@ class NodeProduct(torch.nn.Module):
             projected = Permutation.apply(
                 projected, self.factor_index, self.factor_inverse_index
             )
-            widths = (self.weight_numel,) + (self.factor_dim,) * self.num_inputs
-            scalars, *factor_blocks = ColumnSlices.apply(projected, widths)
+            widths = (self.factor_dim,) * self.num_inputs
+            factor_blocks = ColumnSlices.apply(projected, widths)
         else:
             projected = projected.index_select(-1, self.factor_index)
-            scalars = projected[:, : self.weight_numel]
-            factors = projected[:, self.weight_numel :].reshape(
+            factors = projected.reshape(
                 node_feats.shape[0], self.num_inputs, self.factor_dim
             )
             factor_blocks = tuple(factors[:, i] for i in range(self.num_inputs))
-        gate = self.gate(scalars)
+        gate = self.gate(self.linear_gate(node_feats))
         if getattr(self, "layout_adjoints", False):
             gate_blocks = ColumnSlices.apply(gate, self.gate_partition_widths)
         else:
@@ -654,7 +653,12 @@ class TACEOAMXLV2(torch.nn.Module):
                 product.linear.normalize_weight = True
                 continue
             # The ordinary fused product normalizes weights before each GEMM.
-            for linear in (product.linear_up, *product.coefs, product.linear):
+            for linear in (
+                product.linear_up,
+                product.linear_gate,
+                *product.coefs,
+                product.linear,
+            ):
                 linear.normalize_weight = True
             if not hasattr(product, "eqx_products"):
                 from ..nonlinear_ace import build_product
@@ -666,12 +670,9 @@ class TACEOAMXLV2(torch.nn.Module):
             factor_order = orders[0]
             device = product.factor_index.device
             index = torch.cat(
-                (
-                    torch.arange(product.weight_numel),
-                    *(
-                        product.weight_numel + i * product.factor_dim + factor_order
-                        for i in range(product.num_inputs)
-                    ),
+                tuple(
+                    i * product.factor_dim + factor_order
+                    for i in range(product.num_inputs)
                 )
             ).to(device)
             product.factor_index = product.factor_index[index]

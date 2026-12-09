@@ -79,9 +79,11 @@ normalization; setting both to ``null`` disables both stages.
 The shared layers are :class:`equivariantx.nn.SigmaReparam` and
 :class:`equivariantx.nn.IrrepSigmaReparam`; TACE adapts its channel maps to them.
 Set ``model.config.sigma_reparam: true`` to enable σReparam for continuous
-linear maps. It is disabled by default. Each complete irrep channel block
-has a learned spectral scale; element lookup tables and physical constants
-retain their original parameterization. Spectral scales start at one.
+linear maps outside readout heads. It is disabled by default. Each complete
+irrep channel block has a learned spectral scale; element lookup tables and
+physical constants retain their original parameterization. Nonlinear CGTP
+uses separate ``linear_up`` factor and ``linear_gate`` gate projections.
+Spectral scales start at one.
 Feature normalization remains independently configurable.
 
 Ordinary training and ``tace-fast-train`` update the singular vectors once

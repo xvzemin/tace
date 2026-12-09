@@ -9,7 +9,7 @@ from equivariantx.nn import IrrepSigmaReparam, SigmaReparam
 
 
 def enable_sigma_reparam(model):
-    """Add unit-initialized spectral scales to TACE channel maps."""
+    """Add unit-initialized spectral scales to TACE maps outside readouts."""
     from .linear import (
         e3nnElementLinear,
         e3nnLinear,
@@ -18,9 +18,17 @@ def enable_sigma_reparam(model):
         raw_linear_weights,
         torchLinear,
     )
+    from .spherical.base import ReadOut
+    from .spherical.readout import DirectHessianReadout, EdgeReadOut
 
+    excluded = {
+        id(child)
+        for layer in model.modules()
+        if isinstance(layer, (ReadOut, DirectHessianReadout, EdgeReadOut))
+        for child in layer.modules()
+    }
     for layer in tuple(model.modules()):
-        if hasattr(layer, "sigma_reparam"):
+        if id(layer) in excluded or hasattr(layer, "sigma_reparam"):
             continue
         if type(layer) in (torchLinear, mlpLinear):
             layer.sigma_reparam = SigmaReparam(layer.raw_weight() * layer.alpha)

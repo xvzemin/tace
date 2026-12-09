@@ -769,6 +769,15 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe == "current_sigma":
             from tace.models.sigma_reparam import update_sigma_reparam
 
+            for model in (source, candidate):
+                for product in model.readout_fn.representation.products:
+                    assert product.linear_gate.sigma_reparam is not (
+                        product.linear_up.sigma_reparam
+                    )
+                assert not any(
+                    hasattr(layer, "sigma_reparam")
+                    for layer in model.readout_fn.energy_readouts.modules()
+                )
             source_buffers, candidate_buffers = (
                 dict(source.named_buffers()),
                 dict(candidate.named_buffers()),
@@ -789,6 +798,13 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         candidate.load_state_dict(source.state_dict(), strict=True)
         assert get_parameter_roles(source) == get_parameter_roles(candidate)
         assert set(get_parameter_roles(candidate).values()) <= {"matrix", "adam"}
+        if recipe == "current_sigma":
+            roles = get_parameter_roles(candidate)
+            for name in original:
+                if ".linear_gate.weight." in name:
+                    assert roles[name] == "matrix"
+                elif ".linear_gate.sigma_reparam." in name:
+                    assert roles[name] == "adam"
         routes = []
         for model in (source, candidate):
             groups = get_optimizer_param_groups(model, 0.001, use_muon=True)
@@ -884,6 +900,47 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 torch.testing.assert_close(
                     reference, actual, rtol=1e-8, atol=1e-8, msg=name
                 )
+        if recipe == "current_sigma" and topology == "directed" and not first_pre_norm:
+            from tace.models.compile.wrapper import CompileTensorModel
+            from tace.utils.loss.normal import NormalLoss
+
+            compiled = TACEOAMXLV2.from_tace(CompileTensorModel(source.readout_fn))
+            loss_fn = NormalLoss(
+                targets,
+                ["mae_energy_per_atom", "l2mae_forces", "mae_voigt_stress"],
+                [1.0, 2.0, 3.0],
+            ).cuda()
+            batch = dict(data)
+            batch["entropy"] = batch["positions"].new_ones(2)
+            for name in targets:
+                batch[name] = results[0][0][name].detach() + 0.1
+                batch[f"{name}_weight"] = batch["positions"].new_ones(2)
+            optimizer = torch.optim.SGD(source.parameters(), lr=1e-4)
+            for step in range(2):
+                optimizer.zero_grad(set_to_none=True)
+                reference = source(dict(batch))
+                expected_loss = loss_fn(reference, batch)
+                gradients = torch.autograd.grad(
+                    expected_loss, tuple(original.values()), allow_unused=True
+                )
+                output, loss = compiled.forward_loss(dict(batch), loss_fn)
+                torch.testing.assert_close(loss, expected_loss, rtol=1e-8, atol=1e-8)
+                for name in targets:
+                    torch.testing.assert_close(
+                        output[name], reference[name], rtol=1e-8, atol=1e-8
+                    )
+                loss.backward()
+                for (name, parameter), gradient in zip(original.items(), gradients):
+                    if gradient is None:
+                        assert (
+                            parameter.grad is None or not parameter.grad.count_nonzero()
+                        )
+                    else:
+                        torch.testing.assert_close(
+                            parameter.grad, gradient, rtol=1e-7, atol=1e-8, msg=name
+                        )
+                optimizer.step()
+                update_sigma_reparam(source)
     finally:
         torch.set_default_dtype(previous)
 

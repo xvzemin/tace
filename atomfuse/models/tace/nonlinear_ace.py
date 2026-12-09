@@ -209,13 +209,11 @@ def build(module):
     projected = program.gather(
         linear(features, "linear_up"), module.factor_index.tolist()
     )
-    gates = activate(
-        program, program.slice(projected, 0, module.weight_numel), module.gate
-    )
+    gates = activate(program, linear(features, "linear_gate"), module.gate)
     factors = [
         program.slice(
             projected,
-            module.weight_numel + i * module.factor_dim,
+            i * module.factor_dim,
             module.factor_dim,
         )
         for i in range(module.num_inputs)
