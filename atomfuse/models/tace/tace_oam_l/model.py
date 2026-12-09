@@ -115,9 +115,7 @@ class _QuadraticACE(FullyConnectedSymmetricContraction):
             quadratic if tiled else self.coefs[1](quadratic, node_type, groups)
         )
         output = self.linear(output)
-        if hasattr(self, "stochastic_depth"):
-            output = self.stochastic_depth(output, batch)
-        return output if sc is None else sc + output
+        return self.apply_residual(output, sc, batch)
 
 
 class _OAMLRepresentation(NodeRepresentation):

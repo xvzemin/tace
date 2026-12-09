@@ -17,6 +17,7 @@ from ...dataset.quantity import PROPERTIES
 from ...utils.env import acceleration_enabled, eqx_backend, get_tace_use_dens
 from ..layer_norm import get_normalization_layer
 from ..linear import e3nnLinear
+from ..merge import get_merge_layer
 from ..radial import RadialBasis
 from ..time_reversal import supports_time_reversal
 from .default import resolve_layer_options
@@ -39,6 +40,7 @@ from .inter import (
 from .mtace import MagneticBasis, O2MagneticInteraction, O3MagneticWigner6jInteraction
 from .node import NODE_EMBEDDING, ElementNodeUpdate
 from .prod import PRODUCT, FullyConnectedSymmetricContraction, PathProduct
+from .residual import get_resnet_layer
 from .scatter_norm import CutoffScatterNorm
 from .tece_oam_rra import BilinearACE, BilinearMoEACE, UvSO2Interaction
 from .ue import UniversalEquivariantEmbedding, UniversalInvariantEmbedding
@@ -494,6 +496,40 @@ class NodeRepresentation(torch.nn.Module):
                 )
             )
             self.irreps_out = self.products[-1].irreps_out
+            inter = self.interactions[-1]
+            if inter.irreps_sc != self.irreps_out:
+                inter.irreps_sc = self.irreps_out
+                for name, irreps_in in (
+                    ("resnetBB", inter.irreps_in),
+                    ("resnetAB", inter.irreps_out),
+                ):
+                    if hasattr(inter, name):
+                        setattr(
+                            inter,
+                            name,
+                            get_resnet_layer(
+                                irreps_in,
+                                self.irreps_out,
+                                bias=inter.use_bias,
+                                num_elements=inter.num_elements,
+                                resnet_type=inter.resnet_linear_type,
+                            ),
+                        )
+
+        self.num_residuals = sum(
+            int(hasattr(inter, "resnetBA"))
+            + int(hasattr(inter, "resnetAB") or hasattr(inter, "resnetBB"))
+            for inter in self.interactions
+        )
+        for inter, product in zip(self.interactions, self.products):
+            if hasattr(inter, "resnetBA"):
+                inter.merge = get_merge_layer(
+                    resnet["merge_type"], inter.irreps_out, self.num_residuals
+                )
+            if hasattr(inter, "resnetAB") or hasattr(inter, "resnetBB"):
+                product.merge = get_merge_layer(
+                    resnet["merge_type"], product.irreps_out, self.num_residuals
+                )
 
         if isinstance(self.edge_embedding, ElementEdgeEmbedding):
             self.edge_embedding.build_paths(

@@ -680,19 +680,24 @@ def test_simple_ddp_gloo_state_unused_and_accumulation(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "backend,device,sigma_reparam",
+    "backend,device,sigma_reparam,merge_type",
     [
-        ("eager", "cpu", False),
-        ("inductor", "cpu", False),
-        ("inductor", "cuda", False),
-        pytest.param("eager", "cpu", True, id="sigma-cpu"),
-        pytest.param("inductor", "cuda", True, id="sigma-cuda"),
+        ("eager", "cpu", False, None),
+        ("inductor", "cpu", False, None),
+        ("inductor", "cuda", False, None),
+        pytest.param("eager", "cpu", True, None, id="sigma-cpu"),
+        pytest.param("inductor", "cuda", True, None, id="sigma-cuda"),
+        pytest.param("eager", "cpu", False, "scaled_add", id="merge-scaled-cpu"),
+        pytest.param(
+            "inductor", "cuda", True, "layerscale", id="merge-layerscale-cuda"
+        ),
+        pytest.param("inductor", "cuda", True, "rezero", id="merge-rezero-cuda"),
     ],
 )
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 @pytest.mark.parametrize("uncertainty", [False, True])
 def test_joint_training_gradients(
-    monkeypatch, backend, device, sigma_reparam, dtype, uncertainty
+    monkeypatch, backend, device, sigma_reparam, merge_type, dtype, uncertainty
 ):
     import inspect
     from functools import wraps
@@ -721,6 +726,10 @@ def test_joint_training_gradients(
         max_neighbors=None,
         sigma_reparam=sigma_reparam,
     )
+    if merge_type is not None:
+        config["resnet"].update(
+            merge_type=merge_type, type="BAB", use_first_resnet=True
+        )
     config["radial_basis"].update(hidden=[4], apply_cutoff=False)
     config["product_basis"]["type"] = "nl_cgtp"
     config["readout_emlp"]["hidden"] = [4]

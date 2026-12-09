@@ -114,6 +114,7 @@ class FrozenBilinearProduct(torch.nn.Module):
             raise ValueError(
                 "Expected frozen coefficient and output weights without adapters."
             )
+        self.merge = product.merge
         self.linear_up, self.nonlinearity = product.linear_up, product.nonlinearity
         self.irreps_in, self.irreps_out = product.irreps_in, product.irreps_out
         for key in (
@@ -165,4 +166,4 @@ class FrozenBilinearProduct(torch.nn.Module):
             + self.second(x, y, gates, self.coefficient1, node_type)
             + self.bias[node_type]
         )
-        return sc + out if sc is not None else out
+        return self.merge(out, sc)

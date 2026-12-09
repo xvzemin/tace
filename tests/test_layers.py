@@ -17,6 +17,7 @@ from tace.models.linear import (
     enable_lora,
     mlpLinear,
 )
+from tace.models.merge import Add, LayerScale, ReZero, ScaledAdd, get_merge_layer
 from tace.models.mlp import MLP, MLPV2
 from tace.models.spherical import readout
 from tace.models.spherical.base import EdgeInteraction, NodeEmbedding
@@ -1088,6 +1089,158 @@ def test_removed_norm_types(key, name):
 def test_invalid_norm_eps(eps):
     with pytest.raises(ValueError, match="layer_norm.eps"):
         check_model_config({"layer_norm": {"eps": eps}})
+
+
+@pytest.mark.parametrize(
+    "merge_type", [None, "add", "scaled_add", "layerscale", "rezero"]
+)
+def test_residual_merge_symmetry_and_derivatives(merge_type):
+    irreps = o3.Irreps("2x0e+3x1o+1x0e+2x2e")
+    merge = get_merge_layer(merge_type, irreps, num_residuals=4).double()
+    update = irreps.randn(2, -1, requires_grad=True)
+    shortcut = torch.randn_like(update, requires_grad=True)
+    if isinstance(merge, LayerScale):
+        assert merge.weight.numel() == 8
+        torch.testing.assert_close(merge.weight, torch.full_like(merge.weight, 0.1))
+        with torch.no_grad():
+            merge.weight.copy_(torch.linspace(-0.4, 0.7, 8))
+    elif isinstance(merge, ReZero):
+        torch.testing.assert_close(merge(update, shortcut), shortcut, rtol=0, atol=0)
+        update_grad, alpha_grad = torch.autograd.grad(
+            merge(update, shortcut).sum(), (update, merge.alpha)
+        )
+        assert update_grad.count_nonzero() == 0
+        torch.testing.assert_close(alpha_grad, update.sum())
+        with torch.no_grad():
+            merge.alpha.fill_(0.3)
+    elif isinstance(merge, ScaledAdd):
+        torch.testing.assert_close(merge(update, shortcut), shortcut + update / 2)
+    else:
+        torch.testing.assert_close(
+            merge(update, shortcut), shortcut + update, rtol=0, atol=0
+        )
+    assert merge(update, None) is update
+    for sign in (1, -1):
+        rotation = irreps.D_from_matrix(sign * o3.rand_matrix())
+        torch.testing.assert_close(
+            merge(update @ rotation.T, shortcut @ rotation.T),
+            merge(update, shortcut) @ rotation.T,
+        )
+    parameters = dict(merge.named_parameters())
+
+    def evaluate(x, skip, *weights):
+        return torch.func.functional_call(
+            merge, dict(zip(parameters, weights)), (x, skip)
+        )
+
+    inputs = (update, shortcut, *parameters.values())
+    assert torch.autograd.gradcheck(evaluate, inputs)
+    assert torch.autograd.gradgradcheck(evaluate, inputs)
+    if isinstance(merge, LayerScale):
+        from tace.models.cartesian.layers import cartesian_modules
+
+        weight = merge.weight
+        cartesian_modules(merge)
+        assert merge.weight is weight
+        assert merge.expand_index.numel() == merge.irreps.dim
+        x = torch.randn(2, merge.irreps.dim)
+        torch.testing.assert_close(
+            merge(x, torch.zeros_like(x)),
+            x
+            * weight.repeat_interleave(
+                torch.tensor([ir.dim for mul, ir in merge.irreps for _ in range(mul)])
+            ),
+        )
+
+
+@pytest.mark.parametrize("merge_type", [False, "unknown", [], 1])
+def test_invalid_residual_merge(merge_type):
+    with pytest.raises(ValueError, match="resnet.merge_type"):
+        check_model_config({"resnet": {"merge_type": merge_type}})
+
+
+def test_residual_merge_without_shortcuts(small_model):
+    model = small_model("cutoff", num_layers=1, resnet=dict(merge_type="scaled_add"))
+    rep = model.readout_fn.representation
+    assert rep.num_residuals == 0
+    assert isinstance(rep.products[0].merge, Add)
+    assert not hasattr(rep.interactions[0], "merge")
+
+
+@pytest.mark.parametrize(
+    "merge_type", [None, "add", "scaled_add", "layerscale", "rezero"]
+)
+@pytest.mark.parametrize(
+    "kind,first", [("BB", False), ("AB", True), ("BAB", False), ("BAB", True)]
+)
+def test_model_residual_merge(
+    small_model, isolated_and_connected_atoms, merge_type, kind, first, tmp_path
+):
+    from tace.lightning.optimizer import get_optimizer_param_groups
+
+    model = small_model(
+        "cutoff",
+        num_layers=2,
+        resnet=dict(type=kind, use_first_resnet=first, merge_type=merge_type),
+    ).train()
+    rep = model.readout_fn.representation
+    expected_count = (2 if first else 1) * (2 if kind == "BAB" else 1)
+    assert rep.num_residuals == expected_count
+    active = []
+    for index, (inter, product) in enumerate(zip(rep.interactions, rep.products)):
+        if first or index:
+            active.append(product.merge)
+            if kind == "BAB":
+                active.append(inter.merge)
+        else:
+            assert isinstance(product.merge, Add)
+            assert not hasattr(inter, "merge")
+    assert len(active) == expected_count
+    for merge in active:
+        assert merge.num_residuals == expected_count
+        if merge_type == "scaled_add":
+            assert merge.scale == pytest.approx(expected_count**-0.5)
+    groups = get_optimizer_param_groups(model, 0.01, use_muon=True)
+    for merge in active:
+        for param in merge.parameters():
+            group = next(g for g in groups if any(p is param for p in g["params"]))
+            assert not group["use_muon"] and group["weight_decay"] == 0
+    output = model({k: v.clone() for k, v in isolated_and_connected_atoms.items()})
+    loss = sum(
+        value.square().sum()
+        for key, value in output.items()
+        if key in ("energy", "forces")
+    )
+    loss.backward()
+    for merge in active:
+        for param in merge.parameters():
+            assert param.grad is not None and torch.isfinite(param.grad).all()
+    if merge_type in (None, "add"):
+        assert not any(".merge." in key for key in model.state_dict())
+        reference = small_model(
+            "cutoff", num_layers=2, resnet=dict(type=kind, use_first_resnet=first)
+        )
+        reference.load_state_dict(model.state_dict(), strict=True)
+        expected = reference(
+            {k: v.clone() for k, v in isolated_and_connected_atoms.items()}
+        )
+        for key in ("energy", "forces"):
+            torch.testing.assert_close(output[key], expected[key], rtol=0, atol=0)
+    elif kind == "BAB" and first:
+        with torch.no_grad():
+            for merge in active:
+                for param in merge.parameters():
+                    param.add_(0.07)
+        path = tmp_path / "model.pt"
+        export_tace(model, str(path))
+        restored = load_tace(path, device=DEVICE, dtype=DTYPE, strict=True).train()
+        assert restored.readout_fn.model_config["resnet"]["merge_type"] == merge_type
+        reference, actual = (
+            module({k: v.clone() for k, v in isolated_and_connected_atoms.items()})
+            for module in (model, restored)
+        )
+        for key in ("energy", "forces"):
+            torch.testing.assert_close(actual[key], reference[key], rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("eps", [None, 0.125])

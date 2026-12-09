@@ -35,6 +35,7 @@ ARCHITECTURE = {
     "product_basis.agnostic": True,
     "product_basis.return_components": ["0e", "1o", "2e"],
     "resnet.type": "BAB",
+    "resnet.merge_type": None,
     "resnet.linear_type": "identity",
     "resnet.use_first_resnet": True,
     "layer_norm.pre_norm_type": "merge_rms_norm",
@@ -114,6 +115,10 @@ def architecture_mismatches(config):
             value = value[part]
         if path in ("layer_norm.pre_norm_type", "layer_norm.final_norm_type"):
             if value not in (None, expected):
+                mismatches.append(path)
+            continue
+        if path == "resnet.merge_type":
+            if value not in (None, "add", "scaled_add", "layerscale", "rezero"):
                 mismatches.append(path)
             continue
         if path in ("num_layers", "num_channel"):

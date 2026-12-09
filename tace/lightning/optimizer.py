@@ -21,6 +21,7 @@ from tace.models.linear import (
     mlpLinear,
     torchLinear,
 )
+from tace.models.merge import Merge
 from tace.models.radial import (
     AgnesiTransform,
     RadialBasis,
@@ -36,6 +37,7 @@ from tace.utils.loss.uncertainty import UncertaintyLoss
 
 # Exclude all parameters recursively, including those of child modules.
 NO_WEIGHT_DECAY_MODULES = (
+    Merge,
     SigmaReparam,
     torch.nn.LayerNorm,
     torch.nn.RMSNorm,
@@ -114,6 +116,7 @@ NO_WEIGHT_DECAY_PARAMETERS = {
 
 # These subtrees use Adam independently of their weight-decay setting.
 NO_MUON_MODULES = (
+    Merge,
     SigmaReparam,
     torch.nn.LayerNorm,
     torch.nn.RMSNorm,

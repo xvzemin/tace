@@ -441,7 +441,7 @@ class O3CgtpInteraction(Interaction):
         if resBA is not None:
             if hasattr(self, "stochastic_depth"):
                 m_i = self.stochastic_depth(m_i, batch)
-            m_i = resBA + m_i
+            m_i = self.merge(m_i, resBA)
 
         if hasattr(self, "resnetAB"):
             if self.resnet_linear_type == "aware":

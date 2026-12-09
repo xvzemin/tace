@@ -595,6 +595,11 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("current_no_norm", "empty"),
         ("current_sigma", "directed"),
         ("current_sigma", "empty"),
+        ("merge_scaled_add", "directed"),
+        ("merge_layerscale", "directed"),
+        ("merge_rezero", "directed"),
+        ("merge_layerscale", "empty"),
+        ("merge_ordered", "directed"),
         ("pair_energy", "directed"),
         ("pair_energy", "pairs"),
         ("pair_energy", "empty"),
@@ -630,7 +635,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             for part in parents:
                 target = target.setdefault(part, {})
             target[key] = deepcopy(value)
-        if recipe in (
+        if recipe.startswith("merge_") or recipe in (
             "current",
             "current_no_norm",
             "current_sigma",
@@ -676,13 +681,24 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe == "current_no_norm":
             config["num_layers"] = 6
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
-        if recipe == "current_sigma":
+        if recipe == "current_sigma" or recipe.startswith("merge_"):
             config.update(num_layers=2, num_channel=16, sigma_reparam=True)
             config["atomic_basis"]["num_hidden_channel"] = 8
             config["product_basis"]["num_hidden_channel"] = 16
             config["readout_emlp"]["hidden"] = [32]
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
             config["long_range"]["les"] = {"enable": False}
+        if recipe.startswith("merge_"):
+            config["resnet"].update(
+                merge_type="layerscale"
+                if recipe == "merge_ordered"
+                else recipe.removeprefix("merge_"),
+                use_first_resnet=True,
+            )
+            if recipe == "merge_ordered":
+                config["product_basis"].update(
+                    type="asymmetric_contraction", correlation=3
+                )
         config.update(cutoff=6.0, max_neighbors=None, parity=None)
         config["scale_shift"].update(
             enable=True,
@@ -810,6 +826,10 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 gradient = results[1][1][names.index(key)]
                 assert gradient is not None and gradient.isfinite().all()
                 assert gradient.count_nonzero(), key
+        if recipe.startswith("merge_") and topology != "empty":
+            for name, gradient in zip(original, results[1][1]):
+                if ".merge." in name:
+                    assert gradient is not None and gradient.isfinite().all(), name
         if use_first_norm and topology != "empty":
             names = tuple(original)
             for norm in ("norm1", "norm2"):

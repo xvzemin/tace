@@ -268,7 +268,7 @@ class OrderedNodeProduct(torch.nn.Module):
             / self.path_counts[:, None]
         )
         result = self.linear(self.reshape(self.product(factors, weights)))
-        return result if sc is None else result + sc
+        return self.merge(result, sc)
 
 
 class NodeProduct(torch.nn.Module):
@@ -323,9 +323,7 @@ class NodeProduct(torch.nn.Module):
                 )
                 output = output + linear(corr * expanded)
         output = self.linear(output)
-        if sc is not None:
-            output = sc + output
-        return output
+        return self.merge(output, sc)
 
 
 class Representation(torch.nn.Module):
@@ -439,7 +437,7 @@ class Representation(torch.nn.Module):
             )
             message = inter.linear_nonlinearity(inter.nonlinearity(message))
             if residual_ba is not None:
-                message = residual_ba + message
+                message = inter.merge(message, residual_ba)
             residual_ab = (
                 inter.resnetAB(message) if hasattr(inter, "resnetAB") else None
             )

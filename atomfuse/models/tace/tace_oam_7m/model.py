@@ -125,7 +125,7 @@ def update_node(inter, product, message, previous, types, batch):
     if previous is not None:
         if hasattr(inter, "stochastic_depth"):
             m = inter.stochastic_depth(m, batch)
-        m = inter.resnetBA(previous) + m
+        m = inter.merge(m, inter.resnetBA(previous))
         sc = inter.resnetAB(m)
         m = inter.norm2(m)
     return product(m, types, sc, batch)

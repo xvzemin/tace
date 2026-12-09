@@ -10,6 +10,7 @@ import torch
 from e3nn import o3
 
 from ..lammps import e3nnGhostExchangeMixin
+from ..merge import get_merge_layer
 from ..time_reversal import with_natural_parity
 from .dropout import GraphDropPath
 from .paths import to_possible_tp_irreps
@@ -287,6 +288,9 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
 
         self._setup()
 
+        if hasattr(self, "resnetBA"):
+            self.merge = get_merge_layer(None, self.irreps_out)
+
     @abc.abstractmethod
     def _setup(self) -> None:
         raise NotImplementedError
@@ -461,13 +465,14 @@ class Product(torch.nn.Module):
         self._setup()
         if (layer > 0 or use_first_dropout) and stochastic_depth > 0:
             self.stochastic_depth = GraphDropPath(stochastic_depth)
+        self.merge = get_merge_layer(None, self.irreps_out)
 
     def apply_residual(
         self, update: torch.Tensor, sc: torch.Tensor | None, batch: torch.Tensor
     ) -> torch.Tensor:
         if hasattr(self, "stochastic_depth"):
             update = self.stochastic_depth(update, batch)
-        return update if sc is None else sc + update
+        return self.merge(update, sc)
 
     @abc.abstractmethod
     def _setup(self) -> None:

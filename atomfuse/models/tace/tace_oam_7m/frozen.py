@@ -66,7 +66,7 @@ class FrozenBilinearProduct(BilinearACE):
             z = torch.addmm(self.merged_bias, inputs, w) if scalar else inputs @ w
             blocks.append(z.reshape(n, d, out).transpose(1, 2).reshape(n, out * d))
         result = torch.cat(blocks, 1)
-        return sc + result if sc is not None else result
+        return self.merge(result, sc)
 
 
 class SevenDistanceTangent(SevenRepresentation):

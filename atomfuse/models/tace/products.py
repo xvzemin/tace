@@ -83,9 +83,7 @@ class _ScheduledCgtpACE(FullyConnectedSymmetricContraction):
                 )
                 out = out + bias.index_select(-1, coef._bias_index) * coef._bias_mask
         out = self.linear(out)
-        if hasattr(self, "stochastic_depth"):
-            out = self.stochastic_depth(out, batch)
-        return out if sc is None else sc + out
+        return self.apply_residual(out, sc, batch)
 
 
 class _ScheduledUuu(UuuTensorProduct):
@@ -337,9 +335,7 @@ class _ScheduledBilinearACE(BilinearACE):
         if shared is not None:
             out = self._merge_shared_expert(out, shared)
         out = self.linear(out)
-        if hasattr(self, "stochastic_depth"):
-            out = self.stochastic_depth(out, batch)
-        return out if sc is None else sc + out
+        return self.apply_residual(out, sc, batch)
 
 
 class _ScheduledBilinearMoEACE(_ScheduledBilinearACE, BilinearMoEACE):

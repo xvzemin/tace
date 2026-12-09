@@ -123,6 +123,18 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
 
 
 @pytest.mark.parametrize(
+    "merge_type", [None, "add", "scaled_add", "layerscale", "rezero"]
+)
+def test_fast_train_residual_merge(xl_training_recipe, merge_type):
+    from tace.scripts.train_fast import select_schedule
+
+    xl_training_recipe.model.config.resnet.merge_type = merge_type
+    assert select_schedule(xl_training_recipe) == "oam_v2"
+    xl_training_recipe.model.config.resnet.merge_type = "unknown"
+    assert select_schedule(xl_training_recipe) == "atomfuse"
+
+
+@pytest.mark.parametrize(
     "layers,channels,interaction_channels,product_channels,bias,readout",
     [
         (10, 128, 64, 256, True, [512]),

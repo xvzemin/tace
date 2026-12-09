@@ -27,6 +27,7 @@ from ..linear import (
     e3nnMoEElementLinear,
     set_scalar_bias_layout,
 )
+from ..merge import LayerScale
 from ..spherical.basis_change import SymmetricRankTwoBasisChange
 from ..spherical.edge_inter import RowwisePairProduct
 from ..spherical.fused import (
@@ -291,7 +292,7 @@ def cartesian_modules(module):
         return module
     if isinstance(module, SymmetricRankTwoBasisChange):
         return RankTwoReadout()
-    if isinstance(module, EquivariantLayerNorm):
+    if isinstance(module, (EquivariantLayerNorm, LayerScale)):
         module.set_storage(co3.Irreps(module.irreps))
         return module
     if isinstance(module, Gate):

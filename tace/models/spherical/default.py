@@ -12,6 +12,7 @@ from typing import Any
 
 from ...dataset.quantity import PROPERTIES
 from ..layer_norm import NORMALIZATIONS
+from ..merge import MERGES
 from ..mlp import MLP
 from ..radial import RadialBasis
 
@@ -80,6 +81,7 @@ DEFAULT_MODEL_CONFIG = {
     },
     "resnet": {
         "type": "BB",
+        "merge_type": None,
         "linear_type": "aware",
         "use_first_resnet": False,
     },
@@ -308,6 +310,11 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("mlp_type must be 'mlp_v1' or 'mlp_v2'.")
     if not isinstance(cfg["sigma_reparam"], bool):
         raise TypeError("sigma_reparam must be a boolean.")
+    merge_type = cfg["resnet"]["merge_type"]
+    if merge_type is not None and (
+        not isinstance(merge_type, str) or merge_type not in MERGES
+    ):
+        raise ValueError(f"Unknown resnet.merge_type: {merge_type!r}.")
     norm = cfg["layer_norm"]
     for key in ("pre_norm_type", "final_norm_type"):
         if norm[key] is not None and norm[key] not in NORMALIZATIONS:

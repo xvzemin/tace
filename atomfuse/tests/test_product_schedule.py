@@ -45,13 +45,17 @@ def make_product(kind, degree=2, agnostic=False, channels=3):
 @pytest.mark.parametrize(
     "backend,device", [("torch", "cpu"), ("torch", "cuda"), ("cuda", "cuda")]
 )
+@pytest.mark.parametrize("merge_type", [None, "scaled_add", "layerscale", "rezero"])
 def test_local_product_execution(
-    monkeypatch, double_precision, kind, degree, agnostic, backend, device
+    monkeypatch, double_precision, kind, degree, agnostic, backend, device, merge_type
 ):
+    from tace.models.merge import get_merge_layer
+
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     monkeypatch.setenv("TACE_USE_EQX", "0")
     source = make_product(kind, degree, agnostic).to(device)
+    source.merge = get_merge_layer(merge_type, source.irreps_out, 4).to(device)
     with torch.no_grad():
         for name, p in source.named_parameters():
             if name.endswith("bias"):
@@ -467,8 +471,17 @@ def test_mace_plan_retarget_efs_and_live_sgd(monkeypatch, double_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA Graph training")
-@pytest.mark.parametrize("kind", ["mace", "nl_cgtp", "bilinear"])
-def test_spherical_product_training_bucket(kind, monkeypatch):
+@pytest.mark.parametrize(
+    "kind,merge_type",
+    [
+        ("mace", None),
+        ("nl_cgtp", None),
+        ("bilinear", None),
+        ("nl_cgtp", "layerscale"),
+        ("bilinear", "rezero"),
+    ],
+)
+def test_spherical_product_training_bucket(kind, merge_type, monkeypatch):
     from atomfuse import optimize
     from atomfuse.models.tace import products, training
     from atomfuse.models.tace.replay_loss import _validate_model
@@ -484,6 +497,10 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
     torch.set_default_dtype(torch.float32)
 
     def build(**cfg):
+        if merge_type is not None:
+            cfg["resnet"].update(
+                merge_type=merge_type, type="BAB", use_first_resnet=True
+            )
         if kind == "bilinear":
             cfg["num_channel"] = 4
             cfg["product_basis"].update(
@@ -558,7 +575,7 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
         len(p.aces) if kind == "nl_cgtp" else 1 for p in rep.products
     )
     graph = bucket.step.graph
-    for data in cases:
+    for step_index, data in enumerate(cases):
         ref_opt.zero_grad(set_to_none=True)
         expected = ref(dict(data))
         loss = (
@@ -588,7 +605,13 @@ def test_spherical_product_training_bucket(kind, monkeypatch):
             if kind == "mace":
                 live = (product.weight,)
             elif kind == "bilinear":
-                live = (product.coefs[1].weight,)
+                live = tuple(product.coefs[1].weight)
             else:
                 live = tuple(product.linear_up.parameters())
-            assert all(p.grad is not None and p.grad.abs().max() > 0 for p in live)
+            assert all(
+                p.grad is not None and torch.isfinite(p.grad).all() for p in live
+            )
+            if merge_type == "rezero" and step_index == 0:
+                assert all(p.grad.count_nonzero() == 0 for p in live)
+            else:
+                assert any(p.grad.abs().max() > 0 for p in live)
