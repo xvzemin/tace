@@ -10,7 +10,7 @@ from fnmatch import fnmatchcase
 import torch
 from e3nn.nn import BatchNorm
 
-from equivariantx.nn import EquivariantLayerNorm, SphericalBesselBasis
+from equivariantx.nn import EquivariantLayerNorm, SigmaReparam, SphericalBesselBasis
 from equivariantx.utils.autograd import clip_gradient_norm as clip_gradient_norm
 from tace.models.blocks import ScaleShift
 from tace.models.linear import (
@@ -36,6 +36,7 @@ from tace.utils.loss.uncertainty import UncertaintyLoss
 
 # Exclude all parameters recursively, including those of child modules.
 NO_WEIGHT_DECAY_MODULES = (
+    SigmaReparam,
     torch.nn.LayerNorm,
     torch.nn.RMSNorm,
     torch.nn.GroupNorm,
@@ -113,6 +114,7 @@ NO_WEIGHT_DECAY_PARAMETERS = {
 
 # These subtrees use Adam independently of their weight-decay setting.
 NO_MUON_MODULES = (
+    SigmaReparam,
     torch.nn.LayerNorm,
     torch.nn.RMSNorm,
     torch.nn.GroupNorm,
@@ -155,6 +157,8 @@ def linear_parameter_roles(module: torch.nn.Module) -> dict[str, str]:
     """Describe independent channel matrices without changing their storage."""
     roles = {"bias": "adam", "lora_A.*": "adam", "lora_B.*": "adam"}
     weight = module.weight
+    if not getattr(module, "internal_weights", True):
+        return roles
     if not isinstance(weight, torch.nn.ParameterList):
         roles["weight"] = "packed"
         return roles
@@ -163,7 +167,9 @@ def linear_parameter_roles(module: torch.nn.Module) -> dict[str, str]:
         prefix = (module.num_elements,)
     if isinstance(module, e3nnMoEElementLinear):
         prefix += (module.num_experts,)
-    shapes = [tuple(ins.path_shape) for ins in module.linear.instructions]
+    shapes = module.weight_shapes
+    if getattr(module, "f_in", None) is not None:
+        prefix = (module.f_in, module.f_out)
     if len(weight) != len(shapes):
         raise ValueError("Linear weights must match their instruction paths.")
     for index, (param, shape) in enumerate(zip(weight, shapes)):
@@ -201,13 +207,11 @@ PARAMETER_RULES = {
         "beta": "adam",
     },
     SymmetricContraction: {"weight": "batched_matrix"},
-    "equivariantx.o2.linear.Linear": {"weight": "packed", "bias": "adam"},
-    "atomfuse.models.tace.tece_oam_rra.model.OrderLinear": {
-        "weight": "packed",
-        "bias": "adam",
-    },
-    "equivariantx.co2.linear.Linear": {"weight": "packed", "bias": "adam"},
-    "equivariantx.co3.linear.Linear": {"weight": "packed", "bias": "adam"},
+    "equivariantx.o2.linear.Linear": linear_parameter_roles,
+    "atomfuse.models.tace.tece_oam_rra.model.OrderLinear": linear_parameter_roles,
+    "equivariantx.co2.linear.Linear": linear_parameter_roles,
+    "equivariantx.co3.linear.Linear": linear_parameter_roles,
+    "equivariantx.o3.linear.Linear": linear_parameter_roles,
     "equivariantx.o2.tensor_product.TensorProduct": {"weight": "packed"},
     "equivariantx.co2.tensor_product.TensorProduct": {"weight": "packed"},
     "equivariantx.co3.ictd.tensor_product.TensorProduct": {"weight": "packed"},
@@ -473,9 +477,7 @@ def get_optimizer_param_groups(
         ]
         if packed:
             logging.warning(
-                "HybridMuon keeps %d packed weights on Adam. For TACE Linear "
-                "wrappers, set TACE_USE_MATRIX_WEIGHT=1 before construction. "
-                "Packed EQX/e3nn weights remain on Adam; their element, expert, "
+                "HybridMuon keeps %d packed weights on Adam. Their element, expert, "
                 "channel and instruction axes must not be inferred from shape.",
                 len(packed),
             )

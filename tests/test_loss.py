@@ -800,9 +800,8 @@ def test_balanced_element_weights_have_weighted_mean_one():
 @pytest.mark.parametrize(
     "optimizer_name", ["Adam", "AdamW", "SGD", "HybridMuonOptimizer"]
 )
-@pytest.mark.parametrize("matrix_weight", ["0", "1"])
 @pytest.mark.parametrize("weight_decay", [None, 0.1])
-def test_optimizer_weight_decay(optimizer_name, matrix_weight, weight_decay):
+def test_optimizer_weight_decay(optimizer_name, weight_decay):
     from e3nn.nn import BatchNorm
 
     from equivariantx.nn import MergeLayerNorm
@@ -819,6 +818,10 @@ def test_optimizer_weight_decay(optimizer_name, matrix_weight, weight_decay):
 
     class TrainingModel(torch.nn.Module):
         configure_optimizers = LightningWrapperModel.configure_optimizers
+
+        @property
+        def model(self):
+            return self
 
         def __init__(self):
             super().__init__()
@@ -838,7 +841,6 @@ def test_optimizer_weight_decay(optimizer_name, matrix_weight, weight_decay):
                 "2x0e+2x1o",
                 "2x0e+2x1o",
                 bias=True,
-                use_matrix_weight=matrix_weight,
             )
             self.mlp = torch.nn.Sequential(
                 torch.nn.Linear(3, 3), torch.nn.SiLU(), torch.nn.Linear(3, 2)
@@ -901,8 +903,7 @@ def test_optimizer_weight_decay(optimizer_name, matrix_weight, weight_decay):
             torch.testing.assert_close(param, torch.ones_like(param), rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("matrix_weight", ["0", "1"])
-def test_optimizer_weight_decay_parameter_roles(matrix_weight):
+def test_optimizer_weight_decay_parameter_roles():
     from e3nn import o3
 
     from tace.lightning.optimizer import (
@@ -912,7 +913,6 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
     from tace.models.linear import (
         ElementEmbedding,
         enable_lora,
-        switch_e3nn_weight_layout,
     )
     from tace.models.spherical.edge import Element2EdgeUpdate
     from tace.models.spherical.node import ElementNodeUpdate
@@ -980,7 +980,6 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
         )
     )
     lookup_maps = (model.initial,)
-    switch_e3nn_weight_layout(model, "matrix" if matrix_weight == "1" else "flat")
     # LoRA remains regularized even when the base is a lookup or final output map.
     for module in (*output_maps, *lookup_maps):
         enable_lora(module, r=2, freeze_base=False)
@@ -1026,9 +1025,8 @@ def test_optimizer_weight_decay_parameter_roles(matrix_weight):
         torch.testing.assert_close(param, torch.full_like(param, expected), msg=name)
 
 
-@pytest.mark.parametrize("matrix_weight", ["0", "1"])
 @pytest.mark.parametrize("muon_mode", ["2d", "flat", "slice"])
-def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
+def test_optimizer_semantic_muon_groups(muon_mode):
     from e3nn import o3
     from e3nn.nn import FullyConnectedNet
 
@@ -1041,7 +1039,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         e3nnMoEElementLinear,
         enable_lora,
         mlpLinear,
-        switch_e3nn_weight_layout,
         torchLinear,
     )
     from tace.models.spherical.node import ElementNodeUpdate, LinearNodeEmbedding
@@ -1059,25 +1056,21 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     model.torch_dense = torchLinear(4, 6)
     model.mlp_dense = mlpLinear(4, 6)
     model.fully_connected = FullyConnectedNet([4, 6, 3], torch.nn.functional.silu)
-    model.equivariant = e3nnLinear(
-        "4x0e+4x1o", "6x0e+6x1o", use_matrix_weight=matrix_weight
-    )
+    model.equivariant = e3nnLinear("4x0e+4x1o", "6x0e+6x1o")
     model.element = e3nnElementLinear(
         "4x0e+4x1o",
         "6x0e+6x1o",
         num_elements=3,
-        use_matrix_weight=matrix_weight,
     )
     model.experts = e3nnMoEElementLinear(
         "4x0e+4x1o",
         "6x0e+6x1o",
         num_elements=3,
         num_experts=2,
-        use_matrix_weight=matrix_weight,
     )
     model.singletons = torch.nn.ModuleList(
         [
-            e3nnElementLinear(left, right, num_elements=3, use_matrix_weight="1")
+            e3nnElementLinear(left, right, num_elements=3)
             for left, right in (("1x0e", "4x0e"), ("4x0e", "1x0e"))
         ]
         + [
@@ -1086,7 +1079,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
                 "8x0e",
                 num_elements=3,
                 num_experts=2,
-                use_matrix_weight="1",
             )
         ]
     )
@@ -1109,13 +1101,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
         irreps_out="2x0e",
     )
     model.edge_head = EdgeReadOut("4x0e", "4x0e", "2x0e")
-    # Neutral module names ensure exclusion follows the owning module type.
-    for module in (
-        model.head,
-        model.edge_head,
-        model.node_update,
-    ):
-        switch_e3nn_weight_layout(module, "matrix")
     product_kwargs = dict(
         layer=0,
         num_layers=1,
@@ -1136,14 +1121,6 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     model.tace = AsymmetricContraction(**product_kwargs)
     model.nonlinear_product = FullyConnectedAsymmetricContraction(**product_kwargs)
     model.nonlinear_cartesian = NonlinearIctdACE(**product_kwargs)
-    for module in (
-        model.product,
-        model.mace,
-        model.tace,
-        model.nonlinear_product,
-        model.nonlinear_cartesian,
-    ):
-        switch_e3nn_weight_layout(module, "matrix" if matrix_weight == "1" else "flat")
     model.unknown_coefficients = torch.nn.Parameter(torch.ones(3, 4, 6))
     model.frozen = torch.nn.Parameter(torch.ones(4, 6), requires_grad=False)
 
@@ -1176,21 +1153,20 @@ def test_optimizer_semantic_muon_groups(matrix_weight, muon_mode):
     density_weight = model.density.edge_density.mlp[0].weight
     expected.add(id(density_weight))
     assert by_param[id(density_weight)]["weight_decay"] == 0.0
-    if matrix_weight == "1":
-        for module in (
-            model.equivariant,
-            model.product.linear,
-            model.mace.linear_up,
-            model.mace.linear,
-            model.tace.linear_up,
-            model.tace.linear,
-        ):
+    for module in (
+        model.equivariant,
+        model.product.linear,
+        model.mace.linear_up,
+        model.mace.linear,
+        model.tace.linear_up,
+        model.tace.linear,
+    ):
+        expected.update(id(p) for p in module.weight)
+    for module in (model.element, model.experts, *model.product.coefs):
+        expected.update(id(p) for p in module.weight)
+    for product in (model.nonlinear_product, model.nonlinear_cartesian):
+        for module in (product.linear_up, *product.coefs, product.linear):
             expected.update(id(p) for p in module.weight)
-        for module in (model.element, model.experts, *model.product.coefs):
-            expected.update(id(p) for p in module.weight)
-        for product in (model.nonlinear_product, model.nonlinear_cartesian):
-            for module in (product.linear_up, *product.coefs, product.linear):
-                expected.update(id(p) for p in module.weight)
     actual = {id(p) for group in groups if group["use_muon"] for p in group["params"]}
     names = {id(p): name for name, p in model.named_parameters()}
     assert {names[p] for p in actual} == {names[p] for p in expected}
@@ -1239,7 +1215,7 @@ def test_optimizer_eqx_parameter_roles(caplog):
     model = torch.nn.Module()
     model.product = UuuSymmetricContraction(original, backend="torch")
     model.norm = torch.nn.LayerNorm((4, 6))
-    model.o3_linear = o3.Linear("4x0e+4x1o", "6x0e+6x1o", biases=True)
+    model.o3_linear = eqx_o3.Linear("4x0e+4x1o", "6x0e+6x1o", biases=True)
     model.o3_product = eqx_o3.TensorProduct(
         "4x1o", "4x1o", "4x0e", [(0, 0, 0, "uuu", True)]
     )
@@ -1268,6 +1244,12 @@ def test_optimizer_eqx_parameter_roles(caplog):
     coefficients = {id(p) for p in model.product.parameters()}
     assert len(by_param) == len(list(model.parameters()))
     assert coefficients
+    coefficients.update(
+        id(weight)
+        for name, module in model.named_children()
+        if name.endswith("_linear")
+        for weight in module.weight
+    )
     for name, param in model.named_parameters():
         assert by_param[id(param)]["use_muon"] == (id(param) in coefficients), name
         expected_decay = (
@@ -1375,7 +1357,6 @@ def test_optimizer_shared_parameter_exclusions(excluded_first, alias_kind):
         excluded.weight = dense.weight
         excluded_name = "lookup"
     elif alias_kind == "readout":
-        from tace.models.linear import switch_e3nn_weight_layout
         from tace.models.spherical.readout import ScalarReadOut
 
         excluded = ScalarReadOut(
@@ -1389,7 +1370,6 @@ def test_optimizer_shared_parameter_exclusions(excluded_first, alias_kind):
             irreps_in="4x0e",
             irreps_out="4x0e",
         )
-        switch_e3nn_weight_layout(excluded, "matrix")
         excluded.linear1[0].weight[0] = dense.weight
         excluded_name = "energy_readout"
     else:
@@ -1737,6 +1717,57 @@ def test_hybrid_muon_cuda_graph(dtype, use_foreach):
     assert len(optimizer._graphs) == 2
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_hybrid_muon_capture_with_pin_memory_thread():
+    # A fresh process ensures pinning requests a new CUDA host allocation.
+    script = r"""
+from concurrent.futures import ThreadPoolExecutor
+
+import torch
+
+from tace.utils.optimizer.hybrid_muon import HybridMuonOptimizer
+
+torch.manual_seed(17)
+parameter = torch.nn.Parameter(torch.randn(4, 8, device="cuda"))
+reference = torch.nn.Parameter(parameter.detach().clone())
+optimizer = HybridMuonOptimizer([parameter])
+eager = HybridMuonOptimizer([reference])
+eager._graph_enabled = False
+step = optimizer._step_impl
+pinned = []
+
+with ThreadPoolExecutor(max_workers=1) as executor:
+    executor.submit(lambda: None).result()
+
+    def step_with_pin_memory(grad_map):
+        if grad_map is not None:
+            pinned.append(
+                executor.submit(torch.empty, 2**20, pin_memory=True).result(timeout=10)
+            )
+        return step(grad_map)
+
+    optimizer._step_impl = step_with_pin_memory
+    for index in range(5):
+        gradient = torch.sin(parameter.detach() + index)
+        parameter.grad = gradient
+        reference.grad = gradient.clone()
+        optimizer.step()
+        eager.step()
+        torch.testing.assert_close(parameter, reference, rtol=2e-6, atol=2e-6)
+
+assert len(optimizer._graphs) == 1
+assert len(pinned) == 1 and pinned[0].is_pinned()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("scale", [0.0, 1.0, 1e20, 1e30, float("inf"), float("nan")])
 def test_global_gradient_clipping(device, scale):
@@ -1854,7 +1885,7 @@ def test_muon_linear_matrices_are_independent(elements, experts):
     from tace.lightning.optimizer import get_optimizer_param_groups
     from tace.models.linear import e3nnElementLinear, e3nnLinear, e3nnMoEElementLinear
 
-    kwargs = {"use_matrix_weight": "1"}
+    kwargs = {}
     kind = e3nnLinear
     if elements is not None:
         kwargs["num_elements"] = elements
@@ -1904,7 +1935,7 @@ def test_oam_linear_keeps_optimizer_role():
     from tace.lightning.optimizer import get_optimizer_param_groups, get_parameter_roles
     from tace.models.linear import e3nnLinear
 
-    source = e3nnLinear("4x0e+4x1o", "8x0e+6x1o", use_matrix_weight="1")
+    source = e3nnLinear("4x0e+4x1o", "8x0e+6x1o")
     candidate = transplant(LinearMap, source)
     assert get_parameter_roles(source) == get_parameter_roles(candidate)
     for model in (source, candidate):

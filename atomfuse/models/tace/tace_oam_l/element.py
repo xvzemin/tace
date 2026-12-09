@@ -2,8 +2,9 @@
 
 import torch
 
+from equivariantx.nn.linear import flat_weights
 from equivariantx.ops.common.linear import contract
-from tace.models.linear import e3nnElementLinear
+from tace.models.linear import e3nnElementLinear, linear_weights
 from tace.utils.env import acceleration_enabled
 
 
@@ -123,7 +124,7 @@ class OAMLElementLinear(e3nnElementLinear):
         self.scalar_prefix = (
             self.bias is not None
             and bool(self._0e_slices)
-            and (self._0e_slices[-1].stop == self.bias.shape[-1])
+            and (self._0e_slices[-1].stop == self.bias.numel() // self.num_elements)
         )
         rev = tuple(
             (sy, sw, sx, co, ci, dim, scale)
@@ -147,26 +148,24 @@ class OAMLElementLinear(e3nnElementLinear):
         )
 
     def forward(self, x, node_type, groups=None):
+        trainable = any(weight.requires_grad for weight in self.weight)
         if (
             self.training
             and x.is_cuda
-            and not self.use_matrix_weight
             and self.scalar_prefix
-            and self.weight.requires_grad
+            and trainable
             and acceleration_enabled("eqx", kernel="linear")
         ):
-            value = self.eqx_linear(x, self.weight, node_type)
-            return _ScalarBias.apply(value, self.bias, node_type)
-        if not x.is_cuda or self.use_matrix_weight or self.weight.requires_grad:
+            value = self.eqx_linear(x, linear_weights(self), node_type)
+            return _ScalarBias.apply(
+                value, self.bias.reshape(self.num_elements, -1), node_type
+            )
+        if not x.is_cuda or trainable:
             return super().forward(x, node_type)
         rows, owners = (None, None) if groups is None else groups
-        out = _FrozenMap.apply(
-            x, self.weight, node_type, self.frozen_plan, rows, owners
-        )
+        weight = flat_weights(linear_weights(self), self.weight_shapes, x)
+        out = _FrozenMap.apply(x, weight, node_type, self.frozen_plan, rows, owners)
         if self.bias is not None:
-            out = (
-                out
-                + self.bias[node_type].index_select(-1, self._bias_index)
-                * self._bias_mask
-            )
+            bias = self.bias.reshape(self.num_elements, -1)[node_type]
+            out = out + bias.index_select(-1, self._bias_index) * self._bias_mask
         return out

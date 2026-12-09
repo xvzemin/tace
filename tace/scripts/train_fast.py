@@ -11,7 +11,6 @@ from tace.utils.cfg import training_cli
 
 FIXED_ENVIRONMENT = {
     "TACE_USE_COMPILE": "1",
-    "TACE_USE_MATRIX_WEIGHT": "1",
     "TACE_USE_EQX": "1",
 }
 

@@ -79,6 +79,7 @@ class SphericalTACE(torch.nn.Module):
         embedding_property=[],
         atomic_numbers=None,
         mlp_type: str = "mlp_v1",
+        sigma_reparam: bool = False,
         compile_backend: str = "inductor",
         _tece_oam_rra: bool = False,
         **kwargs,
@@ -373,6 +374,10 @@ class SphericalTACE(torch.nn.Module):
         from tace.utils.precision import configure_model_precision
 
         configure_model_precision(self, torch.get_default_dtype())
+        if cfg["sigma_reparam"]:
+            from ..sigma_reparam import enable_sigma_reparam
+
+            enable_sigma_reparam(self)
 
     def readout_fn(
         self,

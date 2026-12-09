@@ -12,7 +12,7 @@ from equivariantx import o3 as eqx_o3
 )
 def test_indexed_linear_disconnected(irreps_in, irreps_out):
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    linear = o3.Linear(
+    linear = eqx_o3.Linear(
         irreps_in, irreps_out, internal_weights=False, shared_weights=False
     )
     module = eqx_o3.ElementLinear(linear, backend="cuda")
@@ -21,6 +21,12 @@ def test_indexed_linear_disconnected(irreps_in, irreps_out):
     y = module(x, w, torch.tensor([0, 1, 0], device=device))
     assert y.shape == (3, linear.irreps_out.dim)
     assert not y.count_nonzero()
+    torch.testing.assert_close(
+        module(
+            x, tuple(linear.weight_views(w)), torch.tensor([0, 1, 0], device=device)
+        ),
+        y,
+    )
     for gradient in torch.autograd.grad(y.sum(), (x, w)):
         assert not gradient.count_nonzero()
 
@@ -126,3 +132,112 @@ def test_indexed_linear_capture(mode, experts, double_precision):
     graph.replay()
     for a, b in zip(actual, evaluate()):
         torch.testing.assert_close(a, b, atol=1e-10, rtol=1e-10)
+
+
+@pytest.mark.parametrize("weight_layout", ["list", "flat"])
+@pytest.mark.parametrize("normalization", ["element", "path"])
+@pytest.mark.parametrize("features", [False, True])
+@pytest.mark.parametrize("shared", [False, True])
+def test_linear_e3nn(weight_layout, normalization, features, shared, double_precision):
+    options = dict(
+        biases=[True, False, True, False],
+        instructions=[(0, 0), (1, 0), (2, 1), (1, 2), (0, 0)],
+        path_normalization=normalization,
+        internal_weights=shared,
+        shared_weights=shared,
+        **({"f_in": 2, "f_out": 3} if features else {}),
+    )
+    a, b = "2x0e+1x0e+3x1o", "3x0e+2x1o+1x0e+2x2e"
+    reference = o3.Linear(a, b, _optimize_einsums=False, **options)
+    actual = eqx_o3.Linear(a, b, weight_layout=weight_layout, **options)
+    actual.load_state_dict(reference.state_dict(), strict=True)
+    from equivariantx.nn.linear import weight_matrices
+
+    for count in (0, 4):
+        x = torch.randn(
+            count,
+            *((2,) if features else ()),
+            reference.irreps_in.dim,
+            requires_grad=True,
+        )
+        w = (
+            reference.weight
+            if shared
+            else torch.randn(
+                count,
+                *((2, 3) if features else ()),
+                reference.weight_numel,
+                requires_grad=True,
+            )
+        )
+        bias = (
+            reference.bias
+            if shared
+            else torch.randn(
+                *((3,) if features else ()), reference.bias_numel, requires_grad=True
+            )
+        )
+        expected = reference(x, w, bias)
+        for external in (w, weight_matrices(w, actual.weight_shapes)):
+            output = actual(x, external, bias)
+            torch.testing.assert_close(output, expected, atol=2e-12, rtol=2e-12)
+            for left, right in zip(
+                torch.autograd.grad(
+                    output.sin().sum(), (x, w, bias), create_graph=True
+                ),
+                torch.autograd.grad(
+                    expected.sin().sum(), (x, w, bias), create_graph=True
+                ),
+            ):
+                torch.testing.assert_close(left, right, atol=2e-11, rtol=2e-11)
+        if shared:
+            torch.testing.assert_close(actual(x), expected, atol=2e-12, rtol=2e-12)
+    other = eqx_o3.Linear(
+        a, b, weight_layout="flat" if weight_layout == "list" else "list", **options
+    )
+    other.load_state_dict(actual.state_dict(), strict=True)
+    if shared:
+        torch.testing.assert_close(other(x), actual(x), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "irreps_in,irreps_out",
+    [("", ""), ("", "2x0e"), ("2x1o", "2x0e"), ("0x0e+2x1o", "2x0e+0x1o")],
+)
+@pytest.mark.parametrize("internal", [False, True])
+def test_linear_disconnected(irreps_in, irreps_out, internal, double_precision):
+    linear = eqx_o3.Linear(irreps_in, irreps_out, internal_weights=internal)
+    flat = eqx_o3.Linear(
+        irreps_in, irreps_out, internal_weights=internal, weight_layout="flat"
+    )
+    flat.load_state_dict(linear.state_dict(), strict=True)
+    linear.load_state_dict(flat.state_dict(), strict=True)
+    x = torch.randn(3, linear.irreps_in.dim, requires_grad=True)
+    output = linear(x)
+    assert output.shape == (3, linear.irreps_out.dim)
+    assert not output.count_nonzero()
+    for gradient in torch.autograd.grad(output.sum(), (x, *linear.parameters())):
+        assert not gradient.count_nonzero()
+
+
+def test_linear_equivariance(double_precision):
+    layer = eqx_o3.Linear("2x0e+3x0o+2x1e+2x1o", "3x0e+2x0o+4x1e+1x1o", biases=True)
+    x = torch.randn(5, layer.irreps_in.dim)
+    for parity in (1, -1):
+        rotation = parity * o3.rand_matrix()
+        torch.testing.assert_close(
+            layer(x @ layer.irreps_in.D_from_matrix(rotation).T),
+            layer(x) @ layer.irreps_out.D_from_matrix(rotation).T,
+        )
+    if not hasattr(o3.Irrep("0e"), "t"):
+        return
+    layer = eqx_o3.Linear(
+        "2x0ee+3x0eo+2x1oe+2x1oo", "3x0ee+2x0eo+4x1oe+1x1oo", biases=True
+    )
+    before = torch.cat(
+        [torch.full((entry.dim,), entry.ir.t) for entry in layer.irreps_in]
+    )
+    after = torch.cat(
+        [torch.full((entry.dim,), entry.ir.t) for entry in layer.irreps_out]
+    )
+    torch.testing.assert_close(layer(x * before), layer(x) * after)

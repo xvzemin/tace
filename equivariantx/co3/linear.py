@@ -6,6 +6,7 @@ from typing import NamedTuple
 import torch
 
 from ..nn.element_linear import ElementLinear as ElementLinearBase
+from ..nn.linear import LinearWeights
 from ..o3.linear import MoEElementLinear as MoEElementLinearBase
 from ..ops import resolve_backend
 from ..ops.common.torch.linear import linear_layout
@@ -83,7 +84,7 @@ class Instruction(NamedTuple):
     path_weight: float
 
 
-class Linear(torch.nn.Module):
+class Linear(LinearWeights, torch.nn.Module):
     """Mix channels of identical irreps.
 
     Parameters
@@ -100,6 +101,9 @@ class Linear(torch.nn.Module):
         Add biases to invariant scalar outputs.
     path_normalization : {"element", "path"}, optional
         Normalize by input channel count or by incoming path count.
+    weight_layout : {"list", "flat"}, optional
+        Store one matrix per path (default), or a flat parameter tensor.
+        External weights accept either layout.
     project : bool, optional
         Project outputs onto their symmetric traceless subspaces.
     output_basis : {"cartesian", "spherical"}, optional
@@ -130,6 +134,7 @@ class Linear(torch.nn.Module):
         instructions=None,
         biases=False,
         path_normalization="element",
+        weight_layout="list",
         project=False,
         output_basis="cartesian",
         backend=None,
@@ -194,19 +199,11 @@ class Linear(torch.nn.Module):
         ]
         self.weight_numel = sum(math.prod(ins.path_shape) for ins in paths)
         self.bias_numel = sum(mul for (mul, _), b in zip(cartesian_out, biases) if b)
-        for name, size, zeros in (
-            ("weight", self.weight_numel, False),
-            ("bias", self.bias_numel, True),
-        ):
-            if self.internal_weights and size:
-                self.register_parameter(
-                    name,
-                    torch.nn.Parameter(
-                        torch.zeros(size) if zeros else torch.randn(size)
-                    ),
-                )
-            else:
-                self.register_buffer(name, torch.empty(0))
+        self.init_weights(weight_layout)
+        if self.internal_weights and self.bias_numel:
+            self.bias = torch.nn.Parameter(torch.zeros(self.bias_numel))
+        else:
+            self.register_buffer("bias", torch.empty(0))
         self.slices_in = self.irreps_in.slices()
         groups = [[] for _ in cartesian_out]
         offset, bias_offset = 0, 0
@@ -271,19 +268,23 @@ class Linear(torch.nn.Module):
         ----------
         features : torch.Tensor
             Cartesian features of shape (..., irreps_in.dim).
-        weight, bias : torch.Tensor, optional
-            External weights and biases with trailing sizes weight_numel and
-            bias_numel. Leading dimensions broadcast when shared_weights=False.
+        weight : torch.Tensor or sequence of torch.Tensor, optional
+            Flat coefficients ending in ``weight_numel`` or matrices in
+            non-bias instruction order. Unshared weights may carry leading
+            batch dimensions. Omit to use the internal parameters.
+        bias : torch.Tensor, optional
+            Biases ending in ``bias_numel``. Leading dimensions broadcast
+            when ``shared_weights=False``. Omit to use the internal parameters.
 
         Returns
         -------
         torch.Tensor
             Features of shape (..., irreps_out.dim) in the selected output basis.
         """
+        weight = self.get_weights(weight, features)
         validate_module_precision(self, (features, weight, bias))
         if features.shape[-1] != self.irreps_in.dim:
             raise ValueError("The feature dimension does not match irreps_in.")
-        weight = self.weight if weight is None else weight
         if bias is None:
             bias = self.bias if self.bias_numel else features.new_empty(0)
         if weight.shape[-1] != self.weight_numel or bias.shape[-1] != self.bias_numel:
@@ -295,28 +296,6 @@ class Linear(torch.nn.Module):
 
             return cuda_kernel.linear(self, features, weight, bias)
         return torch_kernel.linear(self, features, weight, bias)
-
-    def weight_view_for_instruction(self, instruction, weight=None):
-        """Return the channel-weight view for a weighted instruction."""
-        ins = self.instructions[instruction]
-        if ins.i_in < 0:
-            raise ValueError("Bias instructions do not have channel weights.")
-        weight = self.weight if weight is None else weight
-        offset = sum(
-            math.prod(x.path_shape)
-            for x in self.instructions[:instruction]
-            if x.i_in >= 0
-        )
-        return weight[..., offset : offset + math.prod(ins.path_shape)].reshape(
-            *weight.shape[:-1], *ins.path_shape
-        )
-
-    def weight_views(self, weight=None, yield_instruction=False):
-        """Iterate over weight views in instruction order."""
-        for i, ins in enumerate(self.instructions):
-            if ins.i_in >= 0:
-                view = self.weight_view_for_instruction(i, weight)
-                yield (i, ins, view) if yield_instruction else view
 
     def extra_repr(self):
         return f"{self.irreps_in} -> {self.irreps_out} | {self.weight_numel} weights, output_basis={self.output_basis}"

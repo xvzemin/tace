@@ -4,6 +4,7 @@ import torch
 
 from ..ops.precision import validate_module_precision
 from ..ops.torch.nn import element_linear as torch_kernel
+from .linear import flat_weights
 
 
 class ElementLinear(torch.nn.Module):
@@ -26,6 +27,9 @@ class ElementLinear(torch.nn.Module):
         self.input_dim = self.irreps_in.dim
         self.output_dim = self.irreps_out.dim
         self.weight_numel = linear.weight_numel
+        self.weight_shapes = tuple(
+            ins.path_shape for ins in linear.instructions if ins.i_in >= 0
+        )
         slices_in, slices_out = self.irreps_in.slices(), self.irreps_out.slices()
         self.paths = []
         offset = 0
@@ -72,11 +76,13 @@ class ElementLinear(torch.nn.Module):
         ----------
         features : torch.Tensor
             Features of shape ``(samples, irreps_in.dim)``.
-        weight : torch.Tensor
+        weight : torch.Tensor or sequence of torch.Tensor
             Shape ``(elements, weight_numel)`` in single mode or
             ``(source_elements, target_elements, weight_numel)`` in pair
             mode. Expert maps insert a ``num_experts`` axis before the last
-            axis. Each ordered element pair has independent weights.
+            axis. Alternatively supply one tensor per path, replacing the last
+            axis with ``(mul_in, mul_out)``. Each ordered element pair has
+            independent weights.
         node_type : torch.Tensor
             Int64 element indices of shape ``(samples,)``. In pair mode,
             these are source indices.
@@ -89,6 +95,8 @@ class ElementLinear(torch.nn.Module):
         torch.Tensor
             Features of shape ``(samples, irreps_out.dim)``.
         """
+        empty_paths = not self.weight_shapes and not isinstance(weight, torch.Tensor)
+        weight = flat_weights(weight, self.weight_shapes, features)
         validate_module_precision(self, (features, weight, node_type, target_type))
         if features.ndim != 2 or features.shape[1] != self.input_dim:
             raise ValueError("Features must have shape (samples, irreps_in.dim).")
@@ -105,6 +113,12 @@ class ElementLinear(torch.nn.Module):
                 raise ValueError(
                     "Element indices and features must share their device."
                 )
+        if empty_paths:
+            result = (
+                features.new_zeros((features.shape[0], self.output_dim))
+                + features[:, :0].sum()
+            )
+            return result if self.projection is None else self.projection(result)
         axes = 2 if pair else 1
         shape = (self.num_experts, self.weight_numel)
         if weight.ndim == axes + 1 and self.num_experts == 1:

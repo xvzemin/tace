@@ -27,6 +27,7 @@ DEFAULT_MODEL_CONFIG = {
     "num_layers": 2,
     "max_neighbors": None,
     "mlp_type": "mlp_v1",
+    "sigma_reparam": False,
     "target_property": ["energy", "forces"],
     "embedding_property": [],
     "fidelity": {
@@ -305,6 +306,8 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
 
     if cfg["mlp_type"] not in MLP:
         raise ValueError("mlp_type must be 'mlp_v1' or 'mlp_v2'.")
+    if not isinstance(cfg["sigma_reparam"], bool):
+        raise TypeError("sigma_reparam must be a boolean.")
     norm = cfg["layer_norm"]
     for key in ("pre_norm_type", "final_norm_type"):
         if norm[key] is not None and norm[key] not in NORMALIZATIONS:

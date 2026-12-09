@@ -6,6 +6,7 @@
 import logging
 import weakref
 
+import torch
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.trainer.states import TrainerFn
 
@@ -102,15 +103,28 @@ class EMACallback(Callback):
         self.initialize(pl_module)
         self.ema.store()
         self.ema.copy_to()
+        from tace.models.sigma_reparam import SigmaReparam, update_sigma_reparam
+
+        self.spectral_state = [
+            (buffer, buffer.clone())
+            for layer in pl_module.model.modules()
+            if isinstance(layer, SigmaReparam)
+            for buffer in layer.buffers()
+        ]
+        update_sigma_reparam(pl_module.model, SigmaReparam.initial_iterations)
 
     def on_validation_end(self, trainer, pl_module):
         self.ema.restore()
+        with torch.no_grad():
+            for buffer, value in self.spectral_state:
+                buffer.copy_(value)
+        self.spectral_state = []
 
     def on_test_start(self, trainer, pl_module):
         self.on_validation_start(trainer, pl_module)
 
     def on_test_end(self, trainer, pl_module):
-        self.ema.restore()
+        self.on_validation_end(trainer, pl_module)
 
     def on_save_checkpoint(self, trainer, pl_module, checkpoint):
         if self.ema:

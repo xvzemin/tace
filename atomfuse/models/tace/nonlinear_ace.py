@@ -258,13 +258,20 @@ def build(module):
 
 def run(module, features, node_type):
     """Execute the cached expression without registering duplicate parameters."""
+    from tace.models.linear import linear_weights
+
     inputs = [features]
     for path in module.eqx_bindings:
-        value = module
-        for name in path:
-            value = getattr(value, name)
+        owner = module
+        for name in path[:-1]:
+            owner = getattr(owner, name)
+        value = getattr(owner, path[-1])
         rows = module.num_elements if path[0] == "coefs" and not module.agnostic else 1
-        if isinstance(value, torch.nn.ParameterList):
+        if path[-1] == "weight" and hasattr(owner, "sigma_reparam"):
+            value = torch.cat(
+                [part.reshape(rows, -1) for part in linear_weights(owner)], dim=-1
+            )
+        elif isinstance(value, torch.nn.ParameterList):
             value = torch.cat([part.reshape(rows, -1) for part in value], dim=-1)
         inputs.append(value.reshape(rows, -1))
     if module.agnostic:

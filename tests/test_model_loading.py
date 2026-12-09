@@ -21,7 +21,6 @@ from tace.lightning import convert_cgtp, create_model, export_tace, load_tace
 from tace.lightning.lit_model import LightningWrapperModel, _load_model_state_dict
 from tace.models.adapter import TensorModel
 from tace.models.blocks import ScaleShift
-from tace.models.linear import switch_e3nn_weight_layout
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 from tace.models.spherical.prod import PRODUCT
 from tace.models.spherical.tace import SphericalTACE
@@ -141,7 +140,6 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         "bilinear",
         "correlation3",
         "nl_cgtp",
-        "matrix",
         "normalization",
     ],
 )
@@ -168,7 +166,6 @@ def test_native_cartesian_model(
     )
     config["atomic_basis"].update(type=interaction, edge_nonlinear="gate")
     if interaction in (
-        "matrix",
         "normalization",
         "nl_cgtp",
     ):
@@ -245,8 +242,6 @@ def test_native_cartesian_model(
     config["radial_basis"]["apply_cutoff"] = False
     config["scale_shift"]["enable"] = False
     reference = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
-    if interaction == "matrix":
-        switch_e3nn_weight_layout(reference, "matrix")
     if fused:
         monkeypatch.setenv("TACE_USE_EQX", "1")
     module = convert_basis(reference)
@@ -1757,12 +1752,11 @@ def test_checkpoint_precision(precision_model, tmp_path, dtype):
     assert_model_precision(loaded, expected_dtype)
 
 
-@pytest.mark.parametrize("matrix", [False, True])
-def test_checkpoint_ema_weight_layout(precision_model, tmp_path, monkeypatch, matrix):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_checkpoint_ema_weight_layout(precision_model, tmp_path, legacy):
     from tace.utils.ema import ExponentialMovingAverage
 
     model = precision_model
-    switch_e3nn_weight_layout(model, "matrix" if matrix else "flat")
     ema = ExponentialMovingAverage(model.parameters(), decay=0.99)
     for index, value in enumerate(ema.shadow_params):
         value.add_(0.001 * (index + 1))
@@ -1771,19 +1765,40 @@ def test_checkpoint_ema_weight_layout(precision_model, tmp_path, monkeypatch, ma
     save_checkpoint(model, path)
     checkpoint = torch.load(path, weights_only=False)
     checkpoint["ema_state_dict"] = ema.state_dict()
+    if legacy:
+        from tace.models.linear import IrrepLinear
+        from tests.testing import legacy_linear_state_dict
+
+        state = legacy_linear_state_dict(model)
+        averaged = deepcopy(model)
+        with torch.no_grad():
+            for name, value in averaged.named_parameters():
+                value.copy_(expected[name])
+        ema_state = legacy_linear_state_dict(averaged)
+        names = set(expected)
+        names.update(
+            f"{name}.weight"
+            for name, module in model.named_modules()
+            if isinstance(module, IrrepLinear) and module.internal_weights
+        )
+        checkpoint["state_dict"] = {
+            "model." + key: value for key, value in state.items()
+        }
+        checkpoint["ema_state_dict"]["shadow_params"] = [
+            ema_state[name] for name in state if name in names
+        ]
+
     torch.save(checkpoint, path)
     device = next(model.parameters()).device
 
-    for use_matrix_weight in (False, True):
-        monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", str(int(use_matrix_weight)))
-        loaded = load_tace(path, device=device, use_ema=True)
-        actual = dict(loaded.named_parameters())
-        assert actual.keys() == expected.keys()
-        for name, value in actual.items():
-            torch.testing.assert_close(value, expected[name], rtol=0, atol=0, msg=name)
-        buffers = dict(loaded.named_buffers())
-        for name, value in model.named_buffers():
-            torch.testing.assert_close(buffers[name], value, rtol=0, atol=0, msg=name)
+    loaded = load_tace(path, device=device, use_ema=True)
+    actual = dict(loaded.named_parameters())
+    assert actual.keys() == expected.keys()
+    for name, value in actual.items():
+        torch.testing.assert_close(value, expected[name], rtol=0, atol=0, msg=name)
+    buffers = dict(loaded.named_buffers())
+    for name, value in model.named_buffers():
+        torch.testing.assert_close(buffers[name], value, rtol=0, atol=0, msg=name)
 
     with torch.no_grad():
         for name, value in model.named_parameters():
@@ -1904,7 +1919,6 @@ def test_graph_precision_independent_of_network(dtype):
 
 def make_model(
     interaction="cgtp",
-    matrix=False,
     *,
     mlp_type="mlp_v1",
     edge_embedding=None,
@@ -1974,8 +1988,6 @@ def make_model(
         for fidelity in range(2)
     ]
     model = create_model(config, statistics, ["energy", "forces", "stress"], [])
-    if matrix:
-        switch_e3nn_weight_layout(model, "matrix")
     return configure_model_precision(model, torch.float64, device=DEVICE).eval()
 
 
@@ -2504,9 +2516,12 @@ def test_new_element_initialization(double_precision):
                 rtol=0,
             )
         elif hasattr(module, "num_elements") and hasattr(module, "weight"):
-            torch.testing.assert_close(
-                module.weight[1], original.weight[1], atol=0, rtol=0
-            )
+            weights = module.weight
+            targets = original.weight
+            if not isinstance(weights, torch.nn.ParameterList):
+                weights, targets = (weights,), (targets,)
+            for weight, target in zip(weights, targets):
+                torch.testing.assert_close(weight[1], target[1], atol=0, rtol=0)
     assert torch.equal(
         selected.readout_fn.atomic_energy_layer.atomic_energy[:, 1],
         torch.zeros(2, device=DEVICE),
@@ -2614,15 +2629,6 @@ def test_interaction_product_bias(
     expected, actual = evaluate(reference), evaluate(model)
     for key in ("energy", "forces", "stress"):
         torch.testing.assert_close(actual[key], expected[key])
-
-
-def test_matrix_weights(double_precision):
-    model = make_model(matrix=True)
-    selected = select_elements(model, [1, 8])
-    actual = evaluate(selected)
-    for key, value in evaluate(model).items():
-        if isinstance(value, torch.Tensor):
-            torch.testing.assert_close(actual[key], value, atol=1e-10, rtol=1e-10)
 
 
 @pytest.mark.parametrize("elements", [[], ["Unknown"], [0], [119], [1, "H"]])

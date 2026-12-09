@@ -41,7 +41,6 @@ misc:
     # U-shift applies to train/valid/test labels; statistics and filters use raw labels.
     # DeNS augmentation and noise prediction run only during training.
   # Set import-time/runtime options in the shell before starting Python:
-  # export TACE_USE_MATRIX_WEIGHT=1 # default 0; matrix-shaped Linear weights for e.g. Muon
   # export CUDA_VISIBLE_DEVICES=0,1 # visible GPUs and their order; unset exposes available GPUs
   # export OMP_NUM_THREADS=4 # example CPU threads per process; account for all ranks
   # export MAX_JOBS=16 # EQX compiler pool defaults to min(16, CPU count)
@@ -265,7 +264,6 @@ optimizer:
   # precondition_1d: false
   # normalize_gradient: false
 
-  # # You must `export TACE_USE_MATRIX_WEIGHT=1` before use this optimizer
   # _target_: tace.utils.optimizer.HybridMuonOptimizer
   # lr: 1e-3
   # weight_decay: 1e-8
@@ -395,6 +393,7 @@ model:
     num_channel: 48 # multiplicity per irrep; larger widths increase compute and memory
     parity: null # null: natural + target/embedding irreps; false: natural only; true: all reachable O(3) parity
     mlp_type: mlp_v2 # [mlp_v1, mlp_v2]; shared by all scalar MLPs in the model
+    sigma_reparam: false # learned spectral scaling of linear weights
 
     radial_basis:
       radial_basis: j0   # [j0, j1, j2, ..., jn, gaussian, spb, ejn]

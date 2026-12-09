@@ -239,7 +239,7 @@ class UvTensorProductConv(CartesianConvolution):
         return tuple(
             value
             for layer in (self.up, *(block[0] for block in self.hidden), self.down)
-            for value in (layer.weight, layer.bias)
+            for value in (layer.get_weights(), layer.bias)
         )
 
     def local_program(self, p, source, maps, weights, slot):
@@ -299,10 +299,14 @@ class UvTensorProductConv(CartesianConvolution):
                 (pair.unflatten(-1, (mul, ir.dim)) * w[..., None]).flatten(-2)
             )
         value = torch_linear.linear(
-            self.up, torch.cat(values, -1), self.up.weight, self.up.bias
+            self.up, torch.cat(values, -1), self.up.get_weights(), self.up.bias
         )
         value = torch_gate.evaluate(self.gate, value)
         for linear, act in self.hidden:
-            value = torch_linear.linear(linear, value, linear.weight, linear.bias)
+            value = torch_linear.linear(
+                linear, value, linear.get_weights(), linear.bias
+            )
             value = torch_gate.evaluate(act, value)
-        return torch_linear.linear(self.down, value, self.down.weight, self.down.bias)
+        return torch_linear.linear(
+            self.down, value, self.down.get_weights(), self.down.bias
+        )

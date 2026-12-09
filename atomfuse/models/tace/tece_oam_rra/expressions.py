@@ -186,11 +186,10 @@ def build(
     descriptions = {entry[0]: entry[1:] for entry in linears}
 
     def linear(name, features):
-        weight_slot, bias_slot, _, _, paths = descriptions[name]
-        weight = values[8 + weight_slot]
+        bias_slot, paths = descriptions[name]
         outputs, start_bias = [], 0
-        for start, dim, ni, no, offset, scale in paths:
-            matrix = program.scale(program.slice(weight, offset, ni * no), scale)
+        for start, dim, ni, no, weight_slot, scale in paths:
+            matrix = program.scale(values[8 + weight_slot], scale)
             result = program.matmul(
                 program.slice(features, start, dim * ni), matrix, dim, ni, no
             )

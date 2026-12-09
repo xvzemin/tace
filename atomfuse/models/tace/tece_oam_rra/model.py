@@ -103,6 +103,7 @@ class OrderLinear(torch.nn.Module):
     def __init__(self, linear):
         super().__init__()
         self.weight = linear.weight
+        self.weight_shapes = linear.weight_shapes
         self.bias = linear.bias
         self.irreps_out = linear.irreps_out
         self.paths = []
@@ -118,9 +119,8 @@ class OrderLinear(torch.nn.Module):
 
     def forward(self, x):
         outputs = []
-        for start, dim, ni, no, offset, scale in self.paths:
+        for (start, dim, ni, no, offset, scale), weight in zip(self.paths, self.weight):
             source = x[:, start : start + dim * ni].reshape(-1, ni)
-            weight = self.weight[offset : offset + ni * no].reshape(ni, no)
             bias = self.bias if dim == 1 and self.bias.numel() else None
             product = torch.nn.functional.linear(source, (weight * scale).T, bias)
             outputs.append(product.reshape(x.shape[0], dim * no))

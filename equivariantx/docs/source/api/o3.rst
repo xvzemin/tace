@@ -8,6 +8,15 @@ Representations use ``e3nn.o3.Irreps``; features use flattened ``mul_ir`` layout
 Linear maps
 -----------
 
+``Linear`` stores one channel matrix per path by default. Use
+``weight_layout="flat"`` for a single coefficient tensor. External weights
+accept either layout; :meth:`equivariantx.o3.Linear.weight_views` exposes the
+matrices in instruction order. O(3) state loading converts between layouts,
+including e3nn's flat weights.
+
+.. autoclass:: equivariantx.o3.Linear
+   :members: forward, weight_views, weight_view_for_instruction
+
 .. autoclass:: equivariantx.o3.ElementLinear
    :members: forward
 

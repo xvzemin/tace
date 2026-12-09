@@ -1853,10 +1853,12 @@ class HybridMuonOptimizer(Optimizer):
                 )
             torch.cuda.synchronize(device)
             graph = torch.cuda.CUDAGraph()
+            # DataLoader pinning allocates independently of the static optimizer tensors.
             with torch.cuda.graph(
                 graph,
                 pool=self._graph_pool,
                 stream=self._graph_capture_stream,
+                capture_error_mode="thread_local",
             ):
                 self._step_impl(grad_map)
 

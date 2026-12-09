@@ -625,7 +625,7 @@ def test_uv_o2_transverse(
             weights,
             cutoff,
             *((extra,) if magnetic else ()),
-        ) + tuple(p for p in parameters if p.requires_grad)
+        ) + tuple(p for module in linears for p in module.parameters())
         frames = [(conv, wigner, inverse), (conv, None, None)]
         if backend == "torch" and device == "cuda" and not reference:
             frames.append((conv, rotation.forward_packed(vectors), None))
@@ -734,13 +734,13 @@ def test_uv_o2_transverse_compile(backend, geometry, double_precision):
         )
         cutoff = torch.rand(edges, 1, device="cuda", requires_grad=True)
         index = torch.randint(max(1, nodes), (2, edges), device="cuda")
-        args = x, vectors, weights, cutoff, up.weight, down.weight, index
+        args = x, vectors, weights, cutoff, tuple(up.weight), tuple(down.weight), index
         actual, expected = compiled(*args), evaluate(*args)
         torch.testing.assert_close(actual, expected, atol=2e-11, rtol=2e-10)
         gradients = [
             torch.autograd.grad(
                 result.square().sum(),
-                (x, vectors, weights, up.weight, down.weight),
+                (x, vectors, weights, *up.weight, *down.weight),
             )
             for result in (actual, expected)
         ]
@@ -763,7 +763,7 @@ def test_uv_o2_transverse_compile(backend, geometry, double_precision):
                 forces = -torch.autograd.grad(energy, vectors, create_graph=True)[0]
                 return energy, forces
 
-            inputs = x, vectors, weights, cutoff, up.weight, down.weight
+            inputs = x, vectors, weights, cutoff, tuple(up.weight), tuple(down.weight)
             graph = make_fx(energy_forces)(*inputs)
             # This function has no intentional detach. make_fx inserts
             # detaches for saved activation outputs; remove them before
@@ -783,7 +783,7 @@ def test_uv_o2_transverse_compile(backend, geometry, double_precision):
                 torch.testing.assert_close(a, b, atol=2e-9, rtol=2e-9)
             gradients = [
                 torch.autograd.grad(
-                    energy + forces.square().sum(), (weights, up.weight, down.weight)
+                    energy + forces.square().sum(), (weights, *up.weight, *down.weight)
                 )
                 for energy, forces in (actual, expected)
             ]
@@ -908,11 +908,11 @@ def test_radial_projection(backend, radial_mode, width, monkeypatch, double_prec
         None,
         None,
         cutoff,
-        parameters,
+        (up.get_weights(), up.bias, down.get_weights(), down.bias),
         vectors=vectors,
     )
     torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
-    variables = x, vectors, radial, up.weight, down.weight, *network.parameters()
+    variables = x, vectors, radial, *up.weight, *down.weight, *network.parameters()
     for _ in range(3):
         seed = torch.randn_like(actual) * 0.1
         gradients = [

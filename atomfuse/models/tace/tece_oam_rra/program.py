@@ -46,20 +46,15 @@ def metadata(module):
                 linear._input_slices[ins.i_in].start,
                 linear.irreps_out[ins.i_out].ir.dim,
                 *ins.path_shape,
-                offset,
+                names.index(f"{name}.weight.{index}"),
                 ins.path_weight,
             )
-            for ins, (offset, _) in zip(
-                linear._weight_instructions, linear._weight_offsets
-            )
+            for index, ins in enumerate(linear._weight_instructions)
         )
         linears.append(
             (
                 name,
-                names.index(name + ".weight"),
                 names.index(name + ".bias") if linear.bias_numel else None,
-                linear.weight_numel,
-                linear.bias_numel,
                 paths,
             )
         )

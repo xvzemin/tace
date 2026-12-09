@@ -340,6 +340,12 @@ class LightningWrapperModel(L.LightningModule):
         else:
             self.sync_dist = False
 
+    def update_spectral_state(self, optimizer, args, kwargs):
+        """Advance spectral vectors after the complete optimizer update."""
+        from tace.models.sigma_reparam import update_sigma_reparam
+
+        update_sigma_reparam(self.model)
+
     def configure_optimizers(self, *, shard_muon: bool = False):
         """Build the optimizer and attach its scheduler after optional sharding."""
         from tace.utils.optimizer import HybridMuonOptimizer
@@ -385,6 +391,10 @@ class LightningWrapperModel(L.LightningModule):
                 params=param_groups,
                 **optimizer_cfg,
             )
+        from tace.models.sigma_reparam import SigmaReparam
+
+        if any(isinstance(layer, SigmaReparam) for layer in self.model.modules()):
+            optimizer.register_step_post_hook(self.update_spectral_state)
         if "scheduler" not in self.cfg:
             return {"optimizer": optimizer}
 
@@ -470,15 +480,31 @@ class LightningWrapperModel(L.LightningModule):
         )
         if bool(use_ema) and "ema_state_dict" in checkpoint:
             ema_params = checkpoint["ema_state_dict"]["shadow_params"]
-            parameters = dict(model.named_parameters())
-            # Layout conversion can reorder weight and bias; use the saved order.
+            parameters = set(dict(model.named_parameters()))
+            from tace.models.linear import IrrepLinear
+
+            parameters.update(
+                f"{name}.weight" if name else "weight"
+                for name, module in model.named_modules()
+                if isinstance(module, IrrepLinear) and module.internal_weights
+            )
+            # Use checkpoint order before splitting legacy O(3) matrices.
+            ema_state = dict(state_dict)
             names = (name for name in state_dict if name in parameters)
-            with torch.no_grad():
-                for name, value in zip(names, ema_params, strict=True):
-                    parameter = parameters[name]
-                    if parameter.shape != value.shape:
-                        raise ValueError(f"EMA parameter shape mismatch for {name}")
-                    parameter.copy_(value)
+            for name, value in zip(names, ema_params, strict=True):
+                if state_dict[name].shape != value.shape:
+                    raise ValueError(f"EMA parameter shape mismatch for {name}")
+                ema_state[name] = value
+            _load_model_state_dict(
+                model,
+                ema_state,
+                strict=strict,
+                rebuild_constants=model_dtype != checkpoint_dtype,
+            )
+
+            from tace.models.sigma_reparam import SigmaReparam, update_sigma_reparam
+
+            update_sigma_reparam(model, SigmaReparam.initial_iterations)
 
         return configure_model_precision(model, model_dtype, device=map_location)
 
@@ -525,15 +551,6 @@ def _load_model_state_dict(
     rebuild_constants: bool,
 ) -> None:
     """Load model state, rebuilding angular coupling constants when changing dtype."""
-    from tace.models.linear import switch_e3nn_weight_layout
-
-    for name, module in model.named_modules():
-        if hasattr(module, "use_matrix_weight"):
-            prefix = name + "." if name else ""
-            if prefix + "weight.0" in state_dict:
-                switch_e3nn_weight_layout(module, "matrix")
-            elif prefix + "weight" in state_dict:
-                switch_e3nn_weight_layout(module, "flat")
     if rebuild_constants:
         state_dict = copy.copy(state_dict)
         for name, value in model.named_buffers(remove_duplicate=False):

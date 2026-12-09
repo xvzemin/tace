@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 import torch
 from e3nn import o3
 
+from equivariantx.nn.linear import flat_weights
 from equivariantx.o3 import (
     ContractionInstruction,
     GauntTensorProduct,
@@ -20,7 +21,7 @@ from equivariantx.o3.generalized import HornerContraction
 from equivariantx.ops import config as eqx_config
 from tace.utils.env import acceleration_enabled, eqx_backend
 
-from ..linear import e3nnElementLinear, e3nnLinear, has_lora
+from ..linear import e3nnElementLinear, e3nnLinear, has_lora, linear_weights
 from ..mlp import ACTIVATION
 from .base import Product
 from .fused import UuuSymmetricContraction, UuuTensorProduct
@@ -395,15 +396,10 @@ class FullyConnectedSymmetricContraction(PathProduct):
         ):
             weights = []
             for coef in self.coefs:
-                if coef.use_matrix_weight:
-                    rows = 1 if self.agnostic else self.num_elements
-                    weight = torch.cat(
-                        [w.reshape(rows, -1) for w in coef.weight], dim=-1
-                    )
-                else:
-                    weight = coef.weight.reshape(
-                        1 if self.agnostic else self.num_elements, -1
-                    )
+                rows = 1 if self.agnostic else self.num_elements
+                weight = flat_weights(
+                    linear_weights(coef), coef.weight_shapes, node_feats
+                ).reshape(rows, -1)
                 weights.append(weight)
             types = (
                 torch.zeros(

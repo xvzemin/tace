@@ -67,6 +67,8 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
     unnormalized = OmegaConf.create(original)
     del unnormalized.model.config.layer_norm
     assert train_fast.select_schedule(unnormalized) == "oam_v2"
+    unnormalized.model.config.sigma_reparam = True
+    assert train_fast.select_schedule(unnormalized) == "oam_v2"
     les = OmegaConf.create(original)
     OmegaConf.update(les, "model.config.long_range.les.enable", True, force_add=True)
     assert train_fast.select_schedule(les) == "oam_v2"
@@ -90,6 +92,7 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
         ("model.config.atomic_basis.type", "uv_o2"),
         ("model.config.num_layers", 0),
         ("model.config.num_channel", 0),
+        ("model.config.sigma_reparam", "true"),
         ("model.config.radial_basis.radial_basis", "j0"),
         ("model.config.radial_basis.bias", 0),
         ("model.config.resnet.use_first_resnet", 1),
@@ -451,7 +454,7 @@ def fit(cfg, module_type, *, fast):
     import torch._inductor.config as inductor
     assert fast and module_type.__name__ == 'OAMLightningModule'
     assert cfg.channels == 12 and cfg.trainer.accelerator == 'cuda' and cfg.trainer.devices == 'auto'
-    assert os.environ['TACE_USE_MATRIX_WEIGHT'] == '1' and os.environ['TACE_MATMUL_PRECISION'] == 'tf32'
+    assert os.environ['TACE_MATMUL_PRECISION'] == 'tf32'
     assert inductor.compile_threads == 12
     print('captured OAM-v2')
 stub = ModuleType('tace.scripts.train')

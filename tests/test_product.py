@@ -468,17 +468,11 @@ def test_internal_eqx_selection(monkeypatch, master, conv, product, expected):
 
 @pytest.mark.parametrize("correlation", [2, 3, 4])
 @pytest.mark.parametrize("agnostic", [False, True])
-@pytest.mark.parametrize("matrix_weight", ["0", "1"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_fused_ace(monkeypatch, correlation, agnostic, matrix_weight, device):
+def test_fused_ace(monkeypatch, correlation, agnostic, device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
-    import tace.models.spherical.prod as prod
 
-    for name in ("e3nnLinear", "e3nnElementLinear"):
-        monkeypatch.setattr(
-            prod, name, partial(getattr(prod, name), use_matrix_weight=matrix_weight)
-        )
     kwargs = dict(
         layer=0,
         num_layers=1,
@@ -540,9 +534,8 @@ def test_fused_ace(monkeypatch, correlation, agnostic, matrix_weight, device):
 
 
 @pytest.mark.parametrize("moe", [False, True])
-@pytest.mark.parametrize("matrix_weight", ["0", "1"])
 @pytest.mark.parametrize("num_nodes", [0, 5])
-def test_element_linear_indexed(moe, matrix_weight, num_nodes):
+def test_element_linear_indexed(moe, num_nodes):
     """Indexed and expanded element weights preserve derivatives."""
     cls = e3nnMoEElementLinear if moe else e3nnElementLinear
     module = cls(
@@ -550,7 +543,6 @@ def test_element_linear_indexed(moe, matrix_weight, num_nodes):
         "6x0e+2x1o",
         num_elements=3,
         bias=True,
-        use_matrix_weight=matrix_weight,
         **({"num_experts": 2} if moe else {}),
     )
     assert module.torch_linear.backend == "torch"
@@ -899,13 +891,10 @@ def test_native_full_model_trains_on_cpu(
     torch.testing.assert_close(step(True), expected, rtol=1e-6, atol=1e-8)
 
 
-@pytest.mark.parametrize("matrix_weight", [False, True])
 @pytest.mark.parametrize("correlation", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("compiled_training", [False, True])
-def test_nonlinear_product(
-    monkeypatch, matrix_weight, correlation, dtype, compiled_training
-):
+def test_nonlinear_product(monkeypatch, correlation, dtype, compiled_training):
     from equivariantx.ops.common.cuda import graph
     from tace.models.linear import e3nnLinear
 
@@ -916,7 +905,6 @@ def test_nonlinear_product(
     torch.set_default_dtype(dtype)
     cls = PRODUCT["nl_cgtp"]
     monkeypatch.setenv("TACE_USE_COMPILE", "1" if compiled_training else "0")
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1" if matrix_weight else "0")
     kwargs = dict(
         layer=0,
         num_layers=2,
@@ -1034,7 +1022,7 @@ def test_nonlinear_product(
     assert all(
         gradient is None or not gradient.count_nonzero() for gradient in empty_gradients
     )
-    if correlation == 2 and matrix_weight:
+    if correlation == 2:
         compiled = torch.compile(module, backend="aot_eager", fullgraph=True)
         actual = compiled(x, types, None, batch)
         torch.testing.assert_close(actual, values[0], atol=tolerance, rtol=tolerance)
@@ -1054,7 +1042,7 @@ def test_nonlinear_product(
             atol=tolerance,
             rtol=tolerance,
         )
-    if correlation == 3 and matrix_weight and dtype == torch.float64 and x.is_cuda:
+    if correlation == 3 and dtype == torch.float64 and x.is_cuda:
         import equivariantx.ops.common.cuda.execution as execution
 
         with monkeypatch.context() as patch:
@@ -1080,16 +1068,14 @@ def test_nonlinear_product(
 
 
 @pytest.mark.parametrize("correlation", [1, 2, 3])
-@pytest.mark.parametrize("matrix_weight", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_nonlinear_ictd_product(monkeypatch, correlation, matrix_weight, dtype):
+def test_nonlinear_ictd_product(monkeypatch, correlation, dtype):
     from equivariantx import co3
     from tace.models.cartesian.layers import cartesian_modules
     from tace.models.cartesian.prod import NonlinearIctdACE
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.set_default_dtype(dtype)
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1" if matrix_weight else "0")
     kwargs = dict(
         layer=0,
         num_layers=2,
@@ -1120,7 +1106,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, matrix_weight, dtype):
     with torch.no_grad():
         for name, parameter in module.named_parameters():
             parameter.copy_(parameters[name])
-    if correlation == 2 and matrix_weight and dtype == torch.float64:
+    if correlation == 2 and dtype == torch.float64:
         converted = deepcopy(reference).cpu()
         original = dict(converted.named_parameters(remove_duplicate=False))
         converted.eqx_products = ("stale spherical channel rows",)
@@ -1186,7 +1172,7 @@ def test_nonlinear_ictd_product(monkeypatch, correlation, matrix_weight, dtype):
     assert all(
         gradient is None or not gradient.count_nonzero() for gradient in empty_gradients
     )
-    if correlation == 2 and matrix_weight:
+    if correlation == 2:
         compiled = torch.compile(module, backend="aot_eager", fullgraph=True)
         output = to_spherical(compiled(to_cartesian(x), types, None, batch))
         torch.testing.assert_close(
@@ -2152,13 +2138,11 @@ def test_tece_expert_policy():
     assert not BilinearMoEACE.matches_stack([INTERACTION["cgtp"]] * 8, 64, 4, 4)
 
 
-@pytest.mark.parametrize("matrix", ["0", "1"])
 @pytest.mark.parametrize(
     "product,agnostic",
     [(BilinearACE, False), (BilinearMoEACE, False), (BilinearACE, True)],
 )
-def test_bilinear_product_integration(monkeypatch, matrix, product, agnostic):
-    from tace.models.linear import switch_e3nn_weight_layout
+def test_bilinear_product_integration(monkeypatch, product, agnostic):
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -2184,7 +2168,7 @@ def test_bilinear_product_integration(monkeypatch, matrix, product, agnostic):
             .double()
             .to(device)
         )
-        return switch_e3nn_weight_layout(layer, "matrix" if matrix == "1" else "flat")
+        return layer
 
     model, reference = build(True), build(False)
     if product is BilinearMoEACE:

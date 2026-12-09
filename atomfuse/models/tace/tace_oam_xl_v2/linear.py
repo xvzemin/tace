@@ -125,7 +125,9 @@ linear_contract.register_autograd(linear_backward, setup_context=linear_context)
 
 def irrep_linear(module, inputs):
     """Evaluate a validated one-to-one irrep map with live ParameterList weights."""
-    weights = list(module.weight)
+    from tace.models.linear import linear_weights
+
+    weights = list(linear_weights(module))
     slices_in, slices_out = module.irreps_in.slices(), module.irreps_out.slices()
     paths = []
     for ins in module.linear.instructions:

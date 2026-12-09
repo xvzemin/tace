@@ -79,7 +79,7 @@ class _QuadraticACE(FullyConnectedSymmetricContraction):
             and not self.training
             and features.is_cuda
             and not self.scalar_norms
-            and not self.coefs[1].weight.requires_grad
+            and not any(weight.requires_grad for weight in self.coefs[1].weight)
         )
         if tiled:
             from .product import frozen_quadratic

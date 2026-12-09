@@ -680,16 +680,26 @@ def test_simple_ddp_gloo_state_unused_and_accumulation(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "backend,device", [("eager", "cpu"), ("inductor", "cpu"), ("inductor", "cuda")]
+    "backend,device,sigma_reparam",
+    [
+        ("eager", "cpu", False),
+        ("inductor", "cpu", False),
+        ("inductor", "cuda", False),
+        pytest.param("eager", "cpu", True, id="sigma-cpu"),
+        pytest.param("inductor", "cuda", True, id="sigma-cuda"),
+    ],
 )
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 @pytest.mark.parametrize("uncertainty", [False, True])
-def test_joint_training_gradients(monkeypatch, backend, device, dtype, uncertainty):
+def test_joint_training_gradients(
+    monkeypatch, backend, device, sigma_reparam, dtype, uncertainty
+):
     import inspect
     from functools import wraps
 
     from tace.models.adapter import TensorModel
     from tace.models.compile import joint
+    from tace.models.sigma_reparam import update_sigma_reparam
     from tace.utils.loss.normal import NormalLoss
     from tace.utils.loss.uncertainty import UncertaintyLoss
 
@@ -709,6 +719,7 @@ def test_joint_training_gradients(monkeypatch, backend, device, dtype, uncertain
         mmax=1,
         cutoff=4.0,
         max_neighbors=None,
+        sigma_reparam=sigma_reparam,
     )
     config["radial_basis"].update(hidden=[4], apply_cutoff=False)
     config["product_basis"]["type"] = "nl_cgtp"
@@ -812,6 +823,10 @@ def test_joint_training_gradients(monkeypatch, backend, device, dtype, uncertain
         with torch.no_grad():
             for parameter in parameters:
                 parameter.mul_(0.99)
+                if sigma_reparam:
+                    parameter.add_(0.01 * torch.randn_like(parameter))
+        if sigma_reparam:
+            update_sigma_reparam(model)
     assert len(model._compiled_cache) == 1
     expected_parameters = [torch.nn.Parameter(p.detach().clone()) for p in parameters]
     for parameter, gradient in zip(expected_parameters, accumulated):

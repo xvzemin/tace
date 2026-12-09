@@ -358,9 +358,19 @@ class MixedGradientPass(CustomGraphPass):
         )
 
     def uuid(self):
+        from equivariantx.nn import linear as eqx_linear
+        from equivariantx.nn import sigma_reparam as eqx_sigma
+        from equivariantx.o3 import linear as o3_linear
+        from tace.models import linear, sigma_reparam
+
         from .extensions import extension_identity
 
         sources = [
+            Path(linear.__file__).read_bytes(),
+            Path(eqx_linear.__file__).read_bytes(),
+            Path(eqx_sigma.__file__).read_bytes(),
+            Path(o3_linear.__file__).read_bytes(),
+            Path(sigma_reparam.__file__).read_bytes(),
             Path(__file__).read_bytes(),
             Path(__file__).with_name("parallel.py").read_bytes(),
             Path(__file__).with_name("pipeline.py").read_bytes(),

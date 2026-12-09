@@ -117,7 +117,10 @@ class Product(nn.Module):
 
     def __init__(self, method, hidden, channels, backend):
         super().__init__()
-        self.left, self.right = o3.Linear(hidden, hidden), o3.Linear(hidden, hidden)
+        self.left, self.right = (
+            spherical.Linear(hidden, hidden),
+            spherical.Linear(hidden, hidden),
+        )
         self.planar = method == "o2"
         self.op = (
             PlanarNodeProduct(hidden, channels, backend)
@@ -126,7 +129,7 @@ class Product(nn.Module):
                 method, hidden, hidden, hidden, "uuu", backend, external=False
             )
         )
-        self.linear = o3.Linear(hidden, hidden)
+        self.linear = spherical.Linear(hidden, hidden)
 
     def forward(self, features):
         a, b = self.left(features), self.right(features)
@@ -150,7 +153,7 @@ class Network(nn.Module):
         self.products = nn.ModuleList(
             Product(product, self.hidden, channels, backend) for _ in range(layers)
         )
-        self.readout = o3.Linear(self.hidden, "0o + 6x0e", biases=True)
+        self.readout = spherical.Linear(self.hidden, "0o + 6x0e", biases=True)
 
     def forward(self, positions):
         delta = positions[:, None, :, :] - positions[:, :, None, :]

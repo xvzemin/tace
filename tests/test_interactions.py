@@ -512,7 +512,7 @@ def test_rra_order_linear_preserves_parameters_and_derivatives(double_precision)
     assert lowered.weight is ref.weight and lowered.bias is ref.bias
     assert get_parameter_roles(lowered) == get_parameter_roles(ref)
     x = torch.randn(7, ref.irreps_in.dim, dtype=torch.float64, requires_grad=True)
-    variables = (x, ref.weight, ref.bias)
+    variables = (x, *ref.weight, ref.bias)
     projected = []
     for module in (ref, lowered):
         y = module(x)
@@ -632,7 +632,7 @@ def test_tece_rotary_score_under_reflection(double_precision):
     key = radial.new_tensor([0, 0, 0, 1]).reshape(1, 4, 1).expand_as(query)
     reflection = radial.new_tensor([1, 1, 1, -1]).reshape(1, 4, 1)
     with torch.no_grad():
-        layer.radial_proj.weight.copy_(radial.new_tensor([1, 0]))
+        layer.radial_proj.weight[0].copy_(radial.new_tensor([[1, 0]]))
         layer.radial_proj.bias.zero_()
         for phase in (0.0, 0.3):
             layer.radial_proj.bias[-1] = phase
@@ -684,7 +684,7 @@ def test_tece_state_dict(device, mmax, gate_m0, double_precision):
     reference = Convolution(**deepcopy(kwargs)).to(device=device, dtype=torch.float64)
     assert reference.use_radial_rotary_attention
     with torch.no_grad():
-        reference.radial_proj.weight.normal_(std=0.2)
+        reference.radial_proj.weight[0].normal_(std=0.2)
         reference.temperature_logit.uniform_(-1, 1)
     model = Convolution(**kwargs).to(device=device, dtype=torch.float64)
     model.load_state_dict(reference.state_dict(), strict=True)
@@ -821,7 +821,7 @@ def test_tece_streaming_derivatives(monkeypatch, device, edges, use_bias):
         use_bias=use_bias,
     ).to(device=device, dtype=torch.float64)
     with torch.no_grad():
-        module.radial_proj.weight.normal_(std=0.1)
+        module.radial_proj.weight[0].normal_(std=0.1)
     nodes = 256 if edges == 65 else 4
     values = [
         torch.randn(*shape, device=device, dtype=torch.float64)
@@ -981,7 +981,7 @@ def test_tece_native_variants(monkeypatch, gate_m0, mmax, dtype):
     )
     index = torch.tensor([[0, 1, 2, 3, 0], [1, 1, 2, 2, 2]], device="cuda")
     with torch.no_grad():
-        module.radial_proj.weight.normal_(std=0.2)
+        module.radial_proj.weight[0].normal_(std=0.2)
     network = (
         torch.nn.Sequential(
             torch.nn.Linear(3, 3), torch.nn.LayerNorm(3), torch.nn.SiLU()

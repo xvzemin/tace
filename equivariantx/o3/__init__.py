@@ -14,7 +14,7 @@ from .generalized import GeneralizedContraction
 from .gtp import GauntTensorProduct, GauntTensorProductConv
 from .ictd import ICTD, path_matrices, w3j
 from .layout import TransposeIrrepsLayout
-from .linear import ElementLinear, MoEElementLinear
+from .linear import ElementLinear, Linear, MoEElementLinear
 from .mtp import MatrixTensorProduct, MatrixTensorProductConv
 from .paths import (
     ContractionInstruction,
@@ -57,6 +57,7 @@ __all__ = [
     "w3j",
     "Gate",
     "ElementLinear",
+    "Linear",
     "MoEElementLinear",
     "S2Grid",
     "s2_points",

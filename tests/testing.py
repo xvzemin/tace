@@ -79,3 +79,22 @@ def time_reverse_features(features: torch.Tensor, irreps) -> torch.Tensor:
     for ir_mul, ir_slice in zip(irreps, irreps.slices()):
         output[..., ir_slice] *= ir_mul.ir.t
     return output
+
+
+def legacy_linear_state_dict(model):
+    """Build the flattened O(3) state stored by released TACE models."""
+    from tace.models.linear import IrrepLinear
+
+    state = {name: value.clone() for name, value in model.state_dict().items()}
+    for name, module in model.named_modules():
+        if not isinstance(module, IrrepLinear) or not module.internal_weights:
+            continue
+        prefix = name + "." if name else ""
+        matrices = [state.pop(f"{prefix}weight.{i}") for i in range(len(module.weight))]
+        if matrices:
+            state[prefix + "weight"] = torch.cat([w.flatten(-2) for w in matrices], -1)
+        else:
+            state[prefix + "weight"] = torch.empty(0)
+        state[prefix + "linear.weight"] = torch.empty(0)
+        state[prefix + "linear.output_mask"] = module.linear.output_mask.clone()
+    return state

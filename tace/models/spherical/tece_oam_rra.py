@@ -211,7 +211,8 @@ class Convolution(torch.nn.Module):
                 biases=use_bias,
                 backend=eqx_backend("linear"),
             )
-            torch.nn.init.zeros_(self.radial_proj.weight)
+            for weight in self.radial_proj.weight:
+                torch.nn.init.zeros_(weight)
             self.attention_scale = (
                 self.num_channel_per_head * (self.irreps_hidden.dim // hidden)
             ) ** -0.5
@@ -378,6 +379,12 @@ class Convolution(torch.nn.Module):
         radial_key = prefix + "radial_proj.weight"
         if radial_key in state_dict and state_dict[radial_key].ndim == 2:
             state_dict[radial_key] = state_dict[radial_key].T.contiguous().flatten()
+        # Released TECE checkpoints stored these O(2) maps as flat coefficients.
+        from equivariantx.nn.linear import load_weight_layout
+
+        for name, module in self.named_children():
+            if isinstance(module, o2.Linear):
+                load_weight_layout(module, state_dict, prefix + name + ".")
         for name in ("scalar_act", "tensor_act"):
             old = prefix + "nonlinearity." + name + "."
             for key in list(state_dict):

@@ -513,3 +513,106 @@ print('AOTI checks complete', flush=True)
     assert result.returncode == 0, (
         f"exit={result.returncode}\n{result.stdout}{result.stderr}"
     )
+
+
+def test_sigma_reparam_mixed_derivatives(double_precision):
+    from equivariantx.nn import SigmaReparam
+
+    matrix = torch.randn(3, 4, requires_grad=True)
+    reparam = SigmaReparam(matrix)
+    torch.testing.assert_close(
+        torch.linalg.matrix_norm(reparam(matrix), ord=2),
+        torch.ones_like(reparam.gamma),
+        atol=1e-8,
+        rtol=1e-6,
+    )
+    before = {name: value.clone() for name, value in reparam.named_buffers()}
+
+    def apply(weight, gamma):
+        return torch.func.functional_call(reparam, {"gamma": gamma}, (weight,)).sin()
+
+    assert torch.autograd.gradcheck(apply, (matrix, reparam.gamma))
+    assert torch.autograd.gradgradcheck(apply, (matrix, reparam.gamma))
+    for name, value in reparam.named_buffers():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("space", ["o3", "o2", "co3", "co2"])
+@pytest.mark.parametrize("weight_layout", ["list", "flat"])
+def test_linear_weight_storage(space, weight_layout, double_precision):
+    import equivariantx as eqx
+    from equivariantx.nn.linear import weight_matrices
+
+    group = getattr(eqx, space)
+    a, b = (
+        ("2x0e+3x1o", "4x0e+2x1o")
+        if space.endswith("3")
+        else ("2x0e+3x1m", "4x0e+2x1m")
+    )
+    linear = group.Linear(
+        a, b, weight_layout=weight_layout, biases=True, backend="torch"
+    )
+    assert isinstance(
+        linear.weight,
+        torch.nn.ParameterList if weight_layout == "list" else torch.nn.Parameter,
+    )
+    x = torch.randn(3, linear.irreps_in.dim, requires_grad=True)
+    w = linear.get_weights()
+    matrix = weight_matrices(w, linear.weight_shapes)
+    for index, value in enumerate(linear.weight_views()):
+        torch.testing.assert_close(value, matrix[index], atol=0, rtol=0)
+        if weight_layout == "list":
+            assert value is linear.weight[index]
+    for weight in (w, matrix):
+        torch.testing.assert_close(linear(x, weight), linear(x), atol=0, rtol=0)
+    actual = torch.compile(linear, backend="aot_eager", fullgraph=True)(x)
+    expected = linear(x)
+    torch.testing.assert_close(actual, expected)
+    for left, right in zip(
+        torch.autograd.grad(actual.sin().sum(), (x, *linear.parameters())),
+        torch.autograd.grad(expected.sin().sum(), (x, *linear.parameters())),
+    ):
+        torch.testing.assert_close(left, right)
+    ext = group.Linear(
+        a, b, internal_weights=False, shared_weights=False, backend="torch"
+    )
+    external = [v.detach().expand(3, *v.shape).clone().requires_grad_() for v in matrix]
+    flat = torch.cat([v.flatten(-2) for v in external], dim=-1)
+    actual, expected = ext(x, external), ext(x, flat)
+    for _ in range(3):
+        torch.testing.assert_close(actual, expected)
+        gradients = [
+            torch.autograd.grad(y.sin().sum(), (x, *external), create_graph=True)
+            for y in (actual, expected)
+        ]
+        for left, right in zip(*gradients):
+            torch.testing.assert_close(left, right)
+        actual, expected = [
+            torch.cat([g.flatten() for g in values]) for values in gradients
+        ]
+    indexed = group.ElementLinear(ext, element_mode="single", backend="torch")
+    types = torch.tensor([2, 0, 1])
+    torch.testing.assert_close(indexed(x, external, types), indexed(x, flat, types))
+
+
+@pytest.mark.parametrize("space", ["o3", "o2", "co3", "co2"])
+def test_irrep_sigma_reparam(space, double_precision):
+    import equivariantx as eqx
+    from equivariantx.nn import IrrepSigmaReparam
+
+    group = getattr(eqx, space)
+    linear = group.Linear("2x0e+3x0e", "3x0e+2x0e", biases=True)
+    weights = tuple(linear.weight)
+    layer = IrrepSigmaReparam(linear, weights)
+    assert len(layer.blocks) == 1
+    matrix = layer.matrices(layer(weights))[0]
+    torch.testing.assert_close(
+        torch.linalg.matrix_norm(matrix, ord=2), torch.ones(()), atol=1e-6, rtol=1e-6
+    )
+    output = linear(torch.randn(3, 5), layer(weights))
+    derivative = torch.autograd.grad(
+        output.sin().sum(), (*weights, *layer.parameters()), create_graph=True
+    )
+    loss = sum(value.square().sum() for value in derivative)
+    for value in torch.autograd.grad(loss, (*weights, *layer.parameters())):
+        assert value.isfinite().all()

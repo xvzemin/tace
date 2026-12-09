@@ -28,7 +28,7 @@ napoleon_type_aliases = {
     "iterable": "collections.abc.Iterable",
     "callable": "collections.abc.Callable",
     "o3.Irreps": "e3nn.o3.Irreps",
-    "o3.Linear": "``e3nn.o3.Linear``",
+    "o3.Linear": "equivariantx.o3.Linear",
     "o3.TensorProduct": "e3nn.o3.TensorProduct",
     "LocalFrame": "equivariantx.o2.LocalFrame",
     "UuLinear": "equivariantx.o2.UuLinear",

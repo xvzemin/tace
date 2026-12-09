@@ -4,16 +4,36 @@
 ################################################################################
 
 import math
-from typing import Union
+from collections.abc import Sequence
 
 import torch
 import torch.nn.functional as F
 from e3nn import o3
 
-from equivariantx.o3 import ElementLinear, MoEElementLinear
-from tace.utils.env import acceleration_enabled, get_tace_use_matrix_weight
+import equivariantx as eqx
+from equivariantx.nn.linear import LinearWeights, load_weight_layout
+from tace.utils.env import acceleration_enabled, eqx_backend
 
 IndexedFeatures = tuple[tuple[torch.Tensor, torch.Tensor | None], ...]
+
+
+def raw_linear_weights(module):
+    """Return independent channel matrices before spectral reparameterization."""
+    weights = tuple(module.weight)
+    if has_lora(module):
+        weights = tuple(
+            weight + _lora_path_delta(module, index)
+            for index, weight in enumerate(weights)
+        )
+    return weights
+
+
+def linear_weights(module):
+    """Return channel matrices with live low-rank and spectral parameters."""
+    weights = raw_linear_weights(module)
+    if hasattr(module, "sigma_reparam"):
+        weights = module.sigma_reparam(weights)
+    return weights
 
 
 def radial_features(features):
@@ -107,15 +127,6 @@ def _lora_path_delta(module: torch.nn.Module, path_index: int) -> torch.Tensor:
     ) * _lora_scaling(module)
 
 
-def _flat_lora_delta(module: torch.nn.Module) -> torch.Tensor:
-    chunks = []
-    for path_index in range(len(module._path_shapes)):
-        delta = _lora_path_delta(module, path_index)
-        path_ndim = len(module._path_shapes[path_index])
-        chunks.append(delta.reshape(*delta.shape[:-path_ndim], -1))
-    return torch.cat(chunks, dim=-1)
-
-
 def enable_lora(
     module: torch.nn.Module,
     *,
@@ -197,11 +208,8 @@ def merge_lora(module: torch.nn.Module, remove_lora: bool = True) -> torch.nn.Mo
         elif isinstance(module, mlpLinear):
             module.weight.add_((module.lora_A @ module.lora_B) * _lora_scaling(module))
         elif isinstance(module, (e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear)):
-            if isinstance(module.weight, torch.nn.ParameterList):
-                for path_index, weight in enumerate(module.weight):
-                    weight.add_(_lora_path_delta(module, path_index))
-            else:
-                module.weight.add_(_flat_lora_delta(module))
+            for path_index, weight in enumerate(module.weight):
+                weight.add_(_lora_path_delta(module, path_index))
         else:
             raise TypeError(f"Unsupported LoRA module type: {type(module)}")
 
@@ -248,11 +256,22 @@ class torchLinear(torch.nn.Module):
             self.register_parameter("bias", None)
         self.alpha = 1.0 / math.sqrt(in_features)
 
-    def forward(self, input: torch.Tensor) -> torch.Tensor:
+    def raw_weight(self) -> torch.Tensor:
+        """Return the matrix including an active low-rank update."""
         weight = self.weight
         if has_lora(self):
             weight = weight + (self.lora_B @ self.lora_A) * _lora_scaling(self)
-        return F.linear(input, weight * self.alpha, self.bias)
+        return weight
+
+    def get_weight(self) -> torch.Tensor:
+        """Return the effective output-by-input matrix."""
+        weight = self.raw_weight() * self.alpha
+        if hasattr(self, "sigma_reparam"):
+            weight = self.sigma_reparam(weight)
+        return weight
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        return F.linear(input, self.get_weight(), self.bias)
 
     def extra_repr(self) -> str:
         return f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}"
@@ -283,11 +302,18 @@ class mlpLinear(torch.nn.Module):
         weight, scale = self.weight_and_scale()
         return weight * scale
 
-    def weight_and_scale(self) -> tuple[torch.Tensor, float]:
-        """Return the effective matrix and its constant gain for grouped projections."""
+    def raw_weight(self) -> torch.Tensor:
+        """Return the matrix including an active low-rank update."""
         weight = self.weight
         if has_lora(self):
             weight = weight + (self.lora_A @ self.lora_B) * _lora_scaling(self)
+        return weight
+
+    def weight_and_scale(self) -> tuple[torch.Tensor, float]:
+        """Return the effective matrix and its constant gain for grouped projections."""
+        weight = self.raw_weight()
+        if hasattr(self, "sigma_reparam"):
+            weight = weight * self.sigma_reparam.factor(weight * self.alpha)
         return weight, self.alpha
 
     def forward(self, input: torch.Tensor | IndexedFeatures) -> torch.Tensor:
@@ -353,7 +379,20 @@ def set_scalar_bias_layout(module: torch.nn.Module) -> int:
     return offset
 
 
-class e3nnLinear(torch.nn.Module):
+class IrrepLinear(LinearWeights, torch.nn.Module):
+    """Adapt EQX channel matrices to TACE model state dictionaries."""
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        load_weight_layout(self, state_dict, prefix)
+        key = prefix + "bias"
+        if self.bias is not None and key in state_dict:
+            value = state_dict[key]
+            if value.numel() == self.bias.numel():
+                state_dict[key] = value.reshape(self.bias.shape)
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+
+class e3nnLinear(IrrepLinear):
     """Map channels independently within each matching irrep.
 
     Parameters
@@ -364,15 +403,11 @@ class e3nnLinear(torch.nn.Module):
         Add biases to even scalar outputs. Defaults to True.
     internal_weights : bool, optional
         Own the trainable weights. Defaults to True.
-    use_matrix_weight : bool or str, optional
-        Store one matrix per instruction when True or '1'. If omitted, read
-        TACE_USE_MATRIX_WEIGHT at construction. The layout then stays fixed
-        until switch_e3nn_weight_layout is called.
 
     Examples
     --------
     >>> from tace.models.linear import e3nnLinear
-    >>> layer = e3nnLinear("4x0e", "8x0e", use_matrix_weight=True)
+    >>> layer = e3nnLinear("4x0e", "8x0e")
     >>> len(layer.weight)
     1
     """
@@ -384,21 +419,18 @@ class e3nnLinear(torch.nn.Module):
         *,
         bias: bool = True,
         internal_weights: bool = True,
-        use_matrix_weight: bool | str | None = None,
     ):
         super().__init__()
 
         self.irreps_in = o3.Irreps(irreps_in)
         self.irreps_out = o3.Irreps(irreps_out)
-        if use_matrix_weight is None:
-            use_matrix_weight = get_tace_use_matrix_weight()
-        self.use_matrix_weight = use_matrix_weight in (True, "1")
 
-        self.linear = o3.Linear(
+        self.linear = eqx.o3.Linear(
             irreps_in=self.irreps_in,
             irreps_out=self.irreps_out,
             internal_weights=False,
             shared_weights=internal_weights,
+            backend=eqx_backend("linear"),
         )
 
         self.weight_numel = self.linear.weight_numel
@@ -406,19 +438,13 @@ class e3nnLinear(torch.nn.Module):
 
         bias_acc = set_scalar_bias_layout(self)
 
-        if self.use_matrix_weight:
-            if internal_weights:
-                self.weight = torch.nn.ParameterList()
-                for ins in self.linear.instructions:
-                    self.weight.append(torch.nn.Parameter(torch.randn(ins.path_shape)))
-            else:
-                self.register_parameter("weight", None)
+        self.instructions = self.linear.instructions
+        self.internal_weights = internal_weights
+        if internal_weights:
+            self.init_weights()
         else:
-            if internal_weights:
-                self.weight = torch.nn.Parameter(torch.empty(self.weight_numel))
-                torch.nn.init.normal_(self.weight)
-            else:
-                self.register_parameter("weight", None)
+            self.weight_shapes = tuple(self._path_shapes)
+            self.register_parameter("weight", None)
 
         if bias and bias_acc > 0:
             self.bias = torch.nn.Parameter(torch.zeros(bias_acc))
@@ -428,8 +454,23 @@ class e3nnLinear(torch.nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        weight: Union[torch.Tensor, None] = None,
+        weight: torch.Tensor | Sequence[torch.Tensor] | None = None,
     ) -> torch.Tensor:
+        """Map channels within each irrep.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Features with shape ``(..., irreps_in.dim)`` in ``mul_ir`` layout.
+        weight : torch.Tensor or sequence of torch.Tensor, optional
+            Flat coefficients or one matrix per path. Supply only when
+            ``internal_weights=False``; leading dimensions broadcast with x.
+
+        Returns
+        -------
+        torch.Tensor
+            Features with shape ``(..., irreps_out.dim)``.
+        """
         if self.weight is None:
             if weight is None:
                 raise RuntimeError(
@@ -440,20 +481,7 @@ class e3nnLinear(torch.nn.Module):
                 raise RuntimeError(
                     "Weights must not be provided when internal_weights=True."
                 )
-            weight = self.weight
-            if self.use_matrix_weight:
-                if has_lora(self):
-                    weight = torch.cat(
-                        [
-                            (w + _lora_path_delta(self, path_index)).view(-1)
-                            for path_index, w in enumerate(weight)
-                        ],
-                        dim=-1,
-                    )
-                else:
-                    weight = torch.cat([w.view(-1) for w in weight], dim=-1)
-            elif has_lora(self):
-                weight = weight + _flat_lora_delta(self)
+            weight = linear_weights(self)
 
         out = self.linear(x, weight)
 
@@ -493,7 +521,7 @@ class ElementEmbedding(e3nnLinear):
         self.path_weight = self.linear.instructions[0].path_weight
 
     def forward(self, node_type: torch.Tensor) -> torch.Tensor:
-        weight = self.weight[0] if self.use_matrix_weight else self.weight
+        weight = self.weight[0]
         weight = weight.reshape(self.num_embeddings, self.num_channels)
         if has_lora(self):
             weight = weight + _lora_path_delta(self, 0).reshape_as(weight)
@@ -503,7 +531,7 @@ class ElementEmbedding(e3nnLinear):
         return output
 
 
-class e3nnElementLinear(torch.nn.Module):
+class e3nnElementLinear(IrrepLinear):
     """Apply an element-specific equivariant channel map.
 
     Parameters
@@ -514,15 +542,11 @@ class e3nnElementLinear(torch.nn.Module):
         Add biases to even scalar outputs. Defaults to True.
     num_elements : int
         Number of independent element matrices.
-    use_matrix_weight : bool or str, optional
-        Store one matrix per instruction when True or '1'. If omitted, read
-        TACE_USE_MATRIX_WEIGHT at construction. The layout then stays fixed
-        until switch_e3nn_weight_layout is called.
 
     Examples
     --------
     >>> from tace.models.linear import e3nnElementLinear
-    >>> layer = e3nnElementLinear("4x0e", "8x0e", num_elements=2, use_matrix_weight=True)
+    >>> layer = e3nnElementLinear("4x0e", "8x0e", num_elements=2)
     >>> len(layer.weight)
     1
     """
@@ -536,78 +560,59 @@ class e3nnElementLinear(torch.nn.Module):
         *,
         bias: bool = True,
         num_elements: int,
-        use_matrix_weight: bool | str | None = None,
     ):
         super().__init__()
 
         self.irreps_in = o3.Irreps(irreps_in)
         self.irreps_out = o3.Irreps(irreps_out)
         self.num_elements = num_elements
-        if use_matrix_weight is None:
-            use_matrix_weight = get_tace_use_matrix_weight()
-        self.use_matrix_weight = use_matrix_weight in (True, "1")
 
-        self.linear = o3.Linear(
+        self.linear = eqx.o3.Linear(
             irreps_in=self.irreps_in,
             irreps_out=self.irreps_out,
             internal_weights=False,
             shared_weights=False,
+            backend=eqx_backend("linear"),
         )
         weight_numel = self.linear.weight_numel
-        self.eqx_linear = ElementLinear(self.linear)
-        self.torch_linear = ElementLinear(self.linear, backend="torch")
+        self.eqx_linear = eqx.o3.ElementLinear(self.linear)
+        self.torch_linear = eqx.o3.ElementLinear(self.linear, backend="torch")
         self._path_shapes = [tuple(ins.path_shape) for ins in self.linear.instructions]
 
         bias_acc = set_scalar_bias_layout(self)
 
-        if self.use_matrix_weight:
-            self.weight = torch.nn.ParameterList()
-            for ins in self.linear.instructions:
-                self.weight.append(
-                    torch.nn.Parameter(torch.randn(num_elements, *ins.path_shape))
-                )
-            if bias and bias_acc > 0:
-                self.bias = torch.nn.Parameter(torch.zeros(num_elements * bias_acc))
-            else:
-                self.register_parameter("bias", None)
+        self.instructions = self.linear.instructions
+        self.weight_numel = weight_numel
+        self.internal_weights = True
+        self.init_weights(leading_shape=(num_elements,))
+        if bias and bias_acc > 0:
+            self.bias = torch.nn.Parameter(torch.zeros(num_elements * bias_acc))
         else:
-            self.weight = torch.nn.Parameter(torch.empty(num_elements, weight_numel))
-            torch.nn.init.normal_(self.weight)
-            if bias and bias_acc > 0:
-                self.bias = torch.nn.Parameter(torch.zeros(num_elements, bias_acc))
-            else:
-                self.register_parameter("bias", None)
+            self.register_parameter("bias", None)
 
     def forward(
         self,
         x: torch.Tensor,
         node_type: torch.Tensor,
     ) -> torch.Tensor:
+        """Map channels using each node's element.
 
-        if self.use_matrix_weight:
-            if has_lora(self):
-                weight = torch.cat(
-                    [
-                        (w + _lora_path_delta(self, path_index)).view(
-                            self.num_elements, -1
-                        )
-                        for path_index, w in enumerate(self.weight)
-                    ],
-                    dim=-1,
-                )
-            else:
-                weight = torch.cat(
-                    [w.view(self.num_elements, -1) for w in self.weight], dim=-1
-                )
-            bias = (
-                self.bias.view(self.num_elements, -1) if self.bias is not None else None
-            )
-        else:
-            weight = self.weight
-            if has_lora(self):
-                weight = weight + _flat_lora_delta(self)
-            bias = self.bias
+        Parameters
+        ----------
+        x : torch.Tensor
+            Features with shape ``(nodes, irreps_in.dim)`` in ``mul_ir`` layout.
+        node_type : torch.Tensor
+            Element indices with shape ``(nodes,)``.
 
+        Returns
+        -------
+        torch.Tensor
+            Features with shape ``(nodes, irreps_out.dim)``.
+        """
+        weight = linear_weights(self)
+        bias = (
+            self.bias.reshape(self.num_elements, -1) if self.bias is not None else None
+        )
         if x.is_cuda and (
             self.use_eqx_linear or acceleration_enabled("eqx", kernel="linear")
         ):
@@ -624,7 +629,7 @@ class e3nnElementLinear(torch.nn.Module):
         return "Element" + repr(self.linear) + f"(bias={self.bias is not None})"
 
 
-class e3nnMoEElementLinear(torch.nn.Module):
+class e3nnMoEElementLinear(IrrepLinear):
     """Apply independent equivariant channel maps per element and expert.
 
     Parameters
@@ -637,15 +642,11 @@ class e3nnMoEElementLinear(torch.nn.Module):
         Number of elements.
     num_experts : int
         Number of independent experts per element.
-    use_matrix_weight : bool or str, optional
-        Store one matrix per instruction when True or '1'. If omitted, read
-        TACE_USE_MATRIX_WEIGHT at construction. The layout then stays fixed
-        until switch_e3nn_weight_layout is called.
 
     Examples
     --------
     >>> from tace.models.linear import e3nnMoEElementLinear
-    >>> layer = e3nnMoEElementLinear("4x0e", "8x0e", num_elements=2, num_experts=2, use_matrix_weight=True)
+    >>> layer = e3nnMoEElementLinear("4x0e", "8x0e", num_elements=2, num_experts=2)
     >>> len(layer.weight)
     1
     """
@@ -660,7 +661,6 @@ class e3nnMoEElementLinear(torch.nn.Module):
         bias: bool = True,
         num_elements: int,
         num_experts: int,
-        use_matrix_weight: bool | str | None = None,
     ):
         super().__init__()
 
@@ -668,9 +668,6 @@ class e3nnMoEElementLinear(torch.nn.Module):
         self.irreps_out = o3.Irreps(irreps_out)
         self.num_elements = num_elements
         self.num_experts = num_experts
-        if use_matrix_weight is None:
-            use_matrix_weight = get_tace_use_matrix_weight()
-        self.use_matrix_weight = use_matrix_weight in (True, "1")
 
         if num_experts < 1:
             raise ValueError(f"num_experts must be positive, got {num_experts}")
@@ -690,11 +687,12 @@ class e3nnMoEElementLinear(torch.nn.Module):
         self.expert_irreps_out = o3.Irreps(
             [(mul // num_experts, ir) for mul, ir in self.irreps_out]
         )
-        self.linear = o3.Linear(
+        self.linear = eqx.o3.Linear(
             self.expert_irreps_in,
             self.expert_irreps_out,
             internal_weights=False,
             shared_weights=False,
+            backend=eqx_backend("linear"),
         )
         self._input_slices = list(self.irreps_in.slices())
         self._output_slices = list(self.irreps_out.slices())
@@ -703,22 +701,15 @@ class e3nnMoEElementLinear(torch.nn.Module):
             mul // self.num_experts for mul, _ in self.irreps_out
         ]
         self._path_shapes = [tuple(ins.path_shape) for ins in self.linear.instructions]
-        self.eqx_linear = MoEElementLinear(self.linear, num_experts)
-        self.torch_linear = MoEElementLinear(self.linear, num_experts, backend="torch")
+        self.eqx_linear = eqx.o3.MoEElementLinear(self.linear, num_experts)
+        self.torch_linear = eqx.o3.MoEElementLinear(
+            self.linear, num_experts, backend="torch"
+        )
 
-        if self.use_matrix_weight:
-            self.weight = torch.nn.ParameterList(
-                [
-                    torch.nn.Parameter(
-                        torch.randn(num_elements, num_experts, *ins.path_shape)
-                    )
-                    for ins in self.linear.instructions
-                ]
-            )
-        else:
-            self.weight = torch.nn.Parameter(
-                torch.randn(num_elements, num_experts, self.linear.weight_numel)
-            )
+        self.instructions = self.linear.instructions
+        self.weight_numel = self.linear.weight_numel
+        self.internal_weights = True
+        self.init_weights(leading_shape=(num_elements, num_experts))
 
         self._bias_out_indices = []
         bias_numel = 0
@@ -738,20 +729,22 @@ class e3nnMoEElementLinear(torch.nn.Module):
         x: torch.Tensor,
         node_type: torch.Tensor,
     ) -> torch.Tensor:
-        if self.use_matrix_weight:
-            weight = torch.cat(
-                [
-                    (w + _lora_path_delta(self, i) if has_lora(self) else w).reshape(
-                        self.num_elements, self.num_experts, -1
-                    )
-                    for i, w in enumerate(self.weight)
-                ],
-                dim=-1,
-            )
-        else:
-            weight = self.weight
-            if has_lora(self):
-                weight = weight + _flat_lora_delta(self)
+        """Map each node's expert channels with its element-specific matrices.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Features with shape ``(nodes, irreps_in.dim)``. Each irrep contains
+            ``(num_experts, multiplicity, components)`` before flattening.
+        node_type : torch.Tensor
+            Element indices with shape ``(nodes,)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Features with shape ``(nodes, irreps_out.dim)`` in the same ordering.
+        """
+        weight = linear_weights(self)
         if x.is_cuda and (
             self.use_eqx_linear or acceleration_enabled("eqx", kernel="linear")
         ):
@@ -777,161 +770,3 @@ class e3nnMoEElementLinear(torch.nn.Module):
             + repr(self.linear)
             + f"(bias={self.bias is not None}, num_experts={self.num_experts})"
         )
-
-
-def switch_e3nn_weight_layout(
-    model: torch.nn.Module, target: str = "toggle"
-) -> torch.nn.Module:
-    """Convert equivariant Linear weight storage in place.
-
-    Parameters
-    ----------
-    model : torch.nn.Module
-        Model containing supported TACE Linear layers.
-    target : {'toggle', 'flat', 'matrix'}, optional
-        Requested storage layout. Defaults to toggling each layer's layout.
-
-    Returns
-    -------
-    torch.nn.Module
-        Input model with converted parameter storage. Construct the optimizer
-        after conversion because parameter objects are replaced.
-
-    Examples
-    --------
-    >>> layer = e3nnLinear("2x0e", "3x0e", use_matrix_weight=False)
-    >>> converted = switch_e3nn_weight_layout(layer, "matrix")
-    >>> converted.use_matrix_weight
-    True
-    """
-    assert target in {"toggle", "flat", "matrix"}
-
-    def is_supported_module(m: torch.nn.Module) -> bool:
-        return (
-            hasattr(m, "linear")
-            and hasattr(m.linear, "instructions")
-            and hasattr(m, "weight")
-            and hasattr(m, "use_matrix_weight")
-        )
-
-    def is_element_linear(m: torch.nn.Module) -> bool:
-        return hasattr(m, "num_elements")
-
-    def weight_is_matrix_layout(m: torch.nn.Module) -> bool:
-        return isinstance(m.weight, torch.nn.ParameterList)
-
-    def set_weight(m: torch.nn.Module, new_weight):
-        if hasattr(m, "weight"):
-            delattr(m, "weight")
-        m.weight = new_weight
-
-    def flat_to_matrix(m: torch.nn.Module):
-        if m.weight is None:
-            return
-
-        old_weight = m.weight
-        requires_grad = old_weight.requires_grad
-
-        matrix_weights = torch.nn.ParameterList()
-        offset = 0
-
-        with torch.no_grad():
-            if is_element_linear(m):
-                has_experts = hasattr(m, "num_experts")
-                for ins in m.linear.instructions:
-                    size = int(torch.tensor(ins.path_shape).prod().item())
-                    if has_experts:
-                        chunk = old_weight[:, :, offset : offset + size]
-                        chunk = chunk.reshape(
-                            m.num_elements,
-                            m.num_experts,
-                            *ins.path_shape,
-                        )
-                    else:
-                        chunk = old_weight[:, offset : offset + size]
-                        chunk = chunk.reshape(m.num_elements, *ins.path_shape)
-                    matrix_weights.append(
-                        torch.nn.Parameter(chunk.clone(), requires_grad=requires_grad)
-                    )
-                    offset += size
-
-                # bias:
-                # flat layout:   [num_elements, bias_dim]
-                # matrix layout: [num_elements * bias_dim]
-                if not has_experts and m.bias is not None and m.bias.dim() == 2:
-                    m.bias = torch.nn.Parameter(
-                        m.bias.reshape(-1).clone(),
-                        requires_grad=m.bias.requires_grad,
-                    )
-
-            else:
-                # old_weight: [weight_numel]
-                for ins in m.linear.instructions:
-                    size = int(torch.tensor(ins.path_shape).prod().item())
-                    chunk = old_weight[offset : offset + size]
-                    chunk = chunk.reshape(*ins.path_shape)
-                    matrix_weights.append(
-                        torch.nn.Parameter(chunk.clone(), requires_grad=requires_grad)
-                    )
-                    offset += size
-
-        set_weight(m, matrix_weights)
-        m.use_matrix_weight = True
-
-    def matrix_to_flat(m: torch.nn.Module):
-        if m.weight is None:
-            return
-
-        old_weights = list(m.weight)
-        requires_grad = any(w.requires_grad for w in old_weights)
-
-        with torch.no_grad():
-            if is_element_linear(m):
-                # 每个 w: [num_elements, *path_shape]
-                has_experts = hasattr(m, "num_experts")
-                if has_experts:
-                    chunks = [
-                        w.reshape(m.num_elements, m.num_experts, -1)
-                        for w in old_weights
-                    ]
-                else:
-                    chunks = [w.reshape(m.num_elements, -1) for w in old_weights]
-                flat_weight = torch.cat(chunks, dim=-1)
-
-                # bias:
-                # matrix layout: [num_elements * bias_dim]
-                # flat layout:   [num_elements, bias_dim]
-                if not has_experts and m.bias is not None and m.bias.dim() == 1:
-                    m.bias = torch.nn.Parameter(
-                        m.bias.reshape(m.num_elements, -1).clone(),
-                        requires_grad=m.bias.requires_grad,
-                    )
-            else:
-                chunks = [w.reshape(-1) for w in old_weights]
-                flat_weight = torch.cat(chunks, dim=-1)
-
-        set_weight(
-            m, torch.nn.Parameter(flat_weight.clone(), requires_grad=requires_grad)
-        )
-        m.use_matrix_weight = False
-
-    def convert_module(m: torch.nn.Module):
-        if not is_supported_module(m):
-            return
-
-        currently_matrix = weight_is_matrix_layout(m)
-
-        if target == "toggle":
-            to_matrix = not currently_matrix
-        else:
-            to_matrix = target == "matrix"
-
-        if to_matrix and not currently_matrix:
-            flat_to_matrix(m)
-        elif not to_matrix and currently_matrix:
-            matrix_to_flat(m)
-
-    for module in model.modules():
-        convert_module(module)
-
-    return model

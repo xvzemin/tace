@@ -1,4 +1,3 @@
-# TACE_USE_MATRIX_WEIGHT=1 tace-train -cn o3_muon.yaml
 
 defaults:
   - o3

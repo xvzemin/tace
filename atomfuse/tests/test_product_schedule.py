@@ -104,8 +104,7 @@ def test_unsupported_products_are_left_native(monkeypatch):
         assert product_rule(module, backend="torch", task="inference")[0] is None
 
 
-def make_bilinear(grouped, agnostic, *, matrix=False, elements=4, cartesian=False):
-    from tace.models.linear import switch_e3nn_weight_layout
+def make_bilinear(grouped, agnostic, *, elements=4, cartesian=False):
     from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
 
     product_cls = BilinearMoEACE if grouped else BilinearACE
@@ -125,7 +124,6 @@ def make_bilinear(grouped, agnostic, *, matrix=False, elements=4, cartesian=Fals
         parity=True,
         agnostic=agnostic,
     )
-    switch_e3nn_weight_layout(layer, "matrix" if matrix else "flat")
     if cartesian:
         from tace.models.cartesian.layers import cartesian_modules
 
@@ -170,14 +168,14 @@ def test_bilinear_host_selection(monkeypatch, existing):
     not torch.cuda.is_available(), reason="native CUDA bilinear contraction"
 )
 @pytest.mark.parametrize(
-    "grouped,agnostic,matrix,elements,cartesian",
+    "grouped,agnostic,elements,cartesian",
     [
-        (False, True, False, 4, False),
-        (False, False, True, 4, False),
-        (True, False, False, 4, False),
-        (True, False, True, 32, False),
-        (False, True, False, 4, True),
-        (True, False, True, 32, True),
+        (False, True, 4, False),
+        (False, False, 4, False),
+        (True, False, 4, False),
+        (True, False, 32, False),
+        (False, True, 4, True),
+        (True, False, 32, True),
     ],
 )
 def test_bilinear_live_second_order(
@@ -185,14 +183,11 @@ def test_bilinear_live_second_order(
     double_precision,
     grouped,
     agnostic,
-    matrix,
     elements,
     cartesian,
 ):
     monkeypatch.setenv("TACE_USE_EQX", "0")
-    p = make_bilinear(
-        grouped, agnostic, matrix=matrix, elements=elements, cartesian=cartesian
-    ).cuda()
+    p = make_bilinear(grouped, agnostic, elements=elements, cartesian=cartesian).cuda()
     with torch.no_grad():
         for n, v in p.named_parameters():
             if n.endswith("bias"):

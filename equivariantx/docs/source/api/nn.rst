@@ -5,6 +5,12 @@ Neural network modules
 
 .. automodule:: equivariantx.nn
 
+.. autoclass:: equivariantx.nn.SigmaReparam
+   :members: forward, spectral_norm, update
+
+.. autoclass:: equivariantx.nn.IrrepSigmaReparam
+   :members: forward, update
+
 .. autoclass:: equivariantx.nn.PolynomialActivation
    :members: forward
 

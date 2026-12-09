@@ -19,7 +19,7 @@ def test_reference_paths(monkeypatch, basis):
     expected = layer(value)
     torch.testing.assert_close(actual, expected, atol=3e-12, rtol=3e-12)
     losses = [x.sin().sum() for x in (actual, expected)]
-    inputs = value, layer.weight, layer.bias
+    inputs = (value, *layer.weight, layer.bias)
     for _ in range(3):
         gradients = [
             torch.autograd.grad(loss, inputs, create_graph=True) for loss in losses

@@ -110,7 +110,7 @@ def test_o2_gated_linear_compiles_with_dynamic_batches(double_precision):
         weight = torch.randn(batch_size, linear_up.weight_numel, requires_grad=True)
         actual, expected = compiled(features, weight), forward(features, weight)
         torch.testing.assert_close(actual, expected)
-        inputs = (features, weight, linear_down.weight)
+        inputs = (features, weight, *linear_down.weight)
         for a, b in zip(
             torch.autograd.grad(actual.square().sum(), inputs),
             torch.autograd.grad(expected.square().sum(), inputs),

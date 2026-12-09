@@ -188,10 +188,6 @@ def get_tace_use_dens():
     return os.environ.get("TACE_USE_DENS", "0")
 
 
-def get_tace_use_matrix_weight():
-    return os.environ.get("TACE_USE_MATRIX_WEIGHT", "0")
-
-
 def memory_first() -> bool:
     """Select full radial streaming with TACE_MEMORY_FIRST=1; prefer speed otherwise."""
     return os.environ.get("TACE_MEMORY_FIRST", "0") == "1"

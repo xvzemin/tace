@@ -98,7 +98,7 @@ def frozen_quadratic(product, x, z):
     """Apply all quadratic paths and their element coefficients in node tiles."""
     coef = product.coefs[1]
     fwd, rev, _, _, blocks = coef.frozen_plan
-    w = coef.weight
+    w = torch.cat([weight.flatten(-2) for weight in coef.weight], dim=-1)
     wt = torch.cat(
         [
             w[:, o : o + i * j]
@@ -117,5 +117,11 @@ def frozen_quadratic(product, x, z):
     ]
     y = _quadratic(product.cg_metadata, fwd, rev, x, z, w, wt, perm)
     if coef.bias is not None:
-        y = y + coef.bias[z].index_select(1, coef._bias_index) * coef._bias_mask
+        y = (
+            y
+            + coef.bias.reshape(coef.num_elements, -1)[z].index_select(
+                1, coef._bias_index
+            )
+            * coef._bias_mask
+        )
     return y

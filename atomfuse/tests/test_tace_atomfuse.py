@@ -353,8 +353,7 @@ def test_rra_throughput_selects_one_graph_for_available_workspace(monkeypatch):
     assert unloads == ["indexed", "saved"]
 
 
-@pytest.mark.parametrize("matrix", [False, True])
-def test_message_transpose_preserves_individual_path_layout_and_normalization(matrix):
+def test_message_transpose_preserves_individual_path_layout_and_normalization():
     from atomfuse.models.tace.tace_oam_l.convolution import (
         MessageTranspose,
     )
@@ -367,7 +366,6 @@ def test_message_transpose_preserves_individual_path_layout_and_normalization(ma
             raw.simplify(),
             o3.Irreps("5x0e + 3x1o + 2x2e"),
             bias=True,
-            use_matrix_weight="1" if matrix else "0",
         )
         .double()
         .requires_grad_(False)
@@ -522,9 +520,7 @@ def test_receiver_full_graph_storage_bound(monkeypatch):
 @pytest.mark.parametrize("out", ["5x0e + 3x1o", "5x0e"])
 def test_frozen_indexed_adjoint(out):
     layer = (
-        e3nnElementLinear(
-            "8x0e + 6x1o", out, bias=True, num_elements=7, use_matrix_weight="0"
-        )
+        e3nnElementLinear("8x0e + 6x1o", out, bias=True, num_elements=7)
         .double()
         .cuda()
         .requires_grad_(False)
@@ -563,7 +559,6 @@ def test_grouped_frozen_map_with_inactive_reverse_columns():
             "64x2e",
             bias=False,
             num_elements=7,
-            use_matrix_weight="0",
         )
         .cuda()
         .requires_grad_(False)
@@ -1297,9 +1292,11 @@ def test_bucketed_loss_rejects_cross_node_head_and_tracks_objective():
     from tace.utils.loss.normal import NormalLoss
 
     head = ScalarReadOut(0, 1, [4], False, 2, 1, True, "4x0e", "1x0e")
-    assert _local_readout(head, o3.Linear)
+    from equivariantx.o3 import Linear
+
+    assert _local_readout(head, Linear)
     head.acts[0] = torch.nn.Softmax(dim=0)
-    assert not _local_readout(head, o3.Linear)
+    assert not _local_readout(head, Linear)
     obj = NormalLoss(
         ["energy", "forces", "stress"],
         ["mse_energy", "mae_forces", "mae_voigt_stress"],
@@ -1658,9 +1655,7 @@ def test_tiled_quadratic_value_and_adjoint(monkeypatch):
             (1, 1, 2, "uuu", False),
         ],
     )
-    coef = OAMLElementLinear(
-        out, "2x0e + 2x1o + 1x2e", num_elements=4, bias=True, use_matrix_weight="0"
-    )
+    coef = OAMLElementLinear(out, "2x0e + 2x1o + 1x2e", num_elements=4, bias=True)
     head = torch.nn.Module()
     head.tp = tp
     product = torch.nn.Module()

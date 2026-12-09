@@ -28,7 +28,6 @@ def convert_basis(model, basis="cartesian"):
     from equivariantx.o3 import TransposeIrrepsLayout
     from tace.lightning.torch_model import create_model
     from tace.models.adapter import TensorModel
-    from tace.models.linear import switch_e3nn_weight_layout
     from tace.models.spherical.prod import resolve_product_type
     from tace.utils.precision import configure_model_precision, torch_default_dtype
 
@@ -62,15 +61,6 @@ def convert_basis(model, basis="cartesian"):
     configure_model_precision(
         result, model.get_model_dtype(), device=model.readout_fn.cutoff.device
     )
-    source_modules = dict(model.named_modules())
-    for name, module in result.named_modules():
-        original = source_modules.get(name)
-        if hasattr(module, "use_matrix_weight") and hasattr(
-            original, "use_matrix_weight"
-        ):
-            switch_e3nn_weight_layout(
-                module, "matrix" if original.use_matrix_weight else "flat"
-            )
     source, target = dict(model.named_parameters()), dict(result.named_parameters())
     if source.keys() != target.keys() or any(
         source[k].shape != v.shape for k, v in target.items()

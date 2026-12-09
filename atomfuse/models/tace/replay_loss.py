@@ -8,6 +8,7 @@ from threading import get_ident
 import torch
 
 from atomfuse.execution.replay import replay_capacity
+from equivariantx.o3 import Linear
 
 try:
     from torch._C._dynamo.guards import dict_version as _dict_version
@@ -66,7 +67,6 @@ def _local_readout(head, linear_type):
 
 
 def _validate_model(model, *, properties=None):
-    from e3nn import o3
     from e3nn.nn import BatchNorm
 
     from equivariantx import co3
@@ -139,7 +139,7 @@ def _validate_model(model, *, properties=None):
         and type(host.energy_readouts) is nn.ModuleList
         and len(host.energy_readouts) > 0
         and all(
-            _local_readout(h, co3.Linear if cartesian else o3.Linear)
+            _local_readout(h, co3.Linear if cartesian else Linear)
             for h in host.energy_readouts
         )
         and (not hasattr(host, "scale_shift") or type(host.scale_shift) is ScaleShift)

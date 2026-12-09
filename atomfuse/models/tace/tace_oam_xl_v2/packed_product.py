@@ -626,6 +626,8 @@ packed_contract.register_autograd(backward, setup_context=setup_context)
 
 def packed_linear(linear, value):
     """Consume packed irrep matrices with the original optimized GEMMs."""
+    from tace.models.linear import linear_weights
+
     flat, nodes = value.reshape(-1), value.shape[0]
     blocks = None
     if os.environ.get("EQX_XL_LAYOUT_ADJOINTS", "0") == "1":
@@ -633,7 +635,7 @@ def packed_linear(linear, value):
 
         blocks = packed_slices(value, linear.irreps_in)
     pieces = [[] for _ in linear.irreps_out]
-    for matrix, instruction in zip(linear.weight, linear.linear.instructions):
+    for matrix, instruction in zip(linear_weights(linear), linear.linear.instructions):
         ci, ir = linear.irreps_in[instruction.i_in]
         co, _ = linear.irreps_out[instruction.i_out]
         offset = linear.irreps_in.slices()[instruction.i_in].start

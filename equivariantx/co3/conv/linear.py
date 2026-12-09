@@ -173,7 +173,7 @@ class Linear(CartesianLinear):
         for degree in sorted(degrees):
             self.register_buffer(
                 f"reference_basis_{degree}",
-                path_matrix(degree).to(self.weight).clone(),
+                path_matrix(degree).to(self.bias).clone(),
                 persistent=False,
             )
 
@@ -184,12 +184,12 @@ class Linear(CartesianLinear):
 
     def forward(self, features, weight=None, bias=None):
         """Apply channel weights and irreducible projection to compact coordinates."""
+        weight = self.get_weights(weight, features)
         validate_module_precision(self, (features, weight, bias))
         if features.shape[-1] != self.input_dim:
             raise ValueError(
                 "The compact feature dimension does not match input_indices."
             )
-        weight = self.weight if weight is None else weight
         if bias is None:
             bias = self.bias if self.bias_numel else features.new_empty(0)
         if weight.shape[-1] != self.weight_numel or bias.shape[-1] != self.bias_numel:

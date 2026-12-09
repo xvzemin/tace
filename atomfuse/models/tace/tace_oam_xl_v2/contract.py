@@ -9,6 +9,7 @@ ARCHITECTURE = {
     "lmax": 4,
     "mmax": 4,
     "mlp_type": "mlp_v2",
+    "sigma_reparam": False,
     "node_embedding.type": "linear",
     "edge_embedding.type": "element",
     "edge_update.type": "identity",
@@ -46,6 +47,7 @@ ARCHITECTURE = {
 
 # Model defaults for omitted options.
 DEFAULTS = {
+    "sigma_reparam": False,
     "node_embedding.type": "linear",
     "edge_update.type": "identity",
     "radial_basis.bias": False,
@@ -123,18 +125,17 @@ def architecture_mismatches(config):
                 value, (str, bytes)
             )
             widths = value if per_layer else (value,)
-            if (
-                per_layer and len(widths) != config.get("num_layers")
-            ) or any(
+            if (per_layer and len(widths) != config.get("num_layers")) or any(
                 width is not None and (type(width) is not int or width <= 0)
                 for width in widths
             ):
                 mismatches.append(path)
             continue
         if isinstance(expected, bool):
-            configurable = path == "layer_norm.use_first_pre_norm" or (
-                modern and path in ("radial_basis.bias", "resnet.use_first_resnet")
-            )
+            configurable = path in (
+                "layer_norm.use_first_pre_norm",
+                "sigma_reparam",
+            ) or (modern and path in ("radial_basis.bias", "resnet.use_first_resnet"))
             if not isinstance(value, bool) or (not configurable and value != expected):
                 mismatches.append(path)
             continue

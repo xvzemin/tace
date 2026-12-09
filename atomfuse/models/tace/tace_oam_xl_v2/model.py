@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import torch
 from e3nn import o3
 
+from equivariantx.nn import SigmaReparam
+
 from ..matching import require_native_messages
 from .contract import architecture_mismatches
 from .layout import channel_contiguous_metadata, ir_mul_order
@@ -47,14 +49,18 @@ class LinearMap(torch.nn.Module):
 
     def scalar_matrix(self):
         """Return the normalized matrix of a single scalar coupling."""
+        from tace.models.linear import linear_weights
+
         (instruction,) = self.linear.instructions
-        weight = self.weight[0]
+        weight = linear_weights(self)[0]
         return weight.reshape(instruction.path_shape) * instruction.path_weight
 
     def forward(self, inputs, weight=None):
+        from tace.models.linear import linear_weights
+
         if weight is not None:
             raise ValueError("TACE-OAM-XL-v2 owns its linear weights")
-        matrices = self.weight
+        matrices = linear_weights(self)
         pieces = [[] for _ in self.irreps_out]
         input_slices = self.irreps_in.slices()
         input_blocks = None
@@ -222,6 +228,8 @@ class OrderedNodeProduct(torch.nn.Module):
     """Ordered contraction with one permutation and disjoint projection adjoints."""
 
     def forward(self, node_feats, node_type, sc, batch):
+        from tace.models.linear import linear_weights
+
         from .layout_adjoint import ColumnSlices
 
         layer = self.linear_up
@@ -229,7 +237,9 @@ class OrderedNodeProduct(torch.nn.Module):
             node_feats, tuple(c * ir.dim for c, ir in layer.irreps_in)
         )
         pieces = [[] for _ in layer.irreps_out]
-        for matrix, instruction in zip(layer.weight, layer.linear.instructions):
+        for matrix, instruction in zip(
+            linear_weights(layer), layer.linear.instructions
+        ):
             ci, ir = layer.irreps_in[instruction.i_in]
             co, _ = layer.irreps_out[instruction.i_out]
             block = blocks[instruction.i_in].reshape(-1, ci, ir.dim).transpose(1, 2)
@@ -480,9 +490,7 @@ def validate(source):
         if type(module).__name__ == "e3nnLinear" and not isinstance(
             module.weight, torch.nn.ParameterList
         ):
-            raise ValueError(
-                "OAM-v2 requires TACE_USE_MATRIX_WEIGHT=1 before construction"
-            )
+            raise ValueError("OAM-v2 requires independent channel matrices")
     for inter, product, update in zip(
         representation.interactions,
         representation.products,
@@ -563,6 +571,13 @@ class TACEOAMXLV2(torch.nn.Module):
         require_tensors((*model.parameters(), *model.buffers()))
         architecture = validate(model)
         memo = {id(p): p for p in model.parameters()}
+        # The canonical checkpoint and the fused adapter share spectral state.
+        memo.update(
+            (id(buffer), buffer)
+            for module in model.modules()
+            if isinstance(module, SigmaReparam)
+            for buffer in module.buffers()
+        )
         readout = copy.deepcopy(model.readout_fn, memo)
         enable_padded_readout(readout)
         readout.oam_xl_gradient_schedule = "fused"

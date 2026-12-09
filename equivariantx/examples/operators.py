@@ -241,7 +241,10 @@ class Interaction(nn.Module):
         edge = o3.Irreps.spherical_harmonics(hidden.lmax)
         paths = instructions(hidden, edge, hidden, "uvu")
         options = dict(shared_weights=False, internal_weights=False, backend=backend)
-        self.up, self.down = o3.Linear(hidden, hidden), o3.Linear(hidden, hidden)
+        self.up, self.down = (
+            spherical.Linear(hidden, hidden),
+            spherical.Linear(hidden, hidden),
+        )
         self.encode = self.decode = nn.Identity()
         self.harmonics = o3.SphericalHarmonics(
             edge, normalize=True, normalization="component"

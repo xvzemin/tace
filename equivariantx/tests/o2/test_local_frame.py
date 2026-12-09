@@ -281,7 +281,7 @@ def test_indexed_o2_pipeline_compile(double_precision):
             evaluate(nodes, wigner, index, "torch"),
         ]
         torch.testing.assert_close(*outputs)
-        inputs = (nodes, wigner, up.weight, down.weight)
+        inputs = (nodes, wigner, *up.weight, *down.weight)
         gradients = [
             torch.autograd.grad(value.square().sum(), inputs) for value in outputs
         ]
@@ -300,7 +300,7 @@ def test_indexed_o2_pipeline_compile(double_precision):
         )[0]
         losses.append(forces.square().mean())
     gradients = [
-        torch.autograd.grad(loss, (nodes, up.weight, down.weight)) for loss in losses
+        torch.autograd.grad(loss, (nodes, *up.weight, *down.weight)) for loss in losses
     ]
     for a, b in zip(*gradients):
         torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-9)

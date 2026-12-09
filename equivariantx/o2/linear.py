@@ -1,11 +1,12 @@
 """Equivariant linear maps between O(2) features."""
 
 import math
-from typing import Iterator, NamedTuple, Optional, Sequence, Union
+from typing import NamedTuple, Optional, Sequence, Union
 
 import torch
 
 from ..nn.element_linear import ElementLinear as ElementLinearBase
+from ..nn.linear import LinearWeights, flat_weights
 from ..ops import resolve_backend
 from ..ops.common.torch.linear import linear_layout
 from ..ops.precision import validate_module_precision
@@ -20,7 +21,7 @@ class Instruction(NamedTuple):
     path_weight: float
 
 
-class Linear(torch.nn.Module):
+class Linear(LinearWeights, torch.nn.Module):
     """Linear operation equivariant to O(2) and time reversal.
 
     Parameters
@@ -42,9 +43,11 @@ class Linear(torch.nn.Module):
         Enable biases for all eligible outputs or per output entry. Only
         reflection- and time-even scalars admit biases. Defaults to ``False``.
     path_normalization : {"element", "path"}, optional
-        Normalization applied when several paths contribute to one output.
         ``"element"`` normalizes by the total input multiplicity, while
         ``"path"`` assigns equal variance to each path.
+    weight_layout : {"list", "flat"}, optional
+        Store one matrix per path (default), or a flat parameter tensor.
+        External weights accept either layout.
 
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
@@ -72,6 +75,7 @@ class Linear(torch.nn.Module):
         instructions: Optional[Sequence[tuple[int, int]]] = None,
         biases: Union[bool, Sequence[bool]] = False,
         path_normalization: str = "element",
+        weight_layout: str = "list",
         backend: str | None = None,
     ) -> None:
         backend = resolve_backend(backend)
@@ -171,11 +175,7 @@ class Linear(torch.nn.Module):
         self.bias_numel = sum(
             math.prod(instruction.path_shape) for instruction in self._bias_instructions
         )
-        self.weight_shape = (self.weight_numel,)
-        if self.internal_weights and self.weight_numel > 0:
-            self.weight = torch.nn.Parameter(torch.randn(self.weight_numel))
-        else:
-            self.register_buffer("weight", torch.empty(0))
+        self.init_weights(weight_layout)
         if self.internal_weights and self.bias_numel > 0:
             self.bias = torch.nn.Parameter(torch.zeros(self.bias_numel))
         else:
@@ -219,20 +219,6 @@ class Linear(torch.nn.Module):
             persistent=False,
         )
 
-    def _get_weights(self, weight: Optional[torch.Tensor]) -> torch.Tensor:
-        if weight is None:
-            if self.weight_numel > 0 and not self.internal_weights:
-                raise RuntimeError(
-                    "Weights must be provided when internal_weights=False."
-                )
-            weight = self.weight
-        if weight.ndim < 1 or weight.size(-1) != self.weight_numel:
-            raise ValueError(
-                "Linear weight trailing dimension must be "
-                f"{self.weight_numel}, got {tuple(weight.shape)}."
-            )
-        return weight
-
     def forward(
         self,
         features: torch.Tensor,
@@ -245,10 +231,10 @@ class Linear(torch.nn.Module):
         ----------
         features : torch.Tensor
             Input with shape ``(..., irreps_in.dim)`` in flattened ``ir_mul`` order.
-        weight : torch.Tensor, optional
-            External weights with shape ``weight_shape``. Leading
-            dimensions must broadcast with ``features``. Omit when internal
-            weights are enabled.
+        weight : torch.Tensor or sequence of torch.Tensor, optional
+            Flat coefficients ending in ``weight_numel`` or one matrix per
+            instruction. Leading dimensions broadcast with ``features``.
+            Omit to use the internal parameters.
         bias : torch.Tensor, optional
             External biases with dimension ``bias_numel``. Leading
             dimensions follow the same broadcasting rules as ``weight``.
@@ -259,13 +245,13 @@ class Linear(torch.nn.Module):
             Output with shape ``(..., irreps_out.dim)`` over the broadcast
             leading shape.
         """
+        weight = self.get_weights(weight, features)
         validate_module_precision(self, (features, weight, bias))
         if features.ndim < 1 or features.size(-1) != self.irreps_in.dim:
             raise ValueError(
                 "Linear feature trailing dimension must be "
                 f"{self.irreps_in.dim}, got {tuple(features.shape)}."
             )
-        weight = self._get_weights(weight)
         if bias is None:
             if self.bias_numel > 0 and not self.internal_weights:
                 raise RuntimeError(
@@ -292,57 +278,6 @@ class Linear(torch.nn.Module):
 
             return cuda_kernel.linear(self, features, weight, bias, leading_shape)
         return torch_kernel.linear(self, features, weight, bias, leading_shape)
-
-    def weight_view_for_instruction(
-        self,
-        instruction: int,
-        weight: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
-        """Return the weight matrix associated with one weighted instruction.
-
-        Parameters
-        ----------
-        instruction : int
-            Index into the weighted instructions.
-        weight : torch.Tensor, optional
-            Weight storage to view. The module weight is used when omitted.
-
-        Returns
-        -------
-        torch.Tensor
-            A view with trailing shape ``(mul_in, mul_out)``.
-        """
-        weight = self._get_weights(weight)
-        weighted_instruction = self._weight_instructions[instruction]
-        offset, size = self._weight_offsets[instruction]
-        return weight.narrow(-1, offset, size).view(
-            *weight.shape[:-1],
-            *weighted_instruction.path_shape,
-        )
-
-    def weight_views(
-        self,
-        weight: Optional[torch.Tensor] = None,
-        yield_instruction: bool = False,
-    ) -> Iterator:
-        """Iterate over instruction-shaped views of the weight storage.
-
-        Parameters
-        ----------
-        weight : torch.Tensor, optional
-            Weight storage to view. The module weight is used when omitted.
-        yield_instruction : bool, optional
-            If ``True``, yield ``(index, instruction, view)`` tuples instead
-            of views alone.
-
-        Yields
-        ------
-        torch.Tensor or tuple
-            One weight view, optionally accompanied by its metadata.
-        """
-        for index, instruction in enumerate(self._weight_instructions):
-            view = self.weight_view_for_instruction(index, weight)
-            yield (index, instruction, view) if yield_instruction else view
 
     def __repr__(self) -> str:
         return (
@@ -461,6 +396,7 @@ class UuLinear(torch.nn.Module):
             math.prod(instruction.path_shape) for instruction in self.instructions
         )
         self.weight_shape = (self.weight_numel,)
+        self.weight_shapes = tuple(ins.path_shape for ins in self.instructions)
         self._input_slices = self.irreps_in.slices()
         self._instructions_by_output = tuple(
             tuple(i for i, ins in enumerate(self.instructions) if ins.i_out == i_out)
@@ -516,6 +452,7 @@ class UuLinear(torch.nn.Module):
             Output with shape ``(..., irreps_out.dim)`` over the broadcast
             leading dimensions.
         """
+        weight = flat_weights(weight, self.weight_shapes, features)
         validate_module_precision(self, (features, weight))
         if features.ndim < 1 or features.size(-1) != self.irreps_in.dim:
             raise ValueError(f"UuLinear features must end in {self.irreps_in.dim}.")

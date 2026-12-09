@@ -76,6 +76,26 @@ configured interaction and product types.
 ``merge_rms_norm`` or ``null``. Set either to ``null`` to omit that
 normalization; setting both to ``null`` disables both stages.
 
+The shared layers are :class:`equivariantx.nn.SigmaReparam` and
+:class:`equivariantx.nn.IrrepSigmaReparam`; TACE adapts its channel maps to them.
+Set ``model.config.sigma_reparam: true`` to enable σReparam for continuous
+linear maps. It is disabled by default. Each complete irrep channel block
+has a learned spectral scale; element lookup tables and physical constants
+retain their original parameterization. Spectral scales start at one.
+Feature normalization remains independently configurable.
+
+Ordinary training and ``tace-fast-train`` update the singular vectors once
+after each optimizer step. Forward evaluation, force differentiation and
+CUDA Graph replay read these buffers without updating them. Checkpoints
+retain the scales and vectors; EMA evaluation temporarily refreshes the
+vectors for the averaged weights. ``tace-export-eval`` folds the scales into
+ordinary weights for inference.
+
+For a custom optimizer loop, call
+``tace.models.sigma_reparam.update_sigma_reparam(model)`` after ``optimizer.step()``.
+The implementation follows
+`σReparam <https://proceedings.mlr.press/v202/zhai23a/zhai23a.pdf>`_.
+
 Deployment targets
 ------------------
 

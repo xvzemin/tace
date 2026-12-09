@@ -1,28 +1,17 @@
 """Frozen output projections for the TECE-RRA bilinear product."""
 
 import torch
-from e3nn import o3
 
-from equivariantx.o3 import ElementLinear
+from equivariantx.o3 import ElementLinear, Linear
 from tace.models.linear import has_lora
 from tace.models.spherical.tece_oam_rra import BilinearMoEACE
 
 from ..bilinear import BilinearContraction
 
 
-def matrices(module):
-    if module.use_matrix_weight:
-        return list(module.weight)
-    sizes = [a * b for a, b in module._path_shapes]
-    return [
-        w.unflatten(-1, shape)
-        for w, shape in zip(module.weight.split(sizes, -1), module._path_shapes)
-    ]
-
-
 @torch.no_grad()
 def fold_coefficients(grouped, shared, final, linear, types, scale):
-    dest = final.weight[0] if final.use_matrix_weight else final.weight
+    dest = final.weight[0]
     weights = dest.new_empty(len(types), linear.weight_numel)
     bias = dest.new_zeros(len(types), final.irreps_out.dim)
     offset = 0
@@ -31,9 +20,9 @@ def fold_coefficients(grouped, shared, final, linear, types, scale):
         shared.linear.instructions,
         final.linear.instructions,
         linear.instructions,
-        matrices(grouped),
-        matrices(shared),
-        matrices(final),
+        grouped.weight,
+        shared.weight,
+        final.weight,
         strict=True,
     )
     for gi, si, fi, wi, g, s, f in terms:
@@ -147,7 +136,7 @@ class FrozenBilinearProduct(torch.nn.Module):
         for i, (grouped, shared) in enumerate(
             zip(product.coefs, product.shared_coefs, strict=True)
         ):
-            direct = o3.Linear(
+            direct = Linear(
                 grouped.irreps_in,
                 product.irreps_out,
                 internal_weights=False,

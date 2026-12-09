@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import torch
 
+from equivariantx.o3 import Linear
 from equivariantx.ops.common.cuda.graph import retain_constants
 
 _SPIN = "initial_noncollinear_magmoms"
@@ -75,7 +76,7 @@ def _magnetic_bucket_stages(rep):
             and m.rejector.mmax == m.rejector.eqx_tp.degree == 2
             and m.rejector.eqx_tp.backend == "cuda"
             and type(m.magnetic_linear) is e3nnLinear
-            and type(m.magnetic_linear.linear) is o3.Linear
+            and type(m.magnetic_linear.linear) is Linear
             and streamable_radial_mlp(m.source_magnetic_info)
             and streamable_radial_mlp(m.target_magnetic_info)
             for m in rep.interactions

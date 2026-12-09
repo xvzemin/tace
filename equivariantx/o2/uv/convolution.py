@@ -5,6 +5,7 @@ from weakref import WeakKeyDictionary
 
 import torch
 
+from ...nn.linear import flat_weights
 from ...ops import config, resolve_backend
 from ...ops.common.gate import gate_program
 from ...ops.common.linear import linear_program, path_scale_rows, path_scales
@@ -182,6 +183,7 @@ class UvO2TensorProductConv(torch.nn.Module):
         self.edge_irreps = frame_edge.irreps_out if frame_edge is not None else ()
         self.irreps_out = frame_out.irreps_out
         self.linears = tuple(linear_description(layer) for layer in linears)
+        self.linear_weight_shapes = tuple(layer.weight_shapes for layer in linears)
         self.path_scales = tuple(
             path_scales(description) for description in self.linears
         )
@@ -498,9 +500,10 @@ class UvO2TensorProductConv(torch.nn.Module):
             during the output contraction without a separate allocation.
         cutoff : torch.Tensor
             Edge envelope with shape ``(edges, 1)``.
-        parameters : sequence of torch.Tensor
-            Weight and bias tensors for every Linear, in layer order.
-            Bias tensors are empty for maps without biases.
+        parameters : sequence
+            Alternating weights and bias tensors for every Linear, in layer
+            order. Weights are flat tensors or sequences of instruction
+            matrices. Bias tensors are empty for maps without biases.
         vectors : torch.Tensor, optional
             Nonzero directions, shape ``(edges, 3)``. Select transverse
             restriction without alignment; pass None for both Wigner tensors.
@@ -521,6 +524,16 @@ class UvO2TensorProductConv(torch.nn.Module):
             Aggregated node features in flattened ``ir_mul`` layout with
             the global output representation declared by ``frame_out``.
         """
+        if len(parameters) != 2 * len(self.linears):
+            raise ValueError("Supply weights and a bias tensor for each Linear.")
+        parameters = tuple(
+            value
+            for index, shapes in enumerate(self.linear_weight_shapes)
+            for value in (
+                flat_weights(parameters[2 * index], shapes, features),
+                parameters[2 * index + 1],
+            )
+        )
         if edge_pairs is not None:
             from ...ops.common.edge_pairs import reciprocal_weights
 
@@ -549,8 +562,6 @@ class UvO2TensorProductConv(torch.nn.Module):
                 radial_network,
             ),
         )
-        if len(parameters) != 2 * len(self.linears):
-            raise ValueError("Supply a weight and bias tensor for each Linear.")
         from ...ops.common.radial import cast_radial
 
         conv_weights = cast_radial(conv_weights, features.dtype)

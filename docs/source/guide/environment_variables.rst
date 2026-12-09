@@ -55,14 +55,10 @@ inherited values with the same names. All values must be quoted strings:
 
 Use the shell for CUDA device visibility and toolkit/build settings: modules
 may already have been imported before ``misc.env`` is applied.
-``TACE_USE_MATRIX_WEIGHT`` is read when a supported Linear layer is constructed;
-changing it later does not change existing layers. Use
-``tace.models.linear.switch_e3nn_weight_layout(model, "matrix")`` or
-``switch_e3nn_weight_layout(model, "flat")`` for explicit conversion.
-
-``tace-fast-train`` always enables compilation, matrix weights and EQX.
-It ignores ``TACE_USE_COMPILE``, ``TACE_USE_MATRIX_WEIGHT`` and ``TACE_USE_EQX``
-in the shell and ``misc.env``. These switches remain available to ``tace-train``.
+TACE stores equivariant Linear weights as independent channel matrices.
+``tace-fast-train`` always enables compilation and EQX. It ignores
+``TACE_USE_COMPILE`` and ``TACE_USE_EQX`` in the shell and ``misc.env``;
+these switches remain available to ``tace-train``.
 
 Operator backends and compilation
 ---------------------------------
@@ -193,11 +189,6 @@ Parameter layout and training features
    * - Variable
      - Default
      - Effect of ``1``
-   * - ``TACE_USE_MATRIX_WEIGHT``
-     - ``0``
-     - Store supported TACE equivariant Linear weights as separate path
-       matrices instead of one flat parameter. This exposes matrix parameters
-       to optimizers such as HybridMuon. Set it before constructing the layer.
    * - ``TACE_USE_U_SHIFT``
      - ``0``
      - Correct raw selective-PBE+U energy labels online. Structures containing

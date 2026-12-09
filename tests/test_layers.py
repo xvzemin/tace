@@ -1,5 +1,4 @@
 from copy import deepcopy
-from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -430,10 +429,13 @@ def test_embedding_second_moment(num_elements):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_embedding_legacy_state_dict(matrix, dtype):
     model = LinearNodeEmbedding(7, 5).to(device=DEVICE, dtype=dtype)
-    legacy = e3nnLinear(
-        "7x0e", "5x0e", bias=False, use_matrix_weight="1" if matrix else "0"
-    ).to(device=DEVICE, dtype=torch.float32)
-    state = {"elem_emb1." + k: v.clone() for k, v in legacy.state_dict().items()}
+    legacy = e3nnLinear("7x0e", "5x0e", bias=False).to(
+        device=DEVICE, dtype=torch.float32
+    )
+    from tests.testing import legacy_linear_state_dict
+
+    saved = legacy.state_dict() if matrix else legacy_linear_state_dict(legacy)
+    state = {"elem_emb1." + k: v.clone() for k, v in saved.items()}
     original = {k: v.clone() for k, v in state.items()}
     model.load_state_dict(state, strict=True)
     indices = torch.tensor([6, 0, 2, 2, 4], device=DEVICE)
@@ -448,10 +450,8 @@ def test_embedding_legacy_state_dict(matrix, dtype):
     torch.testing.assert_close(model.embedding(indices), actual, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("matrix", [False, True])
 @pytest.mark.parametrize("lora", [False, True])
-def test_element_embedding(matrix, lora, monkeypatch):
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", str(int(matrix)))
+def test_element_embedding(lora, monkeypatch):
     module = ElementEmbedding(3, 4, bias=True).to(DEVICE)
     reference = e3nnLinear("3x0e", "4x0e", bias=True).to(DEVICE)
     if lora:
@@ -476,7 +476,6 @@ def test_element_embedding(matrix, lora, monkeypatch):
 @pytest.mark.parametrize("bias", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_element2_legacy_state_dict(matrix, bias, dtype):
-    from tace.models.linear import switch_e3nn_weight_layout
 
     module = Element2EdgeUpdate(0, 2, 7, 4, 5, 4, bias=bias).to(DEVICE, dtype)
     legacy = torch.nn.ModuleDict(
@@ -485,12 +484,14 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
             for name in ("source_embedding", "target_embedding")
         }
     ).to(DEVICE, torch.float32)
-    switch_e3nn_weight_layout(legacy, "matrix" if matrix else "flat")
     if bias:
         with torch.no_grad():
             for embedding in legacy.values():
                 embedding.bias.normal_()
-    state = {key: value.clone() for key, value in legacy.state_dict().items()}
+    from tests.testing import legacy_linear_state_dict
+
+    saved = legacy.state_dict() if matrix else legacy_linear_state_dict(legacy)
+    state = {key: value.clone() for key, value in saved.items()}
     original = {key: value.clone() for key, value in state.items()}
     module.load_state_dict(state, strict=True)
     legacy.to(dtype=dtype)
@@ -508,7 +509,7 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
         expected = legacy[name](indices)
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         gradient = torch.autograd.grad(actual.square().sum(), embedding.weight)[0]
-        legacy_weight = legacy[name].weight[0] if matrix else legacy[name].weight
+        legacy_weight = legacy[name].weight[0]
         legacy_gradient = torch.autograd.grad(expected.square().sum(), legacy_weight)[0]
         torch.testing.assert_close(
             gradient * 7**-0.5, legacy_gradient.reshape_as(gradient)
@@ -523,7 +524,6 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
         torch.testing.assert_close(value, saved[key], atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("matrix", ["0", "1"])
 @pytest.mark.parametrize(
     "cls,irrep",
     [
@@ -533,11 +533,7 @@ def test_element2_legacy_state_dict(matrix, bias, dtype):
         (readout.ElementTensorReadOut, "1o"),
     ],
 )
-def test_readout_head_initialization_and_loading(monkeypatch, cls, irrep, matrix):
-    for name in ("e3nnLinear", "e3nnElementLinear"):
-        monkeypatch.setattr(
-            readout, name, partial(getattr(readout, name), use_matrix_weight=matrix)
-        )
+def test_readout_head_initialization_and_loading(monkeypatch, cls, irrep):
     kwargs = dict(
         layer=0,
         num_layers=1,
@@ -1343,10 +1339,125 @@ def test_merge_norm_loads_legacy_state(cls):
     )
 
 
-@pytest.mark.parametrize("matrix", ["0", "1"])
+@pytest.mark.parametrize("kind", ["torch", "mlp", "o3", "element", "moe"])
+def test_sigma_reparam_linear(kind):
+    from tace.lightning.optimizer import (
+        get_parameter_roles,
+        get_weight_decay_exclusions,
+    )
+    from tace.models.linear import torchLinear
+    from tace.models.sigma_reparam import (
+        enable_sigma_reparam,
+        fold_sigma_reparam,
+        update_sigma_reparam,
+    )
+
+    torch.manual_seed(71)
+    options = dict(bias=True)
+    if kind == "torch":
+        layer, width = torchLinear(5, 4), 5
+    elif kind == "mlp":
+        layer, width = mlpLinear(5, 4, alpha=0.3, bias=True), 5
+    else:
+        irreps_in, irreps_out = "2x0e+2x0e+4x1o", "4x0e+2x0e+2x1o"
+        cls = {
+            "o3": e3nnLinear,
+            "element": e3nnElementLinear,
+            "moe": e3nnMoEElementLinear,
+        }[kind]
+        if kind != "o3":
+            options["num_elements"] = 2
+        if kind == "moe":
+            options["num_experts"] = 2
+        layer = cls(irreps_in, irreps_out, **options)
+        width = layer.irreps_in.dim
+    layer = layer.double().cpu()
+    inputs = torch.randn(4, width, requires_grad=True)
+    types = torch.tensor([0, 1, 1, 0])
+    args = (inputs, types) if kind in ("element", "moe") else (inputs,)
+    restored = deepcopy(layer)
+    expected = layer(*args)
+    identities = {name: id(parameter) for name, parameter in layer.named_parameters()}
+    enable_sigma_reparam(layer)
+    assert not torch.allclose(layer(*args), expected)
+    gamma = [p for name, p in layer.named_parameters() if name.endswith(".gamma")]
+    assert gamma
+    for parameter in gamma:
+        torch.testing.assert_close(
+            parameter, torch.ones_like(parameter), rtol=0, atol=0
+        )
+    parameters = dict(layer.named_parameters())
+    assert all(
+        id(parameters[name]) == identity for name, identity in identities.items()
+    )
+    before = {name: value.clone() for name, value in layer.named_buffers()}
+    derivative = torch.autograd.grad(
+        layer(*args).sin().sum(), inputs, create_graph=True
+    )[0]
+    derivative.square().sum().backward()
+    assert all(
+        p.grad is not None and p.grad.isfinite().all() and p.grad.count_nonzero()
+        for p in gamma
+    )
+    roles = get_parameter_roles(layer)
+    excluded = get_weight_decay_exclusions(layer)
+    for name in parameters:
+        if name.endswith(".gamma"):
+            assert roles[name] == "adam" and name in excluded
+    for name, value in layer.named_buffers():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+    optimizer = torch.optim.SGD(layer.parameters(), lr=1e-3)
+    optimizer.step()
+    update_sigma_reparam(layer)
+    enable_sigma_reparam(restored)
+    restored.load_state_dict(layer.state_dict(), strict=True)
+    torch.testing.assert_close(restored(*args), layer(*args), rtol=0, atol=0)
+    expected = layer(*args)
+    folded = fold_sigma_reparam(deepcopy(layer))
+    torch.testing.assert_close(folded(*args), expected, atol=1e-10, rtol=1e-10)
+    gradients = [
+        torch.autograd.grad(value.sin().sum(), inputs)[0]
+        for value in (expected, folded(*args))
+    ]
+    torch.testing.assert_close(*gradients, atol=1e-10, rtol=1e-10)
+    assert not any("sigma_reparam" in name for name in folded.state_dict())
+
+
+def test_sigma_reparam_optimizer_and_ema():
+    from tace.lightning.lit_model import LightningWrapperModel
+    from tace.models.linear import torchLinear
+    from tace.models.sigma_reparam import enable_sigma_reparam
+    from tace.utils.callbacks import EMACallback
+
+    class Wrapper(torch.nn.Module):
+        configure_optimizers = LightningWrapperModel.configure_optimizers
+        update_spectral_state = LightningWrapperModel.update_spectral_state
+
+    wrapper = Wrapper()
+    wrapper.model = enable_sigma_reparam(torchLinear(3, 4).double())
+    wrapper.device = torch.device("cpu")
+    wrapper.cfg = {"optimizer": {"_target_": "torch.optim.AdamW", "lr": 0.01}}
+    optimizer = wrapper.configure_optimizers()["optimizer"]
+    callback = EMACallback(decay=0.9, use_num_updates=False)
+    trainer = SimpleNamespace(global_step=0)
+    callback.on_train_start(trainer, wrapper)
+    old_vector = wrapper.model.sigma_reparam.v.clone()
+    wrapper.model(torch.randn(5, 3)).square().sum().backward()
+    optimizer.step()
+    assert not torch.equal(wrapper.model.sigma_reparam.v, old_vector)
+    trainer.global_step = 1
+    callback.on_train_batch_end(trainer, wrapper, None, None, 0)
+    state = deepcopy(wrapper.model.state_dict())
+    callback.on_validation_start(trainer, wrapper)
+    assert not torch.equal(wrapper.model.weight, state["weight"])
+    callback.on_validation_end(trainer, wrapper)
+    for name, value in wrapper.model.state_dict().items():
+        torch.testing.assert_close(value, state[name], atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("internal", [False, True])
 @pytest.mark.parametrize("num_nodes", [0, 7])
-def test_shared_linear(matrix, internal, num_nodes, double_precision):
+def test_shared_linear(internal, num_nodes, double_precision):
     import copy
 
     actual = e3nnLinear(
@@ -1354,16 +1465,19 @@ def test_shared_linear(matrix, internal, num_nodes, double_precision):
         "3x0e+0e+2x1o+5o",
         bias=True,
         internal_weights=internal,
-        use_matrix_weight=matrix,
     ).to(DEVICE)
+    from equivariantx.nn.linear import flat_weights
+
     reference = copy.deepcopy(actual)
-    reference.linear = o3.Linear(
+    old = o3.Linear(
         actual.irreps_in,
         actual.irreps_out,
         internal_weights=False,
-        shared_weights=False,
+        shared_weights=internal,
     ).to(DEVICE)
-    reference.load_state_dict(actual.state_dict(), strict=True)
+    reference.linear.forward = lambda features, weight: old(
+        features, flat_weights(weight, actual.weight_shapes, features)
+    )
     x = torch.randn(num_nodes, actual.irreps_in.dim, device=DEVICE, requires_grad=True)
     weight = (
         None
@@ -1389,14 +1503,11 @@ def test_shared_linear(matrix, internal, num_nodes, double_precision):
 
 
 @pytest.mark.parametrize("experts", [1, 2])
-@pytest.mark.parametrize("matrix", ["0", "1"])
 @pytest.mark.parametrize("lora", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("cartesian", [False, True])
-def test_tace_indexed_linear(
-    monkeypatch, experts, matrix, lora, dtype, device, cartesian
-):
+def test_tace_indexed_linear(monkeypatch, experts, lora, dtype, device, cartesian):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
     torch.set_default_dtype(dtype)
@@ -1406,7 +1517,6 @@ def test_tace_indexed_linear(
         "6x0e+4x1o+2x1o+2x2o",
         num_elements=3,
         bias=True,
-        use_matrix_weight=matrix,
         **({} if experts == 1 else {"num_experts": experts}),
     )
     if cartesian:
@@ -1466,7 +1576,7 @@ def test_tace_indexed_linear(
                 assert actual is None
             else:
                 torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
-    if device == "cuda" and dtype == torch.float64 and matrix == "1" and lora:
+    if device == "cuda" and dtype == torch.float64 and lora:
         torch.compiler.reset()
         compiled = torch.compile(
             module, backend="aot_eager", fullgraph=True, dynamic=True
@@ -1482,30 +1592,23 @@ def test_tace_indexed_linear(
 
 
 @pytest.mark.parametrize("kind", [e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear])
-def test_linear_layout_fixed_at_construction(monkeypatch, kind):
-    from tace.models.linear import switch_e3nn_weight_layout
+def test_linear_layout_loads_legacy_state(kind):
+    from tests.testing import legacy_linear_state_dict
 
     kwargs = {}
     if kind is not e3nnLinear:
         kwargs["num_elements"] = 3
     if kind is e3nnMoEElementLinear:
         kwargs["num_experts"] = 2
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "0")
-    flat = kind("4x0e+4x1o", "6x0e+6x1o", **kwargs)
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1")
-    matrix = kind("4x0e+4x1o", "6x0e+6x1o", **kwargs)
-    assert isinstance(flat.weight, torch.nn.Parameter)
-    assert isinstance(matrix.weight, torch.nn.ParameterList)
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "0")
-    assert isinstance(matrix.weight, torch.nn.ParameterList)
-    inputs = torch.randn(5, flat.irreps_in.dim)
+    original = kind("4x0e+4x1o", "6x0e+6x1o", **kwargs)
+    restored = kind("4x0e+4x1o", "6x0e+6x1o", **kwargs)
+    identities = [id(p) for p in restored.parameters()]
+    restored.load_state_dict(legacy_linear_state_dict(original), strict=True)
+    assert identities == [id(p) for p in restored.parameters()]
+    assert isinstance(restored.weight, torch.nn.ParameterList)
+    inputs = torch.randn(5, original.irreps_in.dim)
     args = (inputs,) if kind is e3nnLinear else (inputs, torch.tensor([0, 1, 2, 0, 1]))
-    reference = flat(*args)
-    for target in ("matrix", "flat", "matrix"):
-        switch_e3nn_weight_layout(flat, target)
-        assert flat.use_matrix_weight == (target == "matrix")
-        torch.testing.assert_close(flat(*args), reference, rtol=1e-12, atol=1e-12)
-    assert isinstance(
-        kind("4x0e", "6x0e", use_matrix_weight="1", **kwargs).weight,
-        torch.nn.ParameterList,
-    )
+    torch.testing.assert_close(restored(*args), original(*args), rtol=0, atol=0)
+    restored.load_state_dict(original.state_dict(), strict=True)
+    for name, value in restored.state_dict().items():
+        torch.testing.assert_close(value, original.state_dict()[name], rtol=0, atol=0)

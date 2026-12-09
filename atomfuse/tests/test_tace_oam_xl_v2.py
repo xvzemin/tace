@@ -209,7 +209,6 @@ def test_linear_tf32_normalization_order(
     )
     from tace.models.linear import e3nnLinear
 
-    monkeypatch.setenv("TACE_USE_MATRIX_WEIGHT", "1")
     torch.manual_seed(193)
     source = e3nnLinear(irreps_in, irreps_out, bias=True).cuda()
     candidate = transplant(LinearMap, source)
@@ -594,6 +593,8 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("current", "empty"),
         ("current_no_norm", "directed"),
         ("current_no_norm", "empty"),
+        ("current_sigma", "directed"),
+        ("current_sigma", "empty"),
         ("pair_energy", "directed"),
         ("pair_energy", "pairs"),
         ("pair_energy", "empty"),
@@ -615,7 +616,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
     from tace.lightning.torch_model import create_model
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 
-    for name, value in {"EQX": "1", "MATRIX_WEIGHT": "1", "COMPILE": "0"}.items():
+    for name, value in {"EQX": "1", "COMPILE": "0"}.items():
         monkeypatch.setenv(f"TACE_USE_{name}", value)
     monkeypatch.setenv("EQX_XL_COMPRESSED_RADIAL", "0")
     torch.manual_seed(190)
@@ -630,7 +631,11 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 target = target.setdefault(part, {})
             target[key] = deepcopy(value)
         if recipe in (
-            "current", "current_no_norm", "pair_energy", "pair_energy_residual"
+            "current",
+            "current_no_norm",
+            "current_sigma",
+            "pair_energy",
+            "pair_energy_residual",
         ):
             config["edge_embedding"]["type"] = "linear"
             config["edge_update"]["type"] = "element2"
@@ -671,6 +676,13 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe == "current_no_norm":
             config["num_layers"] = 6
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
+        if recipe == "current_sigma":
+            config.update(num_layers=2, num_channel=16, sigma_reparam=True)
+            config["atomic_basis"]["num_hidden_channel"] = 8
+            config["product_basis"]["num_hidden_channel"] = 16
+            config["readout_emlp"]["hidden"] = [32]
+            config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
+            config["long_range"]["les"] = {"enable": False}
         config.update(cutoff=6.0, max_neighbors=None, parity=None)
         config["scale_shift"].update(
             enable=True,
@@ -705,6 +717,17 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["layer_norm"]["final_norm_type"] is not None
         )
         candidate = TACEOAMXLV2.from_tace(source)
+        if recipe == "current_sigma":
+            from tace.models.sigma_reparam import update_sigma_reparam
+
+            source_buffers, candidate_buffers = (
+                dict(source.named_buffers()),
+                dict(candidate.named_buffers()),
+            )
+            for name in source_buffers:
+                if ".sigma_reparam." in name:
+                    assert source_buffers[name] is candidate_buffers[name]
+            update_sigma_reparam(candidate)
         original = dict(source.named_parameters())
         converted = dict(candidate.named_parameters())
         assert original.keys() == converted.keys()
@@ -2603,7 +2626,7 @@ def test_padded_latent_ewald_preserves_charge_energy_and_gradients(monkeypatch):
     from tace.models.adapter import TensorModel
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 
-    for name, value in {"EQX": "1", "MATRIX_WEIGHT": "1", "COMPILE": "0"}.items():
+    for name, value in {"EQX": "1", "COMPILE": "0"}.items():
         monkeypatch.setenv(f"TACE_USE_{name}", value)
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config.update(

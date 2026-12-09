@@ -10,8 +10,10 @@ import torch
 from e3nn import o3
 
 from equivariantx import co3
+from equivariantx.nn.linear import flat_weights
 from equivariantx.o3 import (
     ElementLinear,
+    Linear,
     MoEElementLinear,
     TransposeIrrepsLayout,
     UuuFullyConnectedSymmetricContraction,
@@ -25,6 +27,7 @@ from tace.models.linear import (
     e3nnLinear,
     e3nnMoEElementLinear,
     has_lora,
+    linear_weights,
 )
 from tace.models.mlp import ScaledSiLU
 from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
@@ -65,9 +68,9 @@ class _ScheduledCgtpACE(FullyConnectedSymmetricContraction):
             x.new_zeros(x.shape[0], dtype=torch.long) if self.agnostic else node_type
         )
         weights = [
-            torch.cat([p.reshape(elements, -1) for p in coef.weight], dim=1)
-            if isinstance(coef.weight, torch.nn.ParameterList)
-            else coef.weight.reshape(elements, -1)
+            flat_weights(linear_weights(coef), coef.weight_shapes, x).reshape(
+                elements, -1
+            )
             for coef in self.coefs
         ]
         out = self.scheduled_contraction(x, weights, types)
@@ -141,9 +144,7 @@ def spherical_bucket_product(module):
         return False
 
     def local_linear(op):
-        return (
-            type(op) is e3nnLinear and type(op.linear) is o3.Linear and not has_lora(op)
-        )
+        return type(op) is e3nnLinear and type(op.linear) is Linear and not has_lora(op)
 
     if not local_linear(module.linear):
         return False
@@ -253,10 +254,8 @@ class _ScheduledBilinearACE(BilinearACE):
         coef = self.coefs[1]
         elements = getattr(coef, "num_elements", 1)
         experts = getattr(coef, "num_experts", 1)
-        weight = (
-            torch.cat([w.reshape(elements, experts, -1) for w in coef.weight], dim=-1)
-            if coef.use_matrix_weight
-            else coef.weight.reshape(elements, experts, -1)
+        weight = torch.cat(
+            [w.reshape(elements, experts, -1) for w in linear_weights(coef)], dim=-1
         )
         types = (
             node_type
@@ -268,11 +267,7 @@ class _ScheduledBilinearACE(BilinearACE):
         shared = self.shared_coefs[1] if hasattr(self, "shared_coefs") else None
         shared_weight = None
         if shared is not None:
-            shared_weight = (
-                torch.cat([w.flatten() for w in shared.weight])
-                if shared.use_matrix_weight
-                else shared.weight
-            )
+            shared_weight = torch.cat([w.flatten() for w in linear_weights(shared)])
         output = self._contract(features, base, gates, weight, types, shared_weight)
         if shared is not None and shared.bias is not None:
             output = (
@@ -425,7 +420,7 @@ def _bilinear_rule(module, *, backend, automatic):
         or coef.irreps_in != ace.tp.irreps_out.simplify()
         or (shared and (len(shared) != 2 or type(shared[1]) is not e3nnLinear))
         or any(
-            type(m.linear) is not (co3.Linear if cartesian else o3.Linear)
+            type(m.linear) is not (co3.Linear if cartesian else Linear)
             or m.linear.internal_weights
             or has_lora(m)
             or (cartesian and m.linear.output_basis != "cartesian")
@@ -599,7 +594,7 @@ def product_rule(module, *, backend, task, automatic=False):
     standard = type(module) is FullyConnectedSymmetricContraction
     coef_type = e3nnLinear if module.agnostic else e3nnElementLinear
     if any(
-        type(coef) is not coef_type or type(coef.linear) is not o3.Linear
+        type(coef) is not coef_type or type(coef.linear) is not Linear
         for coef in module.coefs
     ):
         return None, "custom coefficient maps retain native execution"

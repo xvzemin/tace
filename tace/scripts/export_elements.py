@@ -17,10 +17,8 @@ from tace.models.adapter import TensorModel
 from tace.models.blocks import BodyEnergy, ScaleShift
 from tace.models.linear import (
     e3nnElementLinear,
-    e3nnLinear,
     e3nnMoEElementLinear,
     has_lora,
-    switch_e3nn_weight_layout,
 )
 from tace.models.physical_basis import ExpWeightedjnSphericalBesselBasis
 from tace.models.spherical.base import EdgeEmbedding, EdgeUpdate, NodeEmbedding
@@ -127,10 +125,6 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
         original = modules[name]
         if isinstance(module, (MergeLayerNorm, MergeRmsNorm)):
             module.block_weights = original.block_weights
-        if isinstance(module, (e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear)):
-            switch_e3nn_weight_layout(
-                module, "matrix" if original.use_matrix_weight else "flat"
-            )
         if isinstance(module, (e3nnElementLinear, e3nnMoEElementLinear)):
             for key, _ in module.named_parameters():
                 element_axes[f"{name}.{key}"] = (0, 1.0)

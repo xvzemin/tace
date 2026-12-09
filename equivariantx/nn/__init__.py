@@ -14,9 +14,12 @@ from .layer_norm import (
     MergeRmsNorm,
 )
 from .radial import MultiCutoffRadial, indexed_radial
+from .sigma_reparam import IrrepSigmaReparam, SigmaReparam
 from .softmax import GraphSoftmax, graph_softmax
 
 __all__ = [
+    "SigmaReparam",
+    "IrrepSigmaReparam",
     "SplineConvWeights",
     "SampleConvWeights",
     "StreamingGraphAttention",

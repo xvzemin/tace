@@ -128,7 +128,7 @@ def test_linear_compiled_derivatives(double_precision):
         return output, gradient
 
     x = torch.randn(3, 8, device=DEVICE, requires_grad=True)
-    weight = module.weight.detach().clone().requires_grad_()
+    weight = module.get_weights().detach().clone().requires_grad_()
     graph = make_fx(evaluate, tracing_mode="symbolic")(x, weight)
     compiled = torch.compile(graph, backend="inductor", fullgraph=True, dynamic=True)
     for size in (3, 5):

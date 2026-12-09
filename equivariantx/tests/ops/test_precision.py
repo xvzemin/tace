@@ -519,7 +519,7 @@ def test_uv_convolution_geometry_precision(backend):
         cutoff.float(),
         parameters,
     )
-    variables = features, vectors, weights, cutoff, up.weight, down.weight
+    variables = features, vectors, weights, cutoff, *up.weight, *down.weight
     for _ in range(2):
         torch.testing.assert_close(actual, expected, atol=3e-5, rtol=3e-5)
         gradients = [

@@ -174,6 +174,9 @@ def main():
     )
     model.reset_fidelity_idx(args.fidelity_idx)
     model.eval()
+    from tace.models.sigma_reparam import fold_sigma_reparam
+
+    fold_sigma_reparam(model)
     for param in model.parameters():
         param.requires_grad = False
     if args.conv_weights is not None:
