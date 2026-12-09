@@ -595,11 +595,18 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("current_no_norm", "empty"),
         ("current_sigma", "directed"),
         ("current_sigma", "empty"),
+        ("current_radial_norm", "directed"),
+        ("current_radial_norm", "pairs"),
+        ("current_radial_norm", "empty"),
         ("merge_scaled_add", "directed"),
         ("merge_layerscale", "directed"),
         ("merge_rezero", "directed"),
         ("merge_layerscale", "empty"),
         ("merge_ordered", "directed"),
+        ("merge_bb", "directed"),
+        ("merge_bb", "empty"),
+        ("merge_bb_ordered", "directed"),
+        ("merge_ab", "directed"),
         ("pair_energy", "directed"),
         ("pair_energy", "pairs"),
         ("pair_energy", "empty"),
@@ -639,6 +646,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             "current",
             "current_no_norm",
             "current_sigma",
+            "current_radial_norm",
             "pair_energy",
             "pair_energy_residual",
         ):
@@ -681,24 +689,40 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe == "current_no_norm":
             config["num_layers"] = 6
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
-        if recipe == "current_sigma" or recipe.startswith("merge_"):
+        if recipe in ("current_sigma", "current_radial_norm") or recipe.startswith(
+            "merge_"
+        ):
             config.update(num_layers=2, num_channel=16, sigma_reparam=True)
             config["atomic_basis"]["num_hidden_channel"] = 8
             config["product_basis"]["num_hidden_channel"] = 16
             config["readout_emlp"]["hidden"] = [32]
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
             config["long_range"]["les"] = {"enable": False}
+        if recipe == "current_radial_norm":
+            config["edge_embedding"]["type"] = "identity"
+            config["radial_basis"].update(
+                distance_transform=None, mlp_norm="layer_norm"
+            )
+            config["resnet"].update(type="BB", merge_type="layerscale")
         if recipe.startswith("merge_"):
             config["resnet"].update(
                 merge_type="layerscale"
-                if recipe == "merge_ordered"
+                if recipe
+                in ("merge_ordered", "merge_bb", "merge_bb_ordered", "merge_ab")
                 else recipe.removeprefix("merge_"),
-                use_first_resnet=True,
+                use_first_resnet=recipe not in ("merge_bb", "merge_bb_ordered"),
+                type="BB"
+                if recipe in ("merge_bb", "merge_bb_ordered")
+                else "AB"
+                if recipe == "merge_ab"
+                else "BAB",
             )
-            if recipe == "merge_ordered":
+            if recipe.endswith("ordered"):
                 config["product_basis"].update(
                     type="asymmetric_contraction", correlation=3
                 )
+            if recipe in ("merge_bb", "merge_ab") and first_pre_norm:
+                config["layer_norm"]["pre_norm_type"] = "merge_rms_norm"
         config.update(cutoff=6.0, max_neighbors=None, parity=None)
         config["scale_shift"].update(
             enable=True,
@@ -722,13 +746,22 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             )
         ]
         source = create_model(config, stats, targets, []).double().cuda().train()
+        if recipe == "current_radial_norm":
+            for module in source.modules():
+                if isinstance(module, torch.nn.LayerNorm):
+                    torch.nn.init.uniform_(module.weight, 0.7, 1.3)
+                    torch.nn.init.uniform_(module.bias, -0.2, 0.2)
         representation = source.readout_fn.representation
         first_interaction = representation.interactions[0]
         use_first_norm = (
             first_pre_norm and config["layer_norm"]["pre_norm_type"] is not None
         )
-        assert hasattr(first_interaction, "norm1") == use_first_norm
-        assert hasattr(first_interaction, "norm2") == use_first_norm
+        assert hasattr(first_interaction, "norm1") == (
+            use_first_norm and config["resnet"]["type"] in ("BB", "BAB")
+        )
+        assert hasattr(first_interaction, "norm2") == (
+            use_first_norm and config["resnet"]["type"] in ("AB", "BAB")
+        )
         assert hasattr(representation, "final_norm") == (
             config["layer_norm"]["final_norm_type"] is not None
         )
@@ -833,6 +866,8 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if use_first_norm and topology != "empty":
             names = tuple(original)
             for norm in ("norm1", "norm2"):
+                if not hasattr(first_interaction, norm):
+                    continue
                 name = f"readout_fn.representation.interactions.0.{norm}.weight"
                 gradient = results[1][1][names.index(name)]
                 assert gradient is not None and gradient.isfinite().all()

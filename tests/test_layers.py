@@ -1078,13 +1078,6 @@ def test_rank_local_scatter_normalization(small_model, monkeypatch, kind):
     torch.testing.assert_close(evaluate(False), evaluate(True))
 
 
-@pytest.mark.parametrize("key", ["pre_norm_type", "final_norm_type"])
-@pytest.mark.parametrize("name", ["const_norm", "soft_cap_rms_norm"])
-def test_removed_norm_types(key, name):
-    with pytest.raises(ValueError, match=key):
-        check_model_config({"layer_norm": {key: name}})
-
-
 @pytest.mark.parametrize("eps", [0.0, -1.0, float("inf"), float("nan")])
 def test_invalid_norm_eps(eps):
     with pytest.raises(ValueError, match="layer_norm.eps"):

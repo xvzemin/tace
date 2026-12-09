@@ -406,6 +406,7 @@ class Representation(torch.nn.Module):
         )
         descriptors, element_offsets = [], {}
         for index, (inter, product) in enumerate(zip(self.interactions, self.products)):
+            residual_bb = inter.resnetBB(nodes) if hasattr(inter, "resnetBB") else None
             residual_ba = inter.resnetBA(nodes) if hasattr(inter, "resnetBA") else None
             if hasattr(inter, "norm1"):
                 nodes = inter.norm1(nodes)
@@ -443,7 +444,8 @@ class Representation(torch.nn.Module):
             )
             if hasattr(inter, "norm2"):
                 message = inter.norm2(message)
-            nodes = product(message, node_type, residual_ab, data["batch"])
+            shortcut = residual_bb if residual_bb is not None else residual_ab
+            nodes = product(message, node_type, shortcut, data["batch"])
             if index == self.num_layers - 1 and hasattr(self, "final_norm"):
                 nodes = self.final_norm(nodes)
             descriptors.append(nodes)

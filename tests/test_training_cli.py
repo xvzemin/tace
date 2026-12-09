@@ -125,23 +125,43 @@ def test_fast_train_automatic_contract(xl_training_recipe, monkeypatch, first_pr
 @pytest.mark.parametrize(
     "merge_type", [None, "add", "scaled_add", "layerscale", "rezero"]
 )
-def test_fast_train_residual_merge(xl_training_recipe, merge_type):
+@pytest.mark.parametrize("resnet_type", ["BB", "AB", "BAB"])
+@pytest.mark.parametrize("first_resnet", [False, True])
+def test_fast_train_residual_merge(
+    xl_training_recipe, merge_type, resnet_type, first_resnet
+):
     from tace.scripts.train_fast import select_schedule
 
+    xl_training_recipe.model.config.resnet.type = resnet_type
+    xl_training_recipe.model.config.resnet.use_first_resnet = first_resnet
     xl_training_recipe.model.config.resnet.merge_type = merge_type
     assert select_schedule(xl_training_recipe) == "oam_v2"
+    if resnet_type == "BB":
+        del xl_training_recipe.model.config.resnet.type
+        assert select_schedule(xl_training_recipe) == "oam_v2"
     xl_training_recipe.model.config.resnet.merge_type = "unknown"
     assert select_schedule(xl_training_recipe) == "atomfuse"
 
 
 @pytest.mark.parametrize(
-    "layers,channels,interaction_channels,product_channels,bias,readout",
+    "layers,channels,interaction_channels,product_channels,bias,readout,"
+    "edge_embedding,distance_transform,mlp_norm",
     [
-        (10, 128, 64, 256, True, [512]),
-        (8, 256, None, None, False, [1024]),
-        (2, 256, 128, 256, True, [1024]),
-        (6, 512, 64, 256, False, [2048]),
-        (3, 192, [32, None, 96], [None, 384, 64], False, [512]),
+        (10, 128, 64, 256, True, [512], "linear", "Attenuation", None),
+        (8, 256, None, None, False, [1024], "linear", "Attenuation", None),
+        (2, 256, 128, 256, True, [1024], "linear", "Attenuation", None),
+        (6, 512, 64, 256, True, [2048], "identity", None, "layer_norm"),
+        (
+            3,
+            192,
+            [32, None, 96],
+            [None, 384, 64],
+            False,
+            [512],
+            "linear",
+            "Attenuation",
+            None,
+        ),
     ],
 )
 @pytest.mark.parametrize("first_resnet", [None, False, True])
@@ -164,6 +184,9 @@ def test_fast_train_current_architecture(
     product_channels,
     bias,
     readout,
+    edge_embedding,
+    distance_transform,
+    mlp_norm,
     first_resnet,
     first_pre_norm,
     pre_norm,
@@ -177,10 +200,11 @@ def test_fast_train_current_architecture(
     updates = {
         "num_layers": layers,
         "num_channel": channels,
-        "edge_embedding.type": "linear",
+        "edge_embedding.type": edge_embedding,
         "edge_update.type": "element2",
         "radial_basis.radial_basis": "j0",
-        "radial_basis.mlp_norm": None,
+        "radial_basis.distance_transform": distance_transform,
+        "radial_basis.mlp_norm": mlp_norm,
         "radial_basis.bias": bias,
         "atomic_basis.num_hidden_channel": interaction_channels,
         "atomic_basis.nonlinear": None,
@@ -226,6 +250,9 @@ def test_fast_train_current_architecture(
         ("product_basis.num_hidden_channel", 64.5),
         ("product_basis.num_hidden_channel", [256] * (layers + 1)),
         ("product_basis.num_hidden_channel", [None] * (layers - 1) + [0]),
+        ("edge_embedding.type", "nonlinear"),
+        ("radial_basis.distance_transform", "Agnesi"),
+        ("radial_basis.mlp_norm", "unknown"),
         ("radial_basis.bias", "false"),
         ("radial_basis.bias", 1),
         ("resnet.use_first_resnet", "false"),

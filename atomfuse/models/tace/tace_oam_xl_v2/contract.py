@@ -56,6 +56,7 @@ DEFAULTS = {
     "atomic_basis.l1l2": None,
     "atomic_basis.nonlinear": "gate",
     "product_basis.l1l2": None,
+    "resnet.type": "BB",
     "resnet.use_first_resnet": False,
     "layer_norm.use_first_pre_norm": False,
     "readout_emlp.use_alllayer": False,
@@ -117,8 +118,24 @@ def architecture_mismatches(config):
             if value not in (None, expected):
                 mismatches.append(path)
             continue
+        if path == "radial_basis.distance_transform":
+            if value not in (None, expected):
+                mismatches.append(path)
+            continue
+        if modern and path == "edge_embedding.type":
+            if value not in ("identity", "linear"):
+                mismatches.append(path)
+            continue
+        if modern and path == "radial_basis.mlp_norm":
+            if value not in (None, "identity", "layer_norm"):
+                mismatches.append(path)
+            continue
         if path == "resnet.merge_type":
             if value not in (None, "add", "scaled_add", "layerscale", "rezero"):
+                mismatches.append(path)
+            continue
+        if path == "resnet.type":
+            if value not in ("BB", "AB", "BAB"):
                 mismatches.append(path)
             continue
         if path in ("num_layers", "num_channel"):
@@ -139,8 +156,9 @@ def architecture_mismatches(config):
         if isinstance(expected, bool):
             configurable = path in (
                 "layer_norm.use_first_pre_norm",
+                "resnet.use_first_resnet",
                 "sigma_reparam",
-            ) or (modern and path in ("radial_basis.bias", "resnet.use_first_resnet"))
+            ) or (modern and path == "radial_basis.bias")
             if not isinstance(value, bool) or (not configurable and value != expected):
                 mismatches.append(path)
             continue
