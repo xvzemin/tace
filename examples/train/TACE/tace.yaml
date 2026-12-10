@@ -458,10 +458,6 @@ model:
       hidden: [16]
       use_alllayer: false # (bool) recommended false
       use_one_body_magmoms: true
-      two_body_energy:
-        enable: false # learn a radial pair energy
-      three_body_energy:
-        enable: false # learn a cosine-weighted energy for distinct neighbor pairs
 
     scale_shift:
       enable: true
@@ -475,6 +471,8 @@ model:
     short_range:
       zbl: # metal units
         enable: false    # recommended true
+        cutoff_fn: null
+        screening: [0.23, 0.88534, 0.18175, 0.50986, 0.28022, 0.028171, 3.1998, 0.94229, 0.4029, 0.20162]
         trainable: false # true: learn the screening-length exponent and prefactor
 
     long_range:
@@ -506,7 +504,11 @@ model:
         enable: false
         normalizer: 1.0 # (float)
 
-    special: # optional heads; ordinary energy/forces/stress training does not need them
+    special:
+      covalent_radii:
+        type: pyykko
+        scale: 1.0
+
       # Requires direct_hessian labels and a matching loss; see examples/train/HIP-TACE.
       # direct_hessian:
       #   cutoff: 16.0 # Hessian edge cutoff

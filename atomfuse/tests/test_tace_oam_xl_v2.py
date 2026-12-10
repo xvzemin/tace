@@ -595,6 +595,8 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("current_no_norm", "empty"),
         ("current_sigma", "directed"),
         ("current_sigma", "empty"),
+        ("current_zbl", "directed"),
+        ("current_zbl", "empty"),
         ("current_glu", "directed"),
         ("current_glu", "empty"),
         ("current_radial_norm", "directed"),
@@ -609,12 +611,12 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("merge_bb", "empty"),
         ("merge_bb_ordered", "directed"),
         ("merge_ab", "directed"),
-        ("pair_energy", "directed"),
-        ("pair_energy", "pairs"),
-        ("pair_energy", "empty"),
-        ("pair_energy_residual", "directed"),
-        ("pair_energy_residual", "pairs"),
-        ("pair_energy_residual", "empty"),
+        ("wide_readout", "directed"),
+        ("wide_readout", "pairs"),
+        ("wide_readout", "empty"),
+        ("wide_residual", "directed"),
+        ("wide_residual", "pairs"),
+        ("wide_residual", "empty"),
     ],
 )
 @pytest.mark.parametrize("first_pre_norm", [False, True])
@@ -649,9 +651,10 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             "current_no_norm",
             "current_sigma",
             "current_glu",
+            "current_zbl",
             "current_radial_norm",
-            "pair_energy",
-            "pair_energy_residual",
+            "wide_readout",
+            "wide_residual",
         ):
             config["edge_embedding"]["type"] = "linear"
             config["edge_update"]["type"] = "element2"
@@ -678,16 +681,14 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                     make_alpha_positive=True,
                 ),
             )
-        if recipe in ("pair_energy", "pair_energy_residual"):
-            config["resnet"]["use_first_resnet"] = recipe == "pair_energy_residual"
+        if recipe in ("wide_readout", "wide_residual"):
+            config["resnet"]["use_first_resnet"] = recipe == "wide_residual"
             config["num_channel"] = 256
             config["radial_basis"]["bias"] = False
             config["product_basis"]["num_hidden_channel"] = None
             config["readout_emlp"]["hidden"] = [1024]
             config["layer_norm"]["eps"] = 0.1
             config["long_range"]["les"] = {"enable": False}
-            config["readout_emlp"]["two_body_energy"]["enable"] = True
-            config["readout_emlp"]["three_body_energy"]["enable"] = True
         config["layer_norm"]["use_first_pre_norm"] = first_pre_norm
         if recipe == "current_no_norm":
             config["num_layers"] = 6
@@ -695,6 +696,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         if recipe in (
             "current_sigma",
             "current_glu",
+            "current_zbl",
             "current_radial_norm",
         ) or recipe.startswith("merge_"):
             config.update(num_layers=2, num_channel=16, sigma_reparam=True)
@@ -741,6 +743,31 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             scale_zbl=False,
         )
         config["short_range"]["zbl"].update(enable=True, trainable=True)
+        if recipe == "current_zbl":
+            config["radial_basis"]["bias"] = False
+            config["resnet"]["use_first_resnet"] = True
+            config["layer_norm"].update(
+                pre_norm_type="merge_rms_norm",
+                final_norm_type="merge_rms_norm",
+                eps=0.1,
+            )
+            config["special"]["covalent_radii"] = {"type": "pyykko", "scale": 1.1}
+            config["short_range"]["zbl"].update(
+                cutoff_fn="c3taylor",
+                trainable=False,
+                screening=[
+                    0.23,
+                    0.88534,
+                    0.18175,
+                    0.50986,
+                    0.28022,
+                    0.028171,
+                    3.1998,
+                    0.94229,
+                    0.4029,
+                    0.20162,
+                ],
+            )
         targets = ["energy", "forces", "stress"]
         config["target_property"] = targets
         stats = [
@@ -773,7 +800,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["layer_norm"]["final_norm_type"] is not None
         )
         candidate = TACEOAMXLV2.from_tace(source)
-        if recipe in ("current_sigma", "current_glu"):
+        if recipe in ("current_sigma", "current_glu", "current_zbl"):
             from tace.models.sigma_reparam import update_sigma_reparam
 
             for model in (source, candidate):
@@ -805,7 +832,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         candidate.load_state_dict(source.state_dict(), strict=True)
         assert get_parameter_roles(source) == get_parameter_roles(candidate)
         assert set(get_parameter_roles(candidate).values()) <= {"matrix", "adam"}
-        if recipe in ("current_sigma", "current_glu"):
+        if recipe in ("current_sigma", "current_glu", "current_zbl"):
             roles = get_parameter_roles(candidate)
             for name in original:
                 if ".linear_gate.weight." in name:
@@ -872,16 +899,6 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 )
                 output["forces"] = output["forces"][:4]
             results.append((output, gradients))
-        if recipe in ("pair_energy", "pair_energy_residual") and topology != "empty":
-            names = tuple(original)
-            for key in (
-                "readout_fn.atomic_energy_layer.two_body_projection.weight",
-                "readout_fn.atomic_energy_layer.three_body_projection.weight",
-                "readout_fn.representation.node_embedding.embedding.weight",
-            ):
-                gradient = results[1][1][names.index(key)]
-                assert gradient is not None and gradient.isfinite().all()
-                assert gradient.count_nonzero(), key
         if recipe.startswith("merge_") and topology != "empty":
             for name, gradient in zip(original, results[1][1]):
                 if ".merge." in name:
@@ -908,7 +925,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                     reference, actual, rtol=1e-8, atol=1e-8, msg=name
                 )
         if (
-            recipe in ("current_sigma", "current_glu")
+            recipe in ("current_sigma", "current_glu", "current_zbl")
             and topology == "directed"
             and not first_pre_norm
         ):

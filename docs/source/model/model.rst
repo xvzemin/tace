@@ -30,43 +30,22 @@ produces both branches; ``hidden`` specifies the width after gating.
 The final output map remains linear. Tensor readouts use invariant scalar
 gates and carry those scalars between hidden layers.
 
-Body energies
--------------
+Atomic reference energies
+-------------------------
 
-``BodyEnergy`` always includes the element- and fidelity-dependent one-body
-reference. Its ``repr`` lists the enabled orders, for example ``bodies=[1, 3]``,
-and the atomic reference energies for each fidelity in element-table order.
-Under ``model.config.readout_emlp``, set ``two_body_energy.enable`` or
-``three_body_energy.enable`` to add the corresponding atomic energy after scale
-and shift. Both default to ``false`` and are independent of ZBL. Each projects
-the initial node embeddings with its own bias-free linear layer to obtain
-symmetric bond coefficients. They share 16 fixed Gaussian functions of the true
-bond length, regardless of the convolution basis or its size.
-Each bond is multiplied once by the model's ``radial_basis.cutoff_fn``
-envelope, independently of ``radial_basis.apply_cutoff``. Neither readout uses
-the convolution's distance transform or a separate switching radius.
+``AtomicEnergy`` looks up element- and fidelity-dependent atomic reference
+energies, which are added after scale and shift.
 
-The two-body energy counts each undirected bond once. The three-body energy
-uses an independently learned scalar amplitude :math:`a_{ij}` on each bond:
+.. note::
 
-.. math::
-
-   E_i^{(3)} = \sum_{j<k} a_{ij}a_{ik}\cos\theta_{jik}
-   = \tfrac12\left(\left\|\sum_j a_{ij}\hat{\mathbf r}_{ij}\right\|^2
-     - \sum_j a_{ij}^2\right).
-
-The sums run over neighbors of atom :math:`i`, including periodic images.
-An atom with fewer than two neighbors has zero three-body energy.
+   TACE/TECE use isolated atoms with reference energy labels as training
+   constraints to provide a physical prior. We typically keep isolated atoms
+   at no more than 1% of the training structures.
 
 ZBL repulsion
 -------------
 
-Set ``short_range.zbl.enable: true`` to add the per-atom repulsion.
-With ``short_range.zbl.trainable: false`` (default), the screening parameters
-are fixed. With ``true``, the screening-length exponent and prefactor become
-trainable with unchanged initial values. Both modes use ``radial_basis.cutoff_fn`` and,
-for polynomial envelopes, ``radial_basis.polynomial_cutoff``, with the sum of
-the two covalent radii as the pair cutoff.
+See https://www.srim.org/SRIM%20Book%20%28Review%20Pages%29.htm.
 
 Legacy model building blocks
 ----------------------------

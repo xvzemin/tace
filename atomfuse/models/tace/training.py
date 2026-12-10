@@ -243,7 +243,7 @@ def _regional_bucket_model(model):
         return False
     from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
     from tace.models.adapter import TensorModel
-    from tace.models.blocks import BodyEnergy, ScaleShift
+    from tace.models.blocks import AtomicEnergy, ScaleShift
     from tace.models.mlp import ACTIVATION
     from tace.models.radial import (
         C2PolynomialCutoff,
@@ -296,12 +296,19 @@ def _regional_bucket_model(model):
             "zbl" not in host._modules
             or (
                 type(host.zbl) is ZBLBasis
-                and host.zbl.is_polynomial_cutoff
-                and host.zbl.cutoff_fn is C2PolynomialCutoff.calculate_envelope
+                and (
+                    (
+                        host.zbl.is_polynomial_cutoff
+                        and host.zbl.cutoff_fn is C2PolynomialCutoff.calculate_envelope
+                    )
+                    or (
+                        host.zbl.taylor_order in (2, 3)
+                        and host.zbl.cutoff_fn == f"c{host.zbl.taylor_order}taylor"
+                    )
+                )
             )
         )
-        and type(host.atomic_energy_layer) is BodyEnergy
-        and host.atomic_energy_layer.radial_basis is None
+        and type(host.atomic_energy_layer) is AtomicEnergy
         and 0
         < model.num_fidelities
         == host.num_fidelities

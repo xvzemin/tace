@@ -10,8 +10,6 @@ from ase.data import covalent_radii
 
 from equivariantx.nn import SphericalBesselBasis
 from equivariantx.nn.bessel import compute_jn_zeros
-from tace.models.blocks import BodyEnergy
-from tace.models.linear import torchLinear
 from tace.models.radial import (
     AgnesiTransform,
     AttenuationTransform,
@@ -27,94 +25,6 @@ from tace.models.radial import (
 )
 
 pytestmark = pytest.mark.usefixtures("double_precision")
-
-
-def test_two_body_energy_and_derivatives():
-    torch.manual_seed(42)
-    pair = BodyEnergy([{}], [1, 8], in_features=4, cutoff=6.0, two_body=True)
-    torch.manual_seed(42)
-    default = torchLinear(4, 32, bias=False)
-    assert pair.two_body_projection.bias is None
-    assert pair.two_body_projection.alpha == default.alpha
-    torch.testing.assert_close(
-        pair.two_body_projection.weight, default.weight, atol=0, rtol=0
-    )
-    table = torch.randn(2, 4, requires_grad=True)
-    r = torch.tensor(
-        [0.1, 0.55, 0.72, 0.95, 1.3, 5.0, 5.7, 6.0, 6.1], requires_grad=True
-    )
-    n = r.numel()
-    atoms = torch.arange(2 * n)
-    edges = torch.stack((atoms, atoms ^ 1))
-    types = torch.cat((atoms % 2, torch.tensor([0])))
-    length = r.repeat_interleave(2)
-    nodes = table[types]
-    actual = pair(types, edges, length, nodes, torch.ones_like(length))[1]
-
-    # One independently evaluated, undirected pair per distance.
-    u, v = (table @ pair.two_body_projection.weight.T / math.sqrt(4)).chunk(2, dim=1)
-    coefficients = (u[0] * v[1] + u[1] * v[0]) / 2
-    centers = torch.linspace(0, 6, 16)
-    spacing = centers[1] - centers[0]
-    gaussians = torch.exp(-0.5 * ((r[:, None] - centers) / spacing) ** 2)
-    expected = gaussians @ coefficients
-    torch.testing.assert_close(actual[:-1], expected.repeat_interleave(2) / 2)
-    assert actual[-1] == 0
-    torch.testing.assert_close(
-        pair(types, edges[:, :0], r[:0], nodes, r[:0])[1], torch.zeros_like(actual)
-    )
-    for _ in range(3):
-        actual = torch.autograd.grad(actual.sum(), r, create_graph=True)[0]
-        expected = torch.autograd.grad(expected.sum(), r, create_graph=True)[0]
-        torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-9)
-    for grad in torch.autograd.grad(
-        actual.square().sum(), (table, pair.two_body_projection.weight)
-    ):
-        assert grad.isfinite().all() and grad.count_nonzero()
-
-
-def test_three_body_energy_matches_explicit_neighbor_pairs():
-    term = BodyEnergy([{}], [1, 8], in_features=4, cutoff=6.0, three_body=True)
-    nodes = torch.randn(4, 4, requires_grad=True)
-    assert term.three_body_projection.bias is None
-    assert term.three_body_projection.alpha == 1 / math.sqrt(nodes.shape[-1])
-    # Three neighbors for center 0, one each for centers 1 and 2, none for 3.
-    edges = torch.tensor([[1, 2, 3, 0, 0], [0, 0, 0, 1, 2]])
-    types = torch.tensor([1, 0, 0, 1])
-    v = torch.randn(5, 3, requires_grad=True)
-    r = v.norm(dim=-1)
-    envelope = torch.ones_like(r)
-    actual = term(types, edges, r, nodes, envelope, v)[2]
-    u, w = (
-        nodes @ term.three_body_projection.weight.T / math.sqrt(nodes.shape[-1])
-    ).chunk(2, dim=-1)
-    src, dst = edges
-    centers = torch.linspace(0.0, 6.0, 16)
-    basis = torch.exp(-0.5 * ((r[:, None] - centers) / (centers[1] - centers[0])) ** 2)
-    a = ((u[src] * w[dst] + w[src] * u[dst]) * basis).sum(-1) / 2
-    j, k = torch.triu_indices(3, 3, offset=1)
-    cosine = (v[j] * v[k]).sum(-1) / (r[j] * r[k])
-    explicit = (a[j] * a[k] * cosine).sum()
-    torch.testing.assert_close(actual[0], explicit)
-    assert not actual[1:].count_nonzero()
-    torch.testing.assert_close(
-        term(types, edges[:, :0], r[:0], nodes, envelope[:0], v[:0])[2],
-        torch.zeros_like(actual),
-    )
-    order = torch.tensor([3, 2, 0, 4, 1])
-    reflected = v[order][:, [1, 0, 2]]
-    torch.testing.assert_close(
-        term(types, edges[:, order], r[order], nodes, envelope[order], reflected)[2],
-        actual,
-    )
-
-    def gradients(energy):
-        (dv,) = torch.autograd.grad(energy, v, create_graph=True)
-        return dv, torch.autograd.grad(
-            dv.square().sum(), (nodes, term.three_body_projection.weight)
-        )
-
-    torch.testing.assert_close(gradients(actual.sum()), gradients(explicit))
 
 
 @pytest.mark.parametrize(
@@ -432,7 +342,9 @@ def test_polynomial_cutoff_near_boundary(cutoff_cls, order, p):
     assert bool((actual > 0).all())
 
 
-@pytest.mark.parametrize("cutoff_name", ["cosine", "mollifier", "c2poly", "c3poly"])
+@pytest.mark.parametrize(
+    "cutoff_name", ["cosine", "mollifier", "c2poly", "c3poly", "c2taylor", "c3taylor"]
+)
 @pytest.mark.parametrize("trainable", [False, True])
 def test_zbl_cutoff_boundary(cutoff_name, trainable):
     module = ZBLBasis(cutoff_name, trainable=trainable)
@@ -463,8 +375,26 @@ def test_zbl_cutoff_boundary(cutoff_name, trainable):
         ("c3poly", C3PolynomialCutoff),
     ],
 )
-def test_zbl_screening(name, envelope):
-    fixed = ZBLBasis(name, p=3)
+@pytest.mark.parametrize(
+    "screening",
+    [
+        None,
+        [
+            0.23,
+            0.88534,
+            0.18175,
+            0.50986,
+            0.28022,
+            0.028171,
+            3.1998,
+            0.94229,
+            0.4029,
+            0.20162,
+        ],
+    ],
+)
+def test_zbl_screening(name, envelope, screening):
+    fixed = ZBLBasis(name, p=3, screening=screening)
     assert not tuple(fixed.parameters())
     shapes = {
         "c": (4,),
@@ -475,12 +405,12 @@ def test_zbl_screening(name, envelope):
     }
     assert {k: v.shape for k, v in fixed.state_dict().items()} == shapes
 
-    module = ZBLBasis(name, trainable=True, p=3)
+    module = ZBLBasis(name, trainable=True, p=3, screening=screening)
     assert {k: v.shape for k, v in module.state_dict().items()} == shapes
     parameters = dict(module.named_parameters())
     initial = {
-        "a_prefactor": 0.4543,
-        "a_exp": 0.300,
+        "a_prefactor": 0.4543 if screening is None else screening[1],
+        "a_exp": 0.300 if screening is None else screening[0],
     }
     assert parameters.keys() == initial.keys()
     for key, value in initial.items():
@@ -506,7 +436,9 @@ def test_zbl_screening(name, envelope):
     observed = module(r.repeat_interleave(2)[:, None], *inputs)
     reference = {k: v.detach().clone().requires_grad_() for k, v in parameters.items()}
     a = reference["a_prefactor"] * 0.529 / atoms.double().pow(reference["a_exp"]).sum()
-    rates = r.new_tensor([3.2, 0.9423, 0.4028, 0.2016])
+    rates = r.new_tensor(
+        [3.2, 0.9423, 0.4028, 0.2016] if screening is None else screening[6:]
+    )
     phi = (module.c * (-r[:, None] / a * rates).exp()).sum(-1)
     cutoff = module.covalent_radii[atoms].sum()
     fn = (
@@ -528,7 +460,7 @@ def test_zbl_screening(name, envelope):
     assert all(torch.all(g.isfinite() & (g != 0)) for g in gradients)
 
 
-@pytest.mark.parametrize("name", ["c2poly", "c3poly"])
+@pytest.mark.parametrize("name", ["c2poly", "c3poly", "c2taylor", "c3taylor"])
 def test_zbl_functional_capture(name):
     from torch.fx.experimental.proxy_tensor import make_fx
 
@@ -814,3 +746,209 @@ def test_batch_mlp_matches_independent_paths(version, hidden, double_precision):
 
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(derivatives(actual), derivatives(expected))
+
+
+@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize(
+    "elements", [(1, 1), (2, 2), (3, 3), (6, 6), (8, 8), (26, 26), (1, 8), (3, 8)]
+)
+def test_zbl_taylor_values_and_mixed_derivatives(order, elements):
+    module = ZBLBasis(
+        f"c{order}taylor",
+        trainable=True,
+        screening=[
+            0.23,
+            0.88534,
+            0.18175,
+            0.50986,
+            0.28022,
+            0.028171,
+            3.1998,
+            0.94229,
+            0.4029,
+            0.20162,
+        ],
+        covalent_radii={"type": "pyykko", "scale": 1.1},
+    )
+    numbers = torch.tensor(elements)
+    cutoff = module.covalent_radii[numbers].sum()
+    distance = (cutoff * torch.tensor([0.1, 0.35, 0.7])).requires_grad_()
+    indices = torch.arange(2 * len(distance))
+    edges = torch.stack((indices, indices ^ 1))
+    actual = (
+        module(distance.repeat_interleave(2), indices % 2, edges, numbers)
+        .reshape(-1, 2)
+        .sum(-1)
+    )
+    a = module.a_prefactor * 0.529 / numbers.double().pow(module.a_exp).sum()
+    rates = distance.new_tensor([3.1998, 0.94229, 0.4029, 0.20162]) / a
+
+    def uncut(r):
+        return (
+            14.3996
+            * elements[0]
+            * elements[1]
+            * (module.c * (-r[..., None] * rates).exp()).sum(-1)
+            / r
+        )
+
+    endpoint = cutoff.detach().requires_grad_()
+    derivative = uncut(endpoint)
+    expected = uncut(distance) - derivative
+    for k in range(1, order + 1):
+        derivative = torch.autograd.grad(derivative, endpoint, create_graph=True)[0]
+        expected = expected - derivative * (distance - endpoint) ** k / math.factorial(
+            k
+        )
+    torch.testing.assert_close(actual, expected, rtol=2e-12, atol=1e-10)
+    assert (actual > 0).all()
+    actual_force = -torch.autograd.grad(actual.sum(), distance, create_graph=True)[0]
+    expected_force = -torch.autograd.grad(expected.sum(), distance, create_graph=True)[
+        0
+    ]
+    torch.testing.assert_close(actual_force, expected_force, rtol=2e-11, atol=1e-9)
+    assert (actual_force > 0).all()
+    torch.testing.assert_close(
+        torch.autograd.grad(actual_force.square().sum(), tuple(module.parameters())),
+        torch.autograd.grad(expected_force.square().sum(), tuple(module.parameters())),
+        rtol=2e-10,
+        atol=1e-7,
+    )
+
+
+@pytest.mark.parametrize("order", [2, 3])
+def test_zbl_taylor_near_cutoff(order):
+    module = ZBLBasis(
+        f"c{order}taylor",
+        screening=[
+            0.23,
+            0.88534,
+            0.18175,
+            0.50986,
+            0.28022,
+            0.028171,
+            3.1998,
+            0.94229,
+            0.4029,
+            0.20162,
+        ],
+    )
+    cutoff = 2 * module.covalent_radii[2]
+    distance = cutoff * (1 - torch.tensor([1e-3, 1e-5, 1e-8, 1e-10]))
+    screening = module.a_prefactor * 0.529 / (2 * torch.tensor(2.0).pow(module.a_exp))
+    rates = torch.tensor([3.1998, 0.94229, 0.4029, 0.20162]) / screening
+    actual = module.taylor_potential(distance[:, None], cutoff, screening).squeeze(-1)
+    expected = []
+    with localcontext() as ctx:
+        ctx.prec = 85
+        R = Decimal.from_float(float(cutoff))
+        for r_value in distance.tolist():
+            r = Decimal.from_float(r_value)
+            total = Decimal(0)
+            for weight, rate in zip(module.c.tolist(), rates.tolist()):
+                c, k = Decimal.from_float(weight), Decimal.from_float(rate)
+                value = (-k * r).exp() / r
+                for j in range(order + 1):
+                    series = sum((k * R) ** i / math.factorial(i) for i in range(j + 1))
+                    derivative = (
+                        (-1) ** j
+                        * math.factorial(j)
+                        * (-k * R).exp()
+                        * series
+                        / R ** (j + 1)
+                    )
+                    value -= derivative * (r - R) ** j / math.factorial(j)
+                total += c * value
+            expected.append(float(total))
+    torch.testing.assert_close(actual, torch.tensor(expected), rtol=2e-12, atol=0)
+    assert (actual > 0).all()
+
+
+@pytest.mark.parametrize("name", ["c2taylor", "c3taylor"])
+@pytest.mark.parametrize("trainable", [False, True])
+def test_zbl_screening_initialization(name, trainable):
+    module = ZBLBasis(
+        name,
+        trainable=trainable,
+        screening=[
+            0.23,
+            0.88534,
+            0.18175,
+            0.50986,
+            0.28022,
+            0.028171,
+            3.1998,
+            0.94229,
+            0.4029,
+            0.20162,
+        ],
+    )
+    assert module.a_exp.item() == 0.23
+    assert module.a_prefactor.item() == 0.88534
+    torch.testing.assert_close(
+        module.c, torch.tensor([0.18175, 0.50986, 0.28022, 0.028171]), rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        module.decay_rates,
+        torch.tensor([3.1998, 0.94229, 0.4029, 0.20162]),
+        rtol=0,
+        atol=0,
+    )
+    assert tuple(dict(module.named_parameters())) == (
+        ("a_exp", "a_prefactor") if trainable else ()
+    )
+
+
+@pytest.mark.parametrize(
+    "init",
+    [
+        [],
+        [0.2],
+        [0.23, 0.88534],
+        [1.0] * 9,
+        [1.0] * 11,
+        [True] + [1.0] * 9,
+        [0.0] + [1.0] * 9,
+        [float("nan")] + [1.0] * 9,
+        {"a_exp": 0.23},
+    ],
+)
+def test_zbl_invalid_initialization(init):
+    with pytest.raises(ValueError, match="screening"):
+        ZBLBasis("c2taylor", screening=init)
+
+
+@pytest.mark.parametrize("transform", ["Agnesi", "Soft", "Attenuation"])
+def test_shared_covalent_radii_in_transforms(transform):
+    from tace.models.physical_prior import get_covalent_radii
+
+    config = {"type": "pyykko", "scale": 1.2}
+    radial = RadialBasis(distance_transform=transform, covalent_radii=config)
+    zbl = ZBLBasis("c2taylor", covalent_radii=config)
+    expected = torch.from_numpy(get_covalent_radii(**config))
+    torch.testing.assert_close(
+        radial.distance_transform.covalent_radii, expected, rtol=0, atol=0
+    )
+    torch.testing.assert_close(zbl.covalent_radii, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("basis", ["spb", "ejn"])
+def test_physical_basis_covalent_radii(basis):
+    from tace.models.physical_prior import get_covalent_radii
+
+    if basis == "spb":
+        pytest.importorskip("physical_basis")
+    config = {"type": "pyykko", "scale": 1.2}
+    radial = RadialBasis(
+        radial_basis=basis,
+        lmax=0,
+        num_basis=[2],
+        atomic_numbers=[1, 2],
+        covalent_radii=config,
+    )
+    expected = 0.7 * get_covalent_radii(**config)
+    if basis == "ejn":
+        expected = expected[[1, 2]]
+    torch.testing.assert_close(
+        radial.radial_fn.lengthscale, torch.from_numpy(expected), rtol=0, atol=0
+    )

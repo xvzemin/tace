@@ -5,15 +5,16 @@
 
 import math
 import re
+from numbers import Real
 from typing import Union
 
-import ase.data
 import torch
 
 from equivariantx.nn import SphericalBesselBasis
 from tace.utils.torch_scatter import scatter_sum
 
 from .physical_basis import ExpWeightedjnSphericalBesselBasis, SpacePhysicalBasis
+from .physical_prior import get_covalent_radii
 
 
 class jnSphericalBesselBasis(SphericalBesselBasis):
@@ -56,7 +57,7 @@ class GaussianBasis(torch.nn.Module):
 
     def forward(
         self, r: torch.Tensor, node_type: torch.Tensor, edge_index: torch.Tensor
-    ) -> torch.Tensor:  # [..., 1]
+    ) -> torch.Tensor:
         r = r - self.offset.view(1, -1)
         return torch.exp(self.coeff * torch.pow(r, 2))
 
@@ -65,10 +66,6 @@ class GaussianBasis(torch.nn.Module):
 
 
 class CosineCutoff(torch.nn.Module):
-    """
-    f(1) = f'(1) = 0
-    """
-
     def __init__(self, cutoff: float) -> None:
         super().__init__()
         self.register_buffer("cutoff", torch.tensor(cutoff, dtype=torch.float64))
@@ -91,10 +88,6 @@ class CosineCutoff(torch.nn.Module):
 
 
 class MollifierCutoff(torch.nn.Module):
-    """
-    f(1) = f'(1) = ... = f^n(1) = 0
-    """
-
     def __init__(self, cutoff: float) -> None:
         super().__init__()
         self.register_buffer("cutoff", torch.tensor(cutoff, dtype=torch.float64))
@@ -112,8 +105,6 @@ class MollifierCutoff(torch.nn.Module):
         x = torch.where(inside, r_ij / cutoff, 0.0)
         gap = torch.where(inside, (cutoff - r_ij) / cutoff, 1.0)
         denominator = gap * (1 + x)
-        # Once exp underflows, differentiating large reciprocal powers can
-        # otherwise form 0*inf even though the envelope and its limit are zero.
         active = inside & (torch.exp(1 - denominator.reciprocal()) > 0)
         denominator = torch.where(active, denominator, 1.0)
         return torch.exp(1 - denominator.reciprocal()) * active
@@ -123,11 +114,7 @@ class MollifierCutoff(torch.nn.Module):
 
 
 class C2PolynomialCutoff(torch.nn.Module):
-    """
-    f(1) = f'(1) = f''(1) = 0
-    Envelope function(PolynomialCutoff funciton) is proposed
-    in the DimeNet: https://www.cs.cit.tum.de/daml/dimenet/
-    """
+    """See https://arxiv.org/abs/2003.03123."""
 
     def __init__(self, cutoff: float, p: int = 5):
         super().__init__()
@@ -165,7 +152,7 @@ class C2PolynomialCutoff(torch.nn.Module):
     def legacy_calculate_envelope(
         r_ij: torch.Tensor, cutoff: torch.Tensor, p: torch.Tensor
     ) -> torch.Tensor:
-        x = r_ij / cutoff  # [edge, 1]
+        x = r_ij / cutoff
         envelope = (
             1.0
             - ((p + 1.0) * (p + 2.0) / 2.0) * torch.pow(x, p)
@@ -179,11 +166,8 @@ class C2PolynomialCutoff(torch.nn.Module):
 
 
 class C3PolynomialCutoff(torch.nn.Module):
-    """
-    Considering matbench has f'''(x), the undetermined coefficient can yield c3
-    f(1) = f'(1) = f''(1) = f'''(1) = 0
-    """
-
+    """See https://arxiv.org/abs/2509.14961"""
+    
     def __init__(self, cutoff: float, p: int = 6):
         super().__init__()
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
@@ -212,7 +196,6 @@ class C3PolynomialCutoff(torch.nn.Module):
     def legacy_forward(
         self, x: torch.Tensor, cutoff: Union[torch.Tensor, None] = None
     ) -> torch.Tensor:
-        """Evaluate the original expanded polynomial for comparison."""
         if cutoff is None:
             cutoff = self.cutoff
         return self.legacy_calculate_envelope(x, cutoff, self.p.to(torch.int))
@@ -221,10 +204,8 @@ class C3PolynomialCutoff(torch.nn.Module):
     def legacy_calculate_envelope(
         r_ij: torch.Tensor, cutoff: torch.Tensor, p: torch.Tensor
     ) -> torch.Tensor:
-        """Original expanded C3 polynomial; unused by the execution path."""
         x = r_ij / cutoff
 
-        # coefficients
         a = -((p + 1.0) * (p + 2.0) * (p + 3.0) / 6.0)
         b = p * (p + 2.0) * (p + 3.0) / 2.0
         c = -(p * (p + 1.0) * (p + 3.0) / 2.0)
@@ -272,11 +253,6 @@ class SmoothDynamicCutoff(torch.nn.Module):
         return f"{self.__class__.__name__}(mu={self.mu}, sigma={self.sigma}, alpha={self.alpha}, p={self.p.item()})"
 
     def _group_distances(self, target, edge_length, num_nodes):
-        """
-        (edge,) -> (node, kmax​)
-            r_grouped  # (N, k_max)
-            mask       # (N, k_max)  actual negitbor
-        """
         edge_length = edge_length.squeeze(-1)
         perm = torch.argsort(target)
         target = target[perm]
@@ -287,9 +263,9 @@ class SmoothDynamicCutoff(torch.nn.Module):
         k_max = num_neighbors.max().item()
 
         cum = torch.cumsum(num_neighbors, dim=0)
-        start = cum - num_neighbors  # each node's edge start at which idx
+        start = cum - num_neighbors
 
-        edge_pos = torch.arange(len(target), device=target.device)  # global edge_idx
+        edge_pos = torch.arange(len(target), device=target.device)
         local_idx = edge_pos - start[target]
 
         node_length = torch.zeros(
@@ -308,9 +284,7 @@ class SmoothDynamicCutoff(torch.nn.Module):
         self, node_length: torch.Tensor, mask: torch.Tensor, p: torch.Tensor
     ) -> torch.Tensor:
         k = node_length.size(1)
-        dr = node_length.unsqueeze(-1) - node_length.unsqueeze(
-            -2
-        )  # diff[v, u, t] = r_uv - r_tv
+        dr = node_length.unsqueeze(-1) - node_length.unsqueeze(-2)
         S = torch.sigmoid(self.alpha * dr)
         eye = torch.eye(k, device=S.device).bool()
         S = S * (~eye.unsqueeze(0))
@@ -333,7 +307,7 @@ class SmoothDynamicCutoff(torch.nn.Module):
         wp = w * p
         numerator = (wp * node_length).sum(dim=-1) + self.r_max * self.eps
         denominator = wp.sum(dim=-1) + self.eps
-        c_node = numerator / denominator  # (N,)
+        c_node = numerator / denominator
 
         return c_node
 
@@ -358,9 +332,7 @@ class SmoothDynamicCutoff(torch.nn.Module):
 
 
 class AgnesiTransform(torch.nn.Module):
-    """
-    See https://doi.org/10.1063/5.0158783
-    """
+    """See https://doi.org/10.1063/5.0158783."""
 
     def __init__(
         self,
@@ -368,12 +340,13 @@ class AgnesiTransform(torch.nn.Module):
         p: float = 4.5791,
         a: float = 1.0805,
         trainable=False,
+        covalent_radii: dict | None = None,
     ):
         super().__init__()
         self.register_buffer(
             "covalent_radii",
             torch.tensor(
-                ase.data.covalent_radii,
+                get_covalent_radii(**(covalent_radii or {})),
                 dtype=torch.float64,
             ),
         )
@@ -416,16 +389,20 @@ class AgnesiTransform(torch.nn.Module):
 
 
 class SoftTransform(torch.nn.Module):
-    """
-    See https://doi.org/10.1063/5.0158783
-    """
+    """See https://doi.org/10.1063/5.0158783."""
 
-    def __init__(self, a: float = 0.2, b: float = 3.0, trainable=False):
+    def __init__(
+        self,
+        a: float = 0.2,
+        b: float = 3.0,
+        trainable=False,
+        covalent_radii: dict | None = None,
+    ):
         super().__init__()
         self.register_buffer(
             "covalent_radii",
             torch.tensor(
-                ase.data.covalent_radii,
+                get_covalent_radii(**(covalent_radii or {})),
                 dtype=torch.float64,
             ),
         )
@@ -462,14 +439,15 @@ class SoftTransform(torch.nn.Module):
 
 
 class AttenuationTransform(torch.nn.Module):
-    """
-    See https://arxiv.org/abs/2601.15492
-    """
+    """See https://arxiv.org/abs/2601.15492."""
 
-    def __init__(self) -> None:
+    def __init__(self, covalent_radii: dict | None = None) -> None:
         super().__init__()
         self.register_buffer(
-            "covalent_radii", torch.tensor(ase.data.covalent_radii, dtype=torch.float64)
+            "covalent_radii",
+            torch.tensor(
+                get_covalent_radii(**(covalent_radii or {})), dtype=torch.float64
+            ),
         )
         self.raw_exponents = torch.nn.Parameter(
             torch.tensor([-15.2013, 3.2139], dtype=torch.float64)
@@ -492,7 +470,6 @@ class AttenuationTransform(torch.nn.Module):
         a = 2 * (u + v + 2 * u * v) / (p * (p + 1) + q * (q + 1))
         positive = t > 0
         t = torch.where(positive, t, 1.0)
-        # Rescale all three terms by the same power so none diverges at the core.
         shift = torch.where(t < 1, torch.maximum(p, q), 0.0)
         numerator = a * t.pow(shift)
         log_t = t.log()
@@ -503,43 +480,59 @@ class AttenuationTransform(torch.nn.Module):
 
 
 class ZBLBasis(torch.nn.Module):
-    """
-    See https://docs.lammps.org/pair_zbl.html
-    """
+    """See https://www.srim.org/SRIM%20Book%20%28Review%20Pages%29.htm."""
 
     p: torch.Tensor
     geometry_precision = True
 
-    def __init__(self, cutoff_fn: str, trainable: bool = False, p: int = 5):
+    taylor_order = 0
+
+    def __init__(
+        self,
+        cutoff_fn: str,
+        trainable: bool = False,
+        p: int = 5,
+        screening: list[float] | None = None,
+        covalent_radii: dict | None = None,
+    ):
         super().__init__()
-        # Pre-calculate the p coefficients for the ZBL potential
+        values = self.screening_initialization(screening)
+        a_exp, a_prefactor = values[:2]
         self.register_buffer(
             "c",
-            torch.tensor([0.1818, 0.5099, 0.2802, 0.02817], dtype=torch.float64),
+            torch.tensor(values[2:6], dtype=torch.float64),
+        )
+        self.register_buffer(
+            "decay_rates",
+            torch.tensor(values[6:], dtype=torch.float64),
+            persistent=False,
         )
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
         self.polynomial_power = int(p)
         self.register_buffer(
             "covalent_radii",
             torch.tensor(
-                ase.data.covalent_radii,
+                get_covalent_radii(**(covalent_radii or {})),
                 dtype=torch.float64,
             ),
         )
         self.trainable = trainable
         if trainable:
-            self.a_exp = torch.nn.Parameter(torch.tensor(0.300, dtype=torch.float64))
+            self.a_exp = torch.nn.Parameter(torch.tensor(a_exp, dtype=torch.float64))
             self.a_prefactor = torch.nn.Parameter(
-                torch.tensor(0.4543, dtype=torch.float64)
+                torch.tensor(a_prefactor, dtype=torch.float64)
             )
         else:
-            self.register_buffer("a_exp", torch.tensor(0.300, dtype=torch.float64))
+            self.register_buffer("a_exp", torch.tensor(a_exp, dtype=torch.float64))
             self.register_buffer(
-                "a_prefactor", torch.tensor(0.4543, dtype=torch.float64)
+                "a_prefactor", torch.tensor(a_prefactor, dtype=torch.float64)
             )
 
         self.is_polynomial_cutoff = False
-        if cutoff_fn == "mollifier":
+        if cutoff_fn in ("c2taylor", "c3taylor"):
+            self.taylor_order = int(cutoff_fn[1])
+            self.cutoff_fn = cutoff_fn
+        elif cutoff_fn == "mollifier":
             self.cutoff_fn = MollifierCutoff.calculate_envelope
         elif cutoff_fn == "cosine":
             self.cutoff_fn = CosineCutoff.calculate_envelope
@@ -571,139 +564,87 @@ class ZBLBasis(torch.nn.Module):
             * 0.529
             / (torch.pow(Z_u, self.a_exp) + torch.pow(Z_v, self.a_exp))
         )
-        r_over_a = x / a
-        phi = (
-            self.c[0] * torch.exp(-3.2 * r_over_a)
-            + self.c[1] * torch.exp(-0.9423 * r_over_a)
-            + self.c[2] * torch.exp(-0.4028 * r_over_a)
-            + self.c[3] * torch.exp(-0.2016 * r_over_a)
-        )
-        v_edges = (14.3996 * Z_u * Z_v) / x * phi
-        if self.is_polynomial_cutoff:
-            envelope = self.cutoff_fn(x, r_max, self.polynomial_power)
+        if self.taylor_order:
+            v_edges = 0.5 * 14.3996 * Z_u * Z_v * self.taylor_potential(x, r_max, a)
         else:
-            envelope = self.cutoff_fn(x, r_max)
-        v_edges = 0.5 * v_edges * envelope
+            r_over_a = x / a
+            phi = (
+                self.c[0] * torch.exp(-self.decay_rates[0] * r_over_a)
+                + self.c[1] * torch.exp(-self.decay_rates[1] * r_over_a)
+                + self.c[2] * torch.exp(-self.decay_rates[2] * r_over_a)
+                + self.c[3] * torch.exp(-self.decay_rates[3] * r_over_a)
+            )
+            v_edges = (14.3996 * Z_u * Z_v) / x * phi
+            if self.is_polynomial_cutoff:
+                envelope = self.cutoff_fn(x, r_max, self.polynomial_power)
+            else:
+                envelope = self.cutoff_fn(x, r_max)
+            v_edges = 0.5 * v_edges * envelope
         V_ZBL = scatter_sum(v_edges, target, dim=0, dim_size=node_type.size(0))
         return V_ZBL.squeeze(-1)
+
+    @staticmethod
+    def screening_initialization(screening):
+        if screening is None:
+            return (
+                0.3,
+                0.4543,
+                0.1818,
+                0.5099,
+                0.2802,
+                0.02817,
+                3.2,
+                0.9423,
+                0.4028,
+                0.2016,
+            )
+        if (
+            not isinstance(screening, (list, tuple))
+            or len(screening) != 10
+            or any(
+                isinstance(v, bool)
+                or not isinstance(v, Real)
+                or not math.isfinite(v)
+                or v <= 0
+                for v in screening
+            )
+        ):
+            raise ValueError(
+                "zbl.screening must be null or ten positive finite values: "
+                "[a_exp, a_prefactor, c1, c2, c3, c4, b1, b2, b3, b4]."
+            )
+        return tuple(float(v) for v in screening)
+
+    def taylor_potential(self, distance, cutoff, screening_length):
+        order = self.taylor_order
+        rates = self.decay_rates / screening_length
+        gap = torch.where(distance < cutoff, (cutoff - distance) / cutoff, 0.0)
+        endpoint = torch.exp(-rates * cutoff)
+        y = rates * cutoff * gap
+        small = y <= 1
+        z = torch.where(small, y, 0.0)
+        tail = 1 / math.factorial(18)
+        for k in range(17, order, -1):
+            tail = 1 / math.factorial(k) + z * tail
+        polynomial = sum(y**k / math.factorial(k) for k in range(order + 1))
+        remainder = torch.where(
+            small,
+            endpoint * z.pow(order + 1) * tail,
+            torch.exp(-rates * distance) - endpoint * polynomial,
+        )
+        boundary = sum(
+            (rates * cutoff) ** k / math.factorial(k) for k in range(order + 1)
+        )
+        value = (self.c * (remainder + endpoint * boundary * gap.pow(order + 1))).sum(
+            -1, keepdim=True
+        ) / distance
+        return torch.where(distance < cutoff, value, 0.0)
 
     def __repr__(self):
         return f"{self.__class__.__name__}(trainable={self.trainable})"
 
 
-# class ZBLBasis(torch.nn.Module):
-#     p: torch.Tensor
-#     geometry_precision = True
-#     # (name, fixed value, trainable initial value or None to keep fixed)
-#     screening_parameters = (
-#         ("c", (0.1818, 0.5099, 0.2802, 0.02817), (0.1663,) * 4),
-#         ("a_exp", 0.300, 0.0842),
-#         ("a_prefactor", 0.4543, 0.4546),
-#         ("decay_rates", (3.2, 0.9423, 0.4028, 0.2016), (0.0354,) * 4),
-#     )
-
-#     def __init__(self, cutoff_fn: str, trainable: bool = False, p: int = 5):
-#         super().__init__()
-#         self.trainable = trainable
-#         for name, fixed, fitted in self.screening_parameters:
-#             learn = trainable and fitted is not None
-#             value = torch.tensor(fitted if learn else fixed, dtype=torch.float64)
-#             if learn:
-#                 self.register_parameter(name, torch.nn.Parameter(value))
-#             else:
-#                 self.register_buffer(name, value, persistent=name != "decay_rates")
-#         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
-#         self.polynomial_power = int(p)
-#         self.register_buffer(
-#             "covalent_radii",
-#             torch.tensor(
-#                 ase.data.covalent_radii,
-#                 dtype=torch.float64,
-#             ),
-#         )
-#         self.is_polynomial_cutoff = False
-#         if cutoff_fn == "mollifier":
-#             self.cutoff_fn = MollifierCutoff.calculate_envelope
-#         elif cutoff_fn == "cosine":
-#             self.cutoff_fn = CosineCutoff.calculate_envelope
-#         elif cutoff_fn == "c3poly":
-#             self.is_polynomial_cutoff = True
-#             self.cutoff_fn = C3PolynomialCutoff.calculate_envelope
-#         else:
-#             self.is_polynomial_cutoff = True
-#             self.cutoff_fn = C2PolynomialCutoff.calculate_envelope
-
-#     def forward(
-#         self,
-#         x: torch.Tensor,
-#         node_type: torch.Tensor,
-#         edge_index: torch.Tensor,
-#         atomic_numbers: torch.Tensor,
-#     ) -> torch.Tensor:
-#         source = edge_index[0]
-#         target = edge_index[1]
-#         node_atomic_numbers = atomic_numbers[node_type].unsqueeze(-1)
-#         Z_u = node_atomic_numbers[source]
-#         Z_v = node_atomic_numbers[target]
-#         x = x.reshape_as(Z_u)
-#         r_max = self.covalent_radii[Z_u] + self.covalent_radii[Z_v]
-#         Z_u = Z_u.to(dtype=x.dtype)
-#         Z_v = Z_v.to(dtype=x.dtype)
-#         a = (
-#             self.a_prefactor
-#             * 0.529
-#             / (torch.pow(Z_u, self.a_exp) + torch.pow(Z_v, self.a_exp))
-#         )
-#         r_over_a = x / a
-#         phi = sum(
-#             c * torch.exp(-rate * r_over_a) for c, rate in zip(self.c, self.decay_rates)
-#         )
-#         v_edges = (14.3996 * Z_u * Z_v) / x * phi
-#         if self.is_polynomial_cutoff:
-#             envelope = self.cutoff_fn(x, r_max, self.polynomial_power)
-#         else:
-#             envelope = self.cutoff_fn(x, r_max)
-#         v_edges = 0.5 * v_edges * envelope
-#         V_ZBL = scatter_sum(v_edges, target, dim=0, dim_size=node_type.size(0))
-#         return V_ZBL.squeeze(-1)
-
-#     def __repr__(self):
-#         return f"{self.__class__.__name__}(trainable={self.trainable})"
-
-
 class RadialBasis(torch.nn.Module):
-    """Expand interatomic distances in radial modes and evaluate the cutoff.
-
-    Parameters
-    ----------
-    cutoff : float
-        Interaction radius in angstroms.
-    radial_basis : str
-        Fixed Bessel order, ``jn``, ``spb``, ``ejn``, or ``gaussian``.
-    distance_transform : str, optional
-        ``Agnesi`` and ``Soft`` transform the input distance.
-        ``Attenuation`` scales the output convolution weights.
-    num_basis : int or list of int, optional
-        Explicit width, or one width per edge harmonic degree for ``jn``
-        and the physical bases. Mutually exclusive with ``max_eigenvalue``.
-    max_eigenvalue : float, optional
-        Inclusive spectral threshold in inverse square angstroms for the
-        unweighted Bessel modes, or dimensionless units for ``spb`` and ``ejn``.
-        Defaults to the eighth degree-zero eigenvalue rounded up to an integer.
-    trainable : bool, optional
-        Learn the frequencies of ``jn`` or a positive Bessel order.
-        Standalone ``j0`` and ``bessel`` remain fixed.
-    lmax : int
-        Maximum edge harmonic degree for degree-specific bases.
-    atomic_numbers : list of int, optional
-        Element vocabulary for the ``ejn`` distance scaling.
-
-    Examples
-    --------
-    >>> RadialBasis(radial_basis="jn", lmax=3).widths
-    (8, 7, 7, 6)
-    """
-
     geometry_precision = True
 
     def __init__(
@@ -715,12 +656,13 @@ class RadialBasis(torch.nn.Module):
         distance_transform=None,
         trainable: bool = False,
         apply_cutoff: bool = True,
-        cutoff_fn: str = "mollifier",  # ['cosine', 'mollifier', 'polynomial']
+        cutoff_fn: str = "mollifier",
         gaussian_width: float = 2.0,
         lmax: int = 0,
         max_eigenvalue: float | None = None,
         use_interpolation: bool = False,
         atomic_numbers: list[int] | None = None,
+        covalent_radii: dict | None = None,
     ):
         super().__init__()
 
@@ -750,11 +692,21 @@ class RadialBasis(torch.nn.Module):
                 )
             self.radial_fn = (
                 SpacePhysicalBasis(
-                    cutoff, lmax, num_basis, max_eigenvalue, use_interpolation
+                    cutoff,
+                    lmax,
+                    num_basis,
+                    max_eigenvalue,
+                    use_interpolation,
+                    covalent_radii=covalent_radii,
                 )
                 if radial_basis == "spb"
                 else ExpWeightedjnSphericalBesselBasis(
-                    cutoff, lmax, atomic_numbers, num_basis, max_eigenvalue
+                    cutoff,
+                    lmax,
+                    atomic_numbers,
+                    num_basis,
+                    max_eigenvalue,
+                    covalent_radii=covalent_radii,
                 )
             )
             self.widths = self.radial_fn.widths
@@ -810,11 +762,13 @@ class RadialBasis(torch.nn.Module):
             raise ValueError(f"Unknown radial_basis: {radial_basis}")
 
         if distance_transform == "Agnesi":
-            self.distance_transform = AgnesiTransform()
+            self.distance_transform = AgnesiTransform(covalent_radii=covalent_radii)
         elif distance_transform == "Soft":
-            self.distance_transform = SoftTransform()
+            self.distance_transform = SoftTransform(covalent_radii=covalent_radii)
         elif distance_transform == "Attenuation":
-            self.distance_transform = AttenuationTransform()
+            self.distance_transform = AttenuationTransform(
+                covalent_radii=covalent_radii
+            )
         else:
             self.distance_transform = None
 
@@ -828,7 +782,6 @@ class RadialBasis(torch.nn.Module):
         num_basis: int | list[int] | tuple[int, ...] | None,
         max_eigenvalue: float | None,
     ) -> None:
-        """Validate the choice between a mode count and a spectral threshold."""
         if max_eigenvalue is None:
             return
         if num_basis is not None:
@@ -859,7 +812,6 @@ class RadialBasis(torch.nn.Module):
         dtype: torch.dtype,
         inverse: torch.Tensor | None = None,
     ) -> torch.Tensor | None:
-        """Return the final multiplier of the generated convolution weights."""
         if not self.scales_conv_weights:
             return scale
         factor = self.distance_transform(

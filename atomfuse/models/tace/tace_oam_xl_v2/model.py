@@ -363,7 +363,6 @@ class Representation(torch.nn.Module):
             radial_map,
         )
         nodes = self.node_embedding(node_type)
-        initial_node_embedding = nodes if self.return_node_embedding else None
         conv = self.interactions[0].rejector.eqx_tp
         amplitude = message_cutoff.expand(-1, conv.amplitude_dim)
         sections, offset = [], 0
@@ -451,7 +450,6 @@ class Representation(torch.nn.Module):
             descriptors.append(nodes)
         return dict(
             descriptors=descriptors,
-            initial_node_embedding=initial_node_embedding,
             uie_feats=None,
             noise_mask_tensor=None,
             dens_batch_mask_tensor=None,

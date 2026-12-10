@@ -18,7 +18,6 @@ import torch.distributed as dist
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from .element import ATOMIC_COVALENT_RADII
 from .store import GraphDatasetLMDB, decode_array_record
 from .topology import passes_topology
 
@@ -37,7 +36,6 @@ _DEFAULTS = {
 }
 _RIGID_FORCES = {"max_rotation_forces_rmse", "max_translation_forces_rmse"}
 _EDGE_GEOMETRY = ("positions", "edge_index", "edge_shifts", "lattice")
-_RADII = torch.tensor(ATOMIC_COVALENT_RADII, dtype=torch.float64, device="cpu")
 _LABELS = {
     "max_forces": "forces",
     "max_energy_per_atom": "energy",
@@ -113,7 +111,7 @@ def filter_chunks(dataset, first, stop, chunk_size):
             yield start, shard, items
 
 
-def passes_covalent_ratio(graph, minimum):
+def passes_covalent_ratio(graph, minimum, radii=None):
     """Check periodic contacts, excluding only zero-shift self loops."""
     positions, indices, shifts, lattice = (graph[key] for key in _EDGE_GEOMETRY)
     source, target = indices
@@ -123,7 +121,11 @@ def passes_covalent_ratio(graph, minimum):
     vectors = positions.index_select(0, target) - positions.index_select(0, source)
     vectors.addmm_(shifts.to(positions), lattice.reshape(3, 3).to(positions))
     distances = torch.linalg.vector_norm(vectors, dim=-1)
-    radii = _RADII.index_select(0, graph["atomic_numbers"])
+    if radii is None:
+        from tace.models.physical_prior import get_covalent_radii
+
+        radii = torch.from_numpy(get_covalent_radii())
+    radii = radii.index_select(0, graph["atomic_numbers"])
     lower = (radii.index_select(0, source) + radii.index_select(0, target)) * minimum
     invalid = ~(torch.isfinite(distances) & (distances >= lower))
     if not invalid.any():
@@ -135,13 +137,17 @@ def passes_covalent_ratio(graph, minimum):
     )
 
 
-def check_covalent_cutoff(dataset, ratio: float, cutoff):
+def check_covalent_cutoff(dataset, ratio: float, cutoff, radii=None):
     """Check that the cached neighbor list covers the requested element pairs."""
     if cutoff is None:
         raise ValueError(
             "dataset.filter.min_covalent_ratio requires a known graph cutoff"
         )
-    if 2 * ratio * max(ATOMIC_COVALENT_RADII) <= cutoff:
+    if radii is None:
+        from tace.models.physical_prior import get_covalent_radii
+
+        radii = get_covalent_radii()
+    if 2 * ratio * max(radii) <= cutoff:
         return
     elements = (dataset.metadata or {}).get("atomic_numbers")
     if elements is None:
@@ -150,9 +156,7 @@ def check_covalent_cutoff(dataset, ratio: float, cutoff):
             elements = {z for graph in scan for z in graph.atomic_numbers.tolist()}
         finally:
             scan.close()
-    required = (
-        2 * ratio * max((ATOMIC_COVALENT_RADII[z] for z in elements), default=0.0)
-    )
+    required = 2 * ratio * max((radii[z] for z in elements), default=0.0)
     if required > cutoff:
         raise ValueError(
             f"dataset.filter.min_covalent_ratio={ratio} requires a graph cutoff "
@@ -175,7 +179,7 @@ def isolated_reference(graph, cutoff):
     return bool(np.all(np.einsum("ij,ij->i", vectors, vectors) >= cutoff**2))
 
 
-def accepts_graph(graph, bounds, num_nodes, cutoff=None, missing=()):
+def accepts_graph(graph, bounds, num_nodes, cutoff=None, missing=(), radii=None):
     if num_nodes == 1 and isolated_reference(graph, cutoff):
         return True
     if missing:
@@ -193,7 +197,7 @@ def accepts_graph(graph, bounds, num_nodes, cutoff=None, missing=()):
         if not (np.asarray(degrees) > 0).all():
             return False
     minimum = bounds.get("min_covalent_ratio")
-    if minimum is not None and not passes_covalent_ratio(graph, minimum):
+    if minimum is not None and not passes_covalent_ratio(graph, minimum, radii):
         return False
     for name, limit in bounds.items():
         if name not in _LABELS:
@@ -245,7 +249,7 @@ def accepts_graph(graph, bounds, num_nodes, cutoff=None, missing=()):
 class FilterScan(GraphDatasetLMDB):
     """Evaluate filter predicates on a shard; return only the selection mask."""
 
-    def __init__(self, dataset, options, bounds, fields, cutoff, missing):
+    def __init__(self, dataset, options, bounds, fields, cutoff, missing, radii=None):
         super().__init__(
             dataset.lmdb_paths,
             in_memory=dataset.in_memory,
@@ -259,6 +263,7 @@ class FilterScan(GraphDatasetLMDB):
         self.bounds = bounds
         self.cutoff = cutoff
         self.missing = missing
+        self.radii = radii
         self.numpy_views = not (
             _LABELS.keys() & bounds.keys() or "min_covalent_ratio" in bounds
         )
@@ -272,7 +277,12 @@ class FilterScan(GraphDatasetLMDB):
             value, self.kind, self.fields, numpy_views=self.numpy_views
         )
         return accepts_graph(
-            record, self.bounds, record["num_nodes"], self.cutoff, self.missing
+            record,
+            self.bounds,
+            record["num_nodes"],
+            self.cutoff,
+            self.missing,
+            self.radii,
         )
 
     def decode_singleton(self, value):
@@ -325,7 +335,12 @@ class FilterScan(GraphDatasetLMDB):
             if self.in_memory:
                 keep[rows] = [
                     accepts_graph(
-                        self.data_list[i], self.bounds, n, self.cutoff, self.missing
+                        self.data_list[i],
+                        self.bounds,
+                        n,
+                        self.cutoff,
+                        self.missing,
+                        self.radii,
                     )
                     for i, n in zip(indices, atoms[rows])
                 ]
@@ -474,7 +489,15 @@ def distributed_filter(dataset, scan, group, progress):
     return keep
 
 
-def filter_graphs(dataset, options, stage="train", *, graph_cutoff=None, group=None):
+def filter_graphs(
+    dataset,
+    options,
+    stage="train",
+    *,
+    graph_cutoff=None,
+    group=None,
+    covalent_radii=None,
+):
     """Select graphs satisfying every bound without changing cached records.
 
     Atom and edge counts come from the shard count index. Other filters read
@@ -483,6 +506,7 @@ def filter_graphs(dataset, options, stage="train", *, graph_cutoff=None, group=N
     when absent from shard metadata.
     ``options`` is the result of :func:`filter_options`. If ``group`` is supplied,
     all ranks in that process group must participate with the same dataset.
+    ``covalent_radii`` selects the model radius-table type and scale.
     """
     if not options:
         return dataset
@@ -505,8 +529,13 @@ def filter_graphs(dataset, options, stage="train", *, graph_cutoff=None, group=N
             fields.add("num_neighbors")
         else:
             fields.update(("edge_index", "edge_shifts"))
+    radii = None
     if "min_covalent_ratio" in bounds:
-        check_covalent_cutoff(dataset, bounds["min_covalent_ratio"], cutoff)
+        from tace.models.physical_prior import get_covalent_radii
+
+        radii = get_covalent_radii(**(covalent_radii or {}))
+        check_covalent_cutoff(dataset, bounds["min_covalent_ratio"], cutoff, radii)
+        radii = torch.from_numpy(radii)
         fields.update((*_EDGE_GEOMETRY, "atomic_numbers"))
     rigid_forces = not _RIGID_FORCES.isdisjoint(bounds)
     if "drop_disconnected" in bounds or rigid_forces:
@@ -528,7 +557,13 @@ def filter_graphs(dataset, options, stage="train", *, graph_cutoff=None, group=N
             )
         )
     scan = FilterScan(
-        dataset, options, bounds, fields | {"edge_shifts", "lattice"}, cutoff, missing
+        dataset,
+        options,
+        bounds,
+        fields | {"edge_shifts", "lattice"},
+        cutoff,
+        missing,
+        radii,
     )
     disabled = dist.is_available() and dist.is_initialized() and dist.get_rank() != 0
     try:

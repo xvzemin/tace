@@ -76,6 +76,7 @@ class NodeRepresentation(torch.nn.Module):
         path_irreps: o3.Irreps | None = None,
         mlp_type: str = "mlp_v1",
         tece_oam_rra: bool = False,
+        covalent_radii: dict | None = None,
     ):
         super().__init__()
         atomic_basis, product_basis = resolve_layer_options(
@@ -85,7 +86,6 @@ class NodeRepresentation(torch.nn.Module):
         path_irreps = target_irreps if path_irreps is None else path_irreps
 
         self.num_elements = len(atomic_numbers)
-        self.return_node_embedding = False
         self.num_channel = num_channel
         self.num_layers = num_layers
         self.invariant_property = list(invariant_property)
@@ -110,6 +110,7 @@ class NodeRepresentation(torch.nn.Module):
             lmax=lmax,
             max_eigenvalue=radial_basis["max_eigenvalue"],
             use_interpolation=radial_basis["use_interpolation"],
+            covalent_radii=covalent_radii,
         )
         num_radial_basis = self.radial_basis.num_basis
         widths = self.radial_basis.widths
@@ -722,7 +723,6 @@ class NodeRepresentation(torch.nn.Module):
 
         # === node initialize ===
         node_feats = self.node_embedding(node_type)
-        initial_node_embedding = node_feats if self.return_node_embedding else None
         if hasattr(self, "uie_embedding"):
             uie_feats = self.uie_embedding(data)
             node_feats = node_feats + uie_feats
@@ -845,7 +845,6 @@ class NodeRepresentation(torch.nn.Module):
 
         return {
             "descriptors": prev_feats,
-            "initial_node_embedding": initial_node_embedding,
             # "edge_descriptors": edge_descriptors,
             "uie_feats": uie_feats,
             "noise_mask_tensor": noise_mask_tensor,
@@ -935,6 +934,7 @@ class PairRepresentation(torch.nn.Module):
         radial_basis: dict,
         interaction_type: str = "cgtp",
         mlp_type: str = "mlp_v1",
+        covalent_radii: dict | None = None,
     ) -> None:
         super().__init__()
         self.num_layers = 1
@@ -957,6 +957,7 @@ class PairRepresentation(torch.nn.Module):
             lmax=o3.Irreps(irreps_sh).lmax,
             max_eigenvalue=radial_basis["max_eigenvalue"],
             use_interpolation=radial_basis["use_interpolation"],
+            covalent_radii=covalent_radii,
         )
         if self.radial_basis.scales_conv_weights and interaction_type != "cgtp":
             raise ValueError("Attenuation requires a cgtp pair interaction.")

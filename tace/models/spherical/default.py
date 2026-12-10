@@ -14,7 +14,8 @@ from ...dataset.quantity import PROPERTIES
 from ..layer_norm import NORMALIZATIONS
 from ..merge import MERGES
 from ..mlp import MLP
-from ..radial import RadialBasis
+from ..physical_prior import get_covalent_radii
+from ..radial import RadialBasis, ZBLBasis
 
 # Most defaults are suitable for general use. Some are no longer recommended,
 # but must remain unchanged for compatibility with existing models and configurations.
@@ -109,8 +110,6 @@ DEFAULT_MODEL_CONFIG = {
         "hidden": [16],
         "use_alllayer": False,
         "use_one_body_magmoms": True,
-        "two_body_energy": {"enable": False},
-        "three_body_energy": {"enable": False},
     },
     "scale_shift": {
         "enable": True,
@@ -125,6 +124,8 @@ DEFAULT_MODEL_CONFIG = {
         "zbl": {
             "enable": False,
             "trainable": False,
+            "cutoff_fn": None,
+            "screening": None,
         },
     },
     "long_range": {
@@ -161,6 +162,7 @@ DEFAULT_MODEL_CONFIG = {
         },
     },
     "special": {
+        "covalent_radii": {"type": "ase", "scale": 1.0},
         "direct_hessian": {
             "cutoff": 16.0,
             "interaction_type": "cgtp",
@@ -291,6 +293,17 @@ def resolve_layer_options(
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
+    check_model_options(cfg)
+    radii = cfg["special"]["covalent_radii"]
+    if not isinstance(radii, Mapping):
+        raise ValueError("special.covalent_radii must contain type and scale.")
+    get_covalent_radii(**radii)
+    zbl = cfg["short_range"]["zbl"]
+    if zbl["cutoff_fn"] not in (None, "c2taylor", "c3taylor"):
+        raise ValueError(
+            "short_range.zbl.cutoff_fn must be null, 'c2taylor' or 'c3taylor'."
+        )
+    ZBLBasis.screening_initialization(zbl["screening"])
     radial = cfg["radial_basis"]
     RadialBasis.check_radial_selection(
         radial["num_radial_basis"], radial["max_eigenvalue"]
@@ -336,16 +349,9 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         )
     if "mlp_type" in radial:
         raise ValueError("Set model.config.mlp_type instead of radial_basis.mlp_type.")
-    check_model_options(cfg)
     atomic_basis, product_basis = resolve_layer_options(
         atomic_basis, product_basis, cfg["num_layers"]
     )
-    for name in ("two_body_energy", "three_body_energy"):
-        option = cfg["readout_emlp"][name]
-        if not isinstance(option, Mapping) or not isinstance(option["enable"], bool):
-            raise ValueError(f"readout_emlp.{name}.enable must be true or false.")
-        if option["enable"] and "energy" not in cfg["target_property"]:
-            raise ValueError(f"readout_emlp.{name} requires energy in target_property.")
     cfg["atomic_basis"], cfg["product_basis"] = atomic_basis, product_basis
     if radial["mlp_norm"] not in (None, "identity", "layer_norm", "rms_norm"):
         raise ValueError(

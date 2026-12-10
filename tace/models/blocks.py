@@ -9,9 +9,6 @@ import torch
 
 from tace.utils.torch_scatter import scatter_sum
 
-from .linear import torchLinear
-from .radial import GaussianBasis
-
 
 def format_list(obj, ndigits=4):
     if isinstance(obj, int):
@@ -24,176 +21,61 @@ def format_list(obj, ndigits=4):
         return str(obj)
 
 
-class BodyEnergy(torch.nn.Module):
-    """Atomic reference energies and optional two- and three-body energies.
+class AtomicEnergy(torch.nn.Module):
+    """Look up element- and fidelity-dependent atomic reference energies.
 
     Parameters
     ----------
     atomic_energies : list of dict
-        Atomic-number-to-energy mapping in eV for each fidelity.
+        Atomic-number-to-energy mapping for each fidelity.
     atomic_numbers : list of int
         Atomic numbers in element-table order.
-    in_features : int, optional
-        Width of the initial scalar node embedding.
-    cutoff : float, optional
-        Model cutoff in angstroms for the 16 fixed Gaussian centers.
-    two_body, three_body : bool, default False
-        Enable the pair energy or the cosine-weighted neighbor-pair energy.
 
-    Examples
-    --------
-    >>> import torch
-    >>> from tace.models.blocks import BodyEnergy
-    >>> energy = BodyEnergy([{1: -0.5, 8: -2.0}], [1, 8])
-    >>> print(energy)
-    BodyEnergy(
-      bodies=[1]
-      atomic_energies = {
-        fidelity 0: [-0.5000, -2.0000]
-      }
-    )
-    >>> reference, pair, triplet = energy(torch.tensor([1, 0]))
-    >>> reference.tolist()
-    [[-2.0], [-0.5]]
+    Notes
+    -----
+    TACE/TECE constrain isolated-atom predictions by including isolated atoms
+    with reference energy labels in the training data. We typically use an
+    isolated-atom fraction of 1% to provide this physical prior and constrain.
     """
 
     float64_buffers = ("atomic_energy",)
 
     def __init__(
         self,
-        atomic_energies: list[dict[int, float]],
-        atomic_numbers: list[int],
-        *,
-        in_features: int | None = None,
-        cutoff: float | None = None,
-        two_body: bool = False,
-        three_body: bool = False,
+        atomic_energies: List[Dict[int, float]],
+        atomic_numbers: List[int],
     ) -> None:
         super().__init__()
-        energies = []
-        for mapping in atomic_energies:
-            by_number = {int(z): float(value) for z, value in mapping.items()}
-            energies.append([by_number.get(int(z), 0.0) for z in atomic_numbers])
+        assert atomic_energies is not None
+        atomic_energy_list = []
+        for atomic_energy in atomic_energies:
+            atomic_energy = {int(z): float(value) for z, value in atomic_energy.items()}
+            atomic_energy_list.append(
+                [atomic_energy.get(int(z), 0.0) for z in atomic_numbers]
+            )
         self.register_buffer(
-            "atomic_energy", torch.tensor(energies, dtype=torch.float64)
+            "atomic_energy",
+            torch.tensor(
+                atomic_energy_list,
+                dtype=torch.float64,
+            ),
         )
-        self.radial_basis = None
-        self.two_body_projection = None
-        self.three_body_projection = None
-        if two_body or three_body:
-            if in_features is None or in_features <= 0 or cutoff is None or cutoff <= 0:
-                raise ValueError(
-                    "Bond energies require positive in_features and cutoff."
-                )
-            self.radial_basis = GaussianBasis(cutoff, num_basis=16, width=1.0)
-            self.radial_basis.geometry_precision = True
 
-            out_features = 2 * self.radial_basis.num_basis
-            if two_body:
-                self.two_body_projection = torchLinear(
-                    in_features, out_features, bias=False
-                )
-            if three_body:
-                self.three_body_projection = torchLinear(
-                    in_features, out_features, bias=False
-                )
+    def forward(self, node_type: torch.Tensor) -> torch.Tensor:
+        return self.atomic_energy.T[node_type]
 
-    def extra_repr(self) -> str:
-        bodies = [1]
-        if self.two_body_projection is not None:
-            bodies.append(2)
-        if self.three_body_projection is not None:
-            bodies.append(3)
-        energies = "\n".join(
-            f"  fidelity {index}: {format_list(values)}"
-            for index, values in enumerate(self.atomic_energy.tolist())
-        )
-        return f"bodies={bodies}\natomic_energies = {{\n{energies}\n}}"
+    def __repr__(self):
+        s = f"{self.__class__.__name__}(\n"
+        s += "  atomic_energies = {\n"
 
-    def compute_coefficients(
-        self,
-        node_embedding: torch.Tensor,
-        edge_index: torch.Tensor,
-        projection: torchLinear,
-    ) -> torch.Tensor:
-        u, v = projection(node_embedding).chunk(2, dim=-1)
-        source, target = edge_index
-        return 0.5 * (u[source] * v[target] + v[source] * u[target])
+        data = self.atomic_energy.detach().cpu().numpy()
 
-    def forward(
-        self,
-        node_type: torch.Tensor,
-        edge_index: torch.Tensor | None = None,
-        edge_length: torch.Tensor | None = None,
-        node_embedding: torch.Tensor | None = None,
-        envelope: torch.Tensor | None = None,
-        edge_vector: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        """Evaluate the enabled energies before the graph reduction.
+        for i in range(data.shape[0]):
+            s += f"    fidelity {i}: {format_list(data[i].tolist(), 4)}\n"
 
-        Parameters
-        ----------
-        node_type : torch.Tensor
-            Element-table indices of shape ``(N,)``.
-        edge_index, edge_length : torch.Tensor, optional
-            Directed source and receiver indices ``(2, E)`` and true bond
-            lengths in angstroms, shape ``(E,)`` or ``(E, 1)``.
-        node_embedding, envelope : torch.Tensor, optional
-            Initial scalar node embeddings ``(N, in_features)`` and the model
-            cutoff envelope evaluated at each bond length.
-        edge_vector : torch.Tensor, optional
-            Image-resolved bond vectors in angstroms, shape ``(E, 3)``.
-            Required only for the three-body term.
-
-        Returns
-        -------
-        tuple
-            Reference energies ``(N, num_fidelities)``, pair and three-body
-            energies ``(N,)``, in eV. Disabled terms are ``None``.
-        """
-        reference = self.atomic_energy.T[node_type]
-        if self.radial_basis is None:
-            return reference, None, None
-        if (
-            edge_index is None
-            or edge_length is None
-            or node_embedding is None
-            or envelope is None
-        ):
-            raise ValueError(
-                "Bond energies require edge_index, edge_length, node_embedding and envelope."
-            )
-        length = edge_length.reshape(-1, 1)
-        gaussians = self.radial_basis(
-            length, node_type, edge_index
-        ) * envelope.reshape_as(length)
-        target = edge_index[1]
-        pair = triplet = None
-        if self.two_body_projection is not None:
-            coefficients = self.compute_coefficients(
-                node_embedding, edge_index, self.two_body_projection
-            )
-            weight = (coefficients * gaussians).sum(dim=-1)
-            pair = scatter_sum(0.5 * weight, target, dim=0, dim_size=node_type.numel())
-        if self.three_body_projection is not None:
-            if edge_vector is None:
-                raise ValueError("Three-body energy requires edge_vector.")
-            coefficients = self.compute_coefficients(
-                node_embedding, edge_index, self.three_body_projection
-            )
-            weight = (coefficients * gaussians).sum(dim=-1)
-            vector = weight[:, None] * (
-                edge_vector / torch.where(length > 0, length, 1.0)
-            )
-            # Subtract the same vector norms to cancel single-neighbor self terms.
-            moments = scatter_sum(
-                torch.cat((vector, vector.square().sum(dim=-1, keepdim=True)), dim=-1),
-                target,
-                dim=0,
-                dim_size=node_type.numel(),
-            )
-            triplet = 0.5 * (moments[:, :3].square().sum(dim=-1) - moments[:, 3])
-        return reference, pair, triplet
+        s += "  }\n"
+        s += ")"
+        return s
 
 
 class ScaleShift(torch.nn.Module):
@@ -216,16 +98,6 @@ class ScaleShift(torch.nn.Module):
     all_atoms : bool, default False
         Apply the affine map to every atom. If false, zero each enabled
         scale and shift for one-atom graphs without edges.
-
-    Examples
-    --------
-    >>> import torch
-    >>> from tace.models.blocks import ScaleShift
-    >>> layer = ScaleShift([26], [{26: 2.0}], [{26: -1.0}], all_atoms=True)
-    >>> index = torch.tensor([0])
-    >>> edges = torch.empty((2, 0), dtype=torch.long)
-    >>> layer(torch.tensor([3.0]), index, torch.tensor([0, 1]), edges, index, index).item()
-    5.0
     """
 
     float64_buffers = ("scale", "shift")

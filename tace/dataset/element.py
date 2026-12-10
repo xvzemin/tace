@@ -11,7 +11,6 @@ from ase.data import (
     atomic_names,
     atomic_numbers,
     chemical_symbols,
-    covalent_radii,
     ground_state_magnetic_moments,
     vdw_radii,
 )
@@ -31,9 +30,6 @@ ATOMIC_NAMES = atomic_names
 ATOMIC_NAMES[0] = "Dummy"
 ATOMIC_MASSES = atomic_masses.tolist()
 ATOMIC_VDW_RADII = vdw_radii.tolist()
-ATOMIC_COVALENT_RADII = (
-    covalent_radii.tolist()
-)  # if covalent_radii = 0.2, that means this element missing covalent_radii in ase
 ATOMIC_MAGMOM = ground_state_magnetic_moments.tolist()  # ground state
 
 
@@ -72,3 +68,11 @@ class TorchElement:
 def build_element_lookup(atomic_numbers: Iterable[int]) -> TorchElement:
     """Build an element table from the dataset's atomic numbers."""
     return TorchElement(atomic_numbers)
+
+
+def __getattr__(name):
+    if name == "ATOMIC_COVALENT_RADII":
+        from tace.models.physical_prior import get_covalent_radii
+
+        return get_covalent_radii().tolist()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

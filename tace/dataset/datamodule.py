@@ -843,6 +843,9 @@ class GraphDataModule(LightningDataModule):
             self._filtered_train_dataset = filter_graphs(
                 self.train_dataset,
                 self.filter_options,
+                covalent_radii=(self.cfg["model"]["config"].get("special") or {}).get(
+                    "covalent_radii"
+                ),
                 graph_cutoff=self.graph_config["cutoff"],
                 group=(
                     dist.group.WORLD

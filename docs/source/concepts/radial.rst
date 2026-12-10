@@ -21,9 +21,9 @@ a different choice. The normalized fixed-frequency modes are
    B_{\ell k}(r)=\frac{\sqrt{2/R^3}}{|j_{\ell+1}(z_{\ell k})|}
                    j_\ell(z_{\ell k} r/R).
 
-For ``spb`` the `SPACE paper <https://arxiv.org/abs/2610.10830>`__ uses a
-weighted basis in a dimensionless coordinate :math:`x=r/r_0`. Here
+The ``spb`` basis uses a dimensionless coordinate :math:`x=r/r_0`, with
 :math:`r_0=0.1+0.7(r_{\rm cov,i}+r_{\rm cov,j})` in Å.
+See `SPACE <https://arxiv.org/abs/2610.10830>`__.
 TACE's ``ejn`` variant solves
 
 .. math::

@@ -12,7 +12,7 @@ from torch.fx.experimental.symbolic_shapes import statically_known_true
 from tace.dataset.quantity import PROPERTIES
 from tace.utils.torch_scatter import scatter_sum
 
-from ..blocks import BodyEnergy, ScaleShift
+from ..blocks import AtomicEnergy, ScaleShift
 from ..hessian import AcousticSumRule
 from ..radial import ZBLBasis
 from ..time_reversal import with_natural_parity
@@ -150,6 +150,7 @@ class SphericalTACE(torch.nn.Module):
         # === Representation/Descriptor ===
         self.representation = NodeRepresentation(
             tece_oam_rra=_tece_oam_rra,
+            covalent_radii=cfg["special"]["covalent_radii"],
             num_layers=cfg["num_layers"],
             atomic_numbers=cfg["atomic_numbers"],
             cutoff=cfg["cutoff"],
@@ -200,6 +201,7 @@ class SphericalTACE(torch.nn.Module):
                 cfg["special"]["direct_hessian"]["cutoff"],
                 cfg["radial_basis"],
                 interaction_type=cfg["special"]["direct_hessian"]["interaction_type"],
+                covalent_radii=cfg["special"]["covalent_radii"],
                 mlp_type=cfg["mlp_type"],
             )
             if self.representation.radial_basis.scales_conv_weights:
@@ -275,22 +277,17 @@ class SphericalTACE(torch.nn.Module):
                     cfg["scale_shift"],
                     atomic_numbers=cfg["atomic_numbers"],
                 )
-            self.atomic_energy_layer = BodyEnergy(
-                cfg["atomic_energies"],
-                cfg["atomic_numbers"],
-                in_features=self.num_channel,
-                cutoff=cfg["cutoff"],
-                two_body=cfg["readout_emlp"]["two_body_energy"]["enable"],
-                three_body=cfg["readout_emlp"]["three_body_energy"]["enable"],
-            )
-            self.representation.return_node_embedding = (
-                self.atomic_energy_layer.radial_basis is not None
+            self.atomic_energy_layer = AtomicEnergy(
+                cfg["atomic_energies"], cfg["atomic_numbers"]
             )
             if cfg["short_range"]["zbl"]["enable"]:
                 self.zbl = ZBLBasis(
-                    cfg["radial_basis"]["cutoff_fn"],
+                    cfg["short_range"]["zbl"]["cutoff_fn"]
+                    or cfg["radial_basis"]["cutoff_fn"],
                     cfg["short_range"]["zbl"]["trainable"],
                     cfg["radial_basis"]["polynomial_cutoff"],
+                    screening=cfg["short_range"]["zbl"]["screening"],
+                    covalent_radii=cfg["special"]["covalent_radii"],
                 )
 
         # === Long range ===
@@ -449,27 +446,9 @@ class SphericalTACE(torch.nn.Module):
                 )
             if hasattr(self, "zbl") and not self.scale_zbl:
                 e_node = e_node + e_zbl_node
-            if self.atomic_energy_layer.radial_basis is None:
-                reference, pair, triplet = self.atomic_energy_layer(graph.node_type)
-            else:
-                node_embedding = from_representation.get("initial_node_embedding")
-                if node_embedding is None:
-                    # Receiver tiles can fuse the embedding into the first interaction.
-                    node_embedding = self.representation.node_embedding(graph.node_type)
-                reference, pair, triplet = self.atomic_energy_layer(
-                    graph.node_type,
-                    data["edge_index"],
-                    graph.edge_length,
-                    node_embedding,
-                    self.representation.radial_basis.cutoff_fn(graph.edge_length),
-                    graph.edge_vector,
-                )
+            reference = self.atomic_energy_layer(graph.node_type)
             e_base_node = reference[num_atoms_arange, node_fidelity]
             e_base_graph = sum_node_energy(e_base_node, batch, num_graphs)
-            if pair is not None:
-                e_node = e_node + pair[num_atoms_arange]
-            if triplet is not None:
-                e_node = e_node + triplet[num_atoms_arange]
             if hasattr(self, "one_body_magmoms_readout"):
                 magnetic_radial_basis = from_representation["magnetic_radial_basis"]
                 e_node = (

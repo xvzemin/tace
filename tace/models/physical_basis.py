@@ -9,13 +9,14 @@ from functools import lru_cache
 
 import numpy as np
 import torch
-from ase.data import covalent_radii
 from scipy.interpolate import CubicHermiteSpline
 from scipy.linalg import qr, solve_triangular, svd
 from scipy.special import roots_legendre
 
 from equivariantx.nn import fourier_radial, uniform_cubic_spline
 from tace.utils.env import acceleration_enabled
+
+from .physical_prior import get_covalent_radii
 
 
 def spline_coefficients(frequencies, coefficients, num_cos):
@@ -67,27 +68,7 @@ def scaled_pair_distance(distance, types, edge_index, lengthscale):
 
 
 class SpacePhysicalBasis(torch.nn.Module):
-    """Evaluate fixed physical eigenfunctions at element-scaled distances.
-
-    Parameters
-    ----------
-    cutoff : float
-        Cutoff radius in angstroms for volume normalization.
-    lmax : int
-        Maximum angular degree.
-    num_basis : list of int, optional
-        Number of radial modes per degree, instead of an eigenvalue threshold.
-    max_eigenvalue : float, optional
-        Inclusive threshold in the tabulated dimensionless spectrum. Defaults
-        to the eighth degree-zero eigenvalue rounded up to an integer.
-    use_interpolation : bool, optional
-        Evaluate cubic Hermite splines instead of the full trigonometric expansion.
-
-    Examples
-    --------
-    >>> SpacePhysicalBasis(6.0, 3).widths
-    (8, 7, 6, 6)
-    """
+    """See https://arxiv.org/abs/2610.10830."""
 
     def __init__(
         self,
@@ -96,6 +77,7 @@ class SpacePhysicalBasis(torch.nn.Module):
         num_basis: list[int] | tuple[int, ...] | None = None,
         max_eigenvalue: float | None = None,
         use_interpolation: bool = False,
+        covalent_radii: dict | None = None,
     ) -> None:
         super().__init__()
         from .radial import RadialBasis
@@ -134,7 +116,10 @@ class SpacePhysicalBasis(torch.nn.Module):
         coefficients = np.concatenate(
             [data.eigenvectors[l, :, :n].T for l, n in enumerate(self.widths)]
         ) * math.sqrt(cutoff**3 / 3)
-        self.register_buffer("lengthscale", torch.from_numpy(0.7 * covalent_radii))
+        self.register_buffer(
+            "lengthscale",
+            torch.from_numpy(0.7 * get_covalent_radii(**(covalent_radii or {}))),
+        )
         self.register_buffer("frequencies", torch.from_numpy(frequencies))
         self.register_buffer(
             "coefficients", torch.from_numpy(np.ascontiguousarray(coefficients))
@@ -232,28 +217,7 @@ def radial_spectrum(extent: float, degree: int) -> tuple[np.ndarray, np.ndarray]
 
 
 class ExpWeightedjnSphericalBesselBasis(torch.nn.Module):
-    """Evaluate shared, exponentially weighted eigenfunctions at element-scaled distances.
-
-    Parameters
-    ----------
-    cutoff : float
-        Graph cutoff in angstroms. Its numerical value sets the Dirichlet
-        boundary in the dimensionless coordinate ``x = r / r0``.
-    lmax : int
-        Maximum angular degree.
-    atomic_numbers : sequence of int, optional
-        Atomic numbers indexed by node type. If omitted, inputs are atomic numbers.
-    num_basis : list of int, optional
-        Number of modes for each degree.
-    max_eigenvalue : float, optional
-        Inclusive threshold in the shared dimensionless spectrum. Defaults to
-        the eighth degree-zero eigenvalue rounded up to an integer.
-
-    Examples
-    --------
-    >>> ExpWeightedjnSphericalBesselBasis(6.0, 3, max_eigenvalue=284).widths
-    (10, 9, 8, 8)
-    """
+    """See https://arxiv.org/abs/2610.10830."""
 
     def __init__(
         self,
@@ -262,6 +226,7 @@ class ExpWeightedjnSphericalBesselBasis(torch.nn.Module):
         atomic_numbers: Sequence[int] | None = None,
         num_basis: list[int] | tuple[int, ...] | None = None,
         max_eigenvalue: float | None = None,
+        covalent_radii: dict | None = None,
     ) -> None:
         super().__init__()
         from .radial import RadialBasis
@@ -284,7 +249,7 @@ class ExpWeightedjnSphericalBesselBasis(torch.nn.Module):
             raise ValueError(
                 f"num_radial_basis must specify {lmax + 1} counts from 1 to {FOURIER_TERMS}."
             )
-        radii = covalent_radii
+        radii = get_covalent_radii(**(covalent_radii or {}))
         if atomic_numbers is not None:
             numbers = np.asarray(atomic_numbers)
             if (

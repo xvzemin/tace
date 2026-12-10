@@ -125,8 +125,6 @@ def test_fixed_frozen_graph_export_preserves_values_and_rejects_new_shapes(
 
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     config["scale_shift"]["enable"] = False
-    config["readout_emlp"]["two_body_energy"]["enable"] = True
-    config["readout_emlp"]["three_body_energy"]["enable"] = True
     config.update(
         cutoff=3.0,
         Lmax=1,
@@ -1442,7 +1440,7 @@ for key, expected in case["expected"].items():
 def test_constant_construction_precision():
     from equivariantx.nn import MergeLayerNorm
     from tace.models.angular import CartesianHarmonics
-    from tace.models.blocks import BodyEnergy, ScaleShift
+    from tace.models.blocks import AtomicEnergy, ScaleShift
     from tace.models.linear import e3nnLinear
     from tace.models.radial import (
         AgnesiTransform,
@@ -1476,7 +1474,7 @@ def test_constant_construction_precision():
                 AgnesiTransform(),
                 SoftTransform(),
                 ZBLBasis("cosine"),
-                BodyEnergy([{1: -0.123456789}], [1]),
+                AtomicEnergy([{1: -0.123456789}], [1]),
                 ScaleShift([1], [{1: 0.123456789}], [{1: -0.123456789}]),
                 MagneticBasis([3.123456789], 4, 1, [1]),
                 CartesianHarmonics(3),
@@ -1510,7 +1508,7 @@ def test_constant_construction_precision():
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("num_fidelities", [1, 2])
 def test_atomic_energy_lookup(dtype, num_fidelities):
-    from tace.models.blocks import BodyEnergy
+    from tace.models.blocks import AtomicEnergy
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     elements = list(range(1, 103))
@@ -1518,7 +1516,7 @@ def test_atomic_energy_lookup(dtype, num_fidelities):
         {z: -100_000.123456789 * z - fidelity for z in elements}
         for fidelity in range(num_fidelities)
     ]
-    module = BodyEnergy(energies, elements).to(device=device)
+    module = AtomicEnergy(energies, elements).to(device=device)
     node_type = torch.arange(8192, device=device) % len(elements)
     expected = module.atomic_energy.T[node_type]
     allow_tf32 = torch.backends.cuda.matmul.allow_tf32
@@ -1526,10 +1524,10 @@ def test_atomic_energy_lookup(dtype, num_fidelities):
         torch.backends.cuda.matmul.allow_tf32 = True
         for n in (0, 1, 128, 3072, 8192):
             torch.testing.assert_close(
-                module(node_type[:n])[0], expected[:n], atol=0, rtol=0
+                module(node_type[:n]), expected[:n], atol=0, rtol=0
             )
         compiled = torch.compile(module, fullgraph=True)
-        torch.testing.assert_close(compiled(node_type)[0], expected, atol=0, rtol=0)
+        torch.testing.assert_close(compiled(node_type), expected, atol=0, rtol=0)
     finally:
         torch.backends.cuda.matmul.allow_tf32 = allow_tf32
 

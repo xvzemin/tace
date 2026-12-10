@@ -222,8 +222,21 @@ def test_fast_train_current_architecture(
         "layer_norm.use_first_pre_norm": first_pre_norm,
         "layer_norm.eps": 0.1,
         "readout_emlp.hidden": readout,
-        "readout_emlp.two_body_energy.enable": True,
-        "readout_emlp.three_body_energy.enable": True,
+        "short_range.zbl.cutoff_fn": "c3taylor",
+        "short_range.zbl.screening": [
+            0.23,
+            0.88534,
+            0.18175,
+            0.50986,
+            0.28022,
+            0.028171,
+            3.1998,
+            0.94229,
+            0.4029,
+            0.20162,
+        ],
+        "special.covalent_radii.type": "pyykko",
+        "special.covalent_radii.scale": 1.1,
     }
     for path, value in updates.items():
         OmegaConf.update(cfg.model.config, path, value, force_add=True)

@@ -79,7 +79,7 @@ def _validate_model(model, *, properties=None):
 
     from equivariantx import co3
     from tace.models.adapter import TensorModel
-    from tace.models.blocks import BodyEnergy, ScaleShift
+    from tace.models.blocks import AtomicEnergy, ScaleShift
     from tace.models.cartesian.tace import CartesianTACE
     from tace.models.mlp import ACTIVATION
     from tace.models.radial import C2PolynomialCutoff, ZBLBasis
@@ -142,8 +142,7 @@ def _validate_model(model, *, properties=None):
         }.intersection(vars(model))
         and set(host._modules) - {"zbl", "scale_shift"}
         == {"representation", "energy_readouts", "atomic_energy_layer"}
-        and type(host.atomic_energy_layer) is BodyEnergy
-        and host.atomic_energy_layer.radial_basis is None
+        and type(host.atomic_energy_layer) is AtomicEnergy
         and type(host.energy_readouts) is nn.ModuleList
         and len(host.energy_readouts) > 0
         and all(
@@ -155,8 +154,16 @@ def _validate_model(model, *, properties=None):
             not hasattr(host, "zbl")
             or (
                 type(host.zbl) is ZBLBasis
-                and host.zbl.is_polynomial_cutoff
-                and host.zbl.cutoff_fn is C2PolynomialCutoff.calculate_envelope
+                and (
+                    (
+                        host.zbl.is_polynomial_cutoff
+                        and host.zbl.cutoff_fn is C2PolynomialCutoff.calculate_envelope
+                    )
+                    or (
+                        host.zbl.taylor_order in (2, 3)
+                        and host.zbl.cutoff_fn == f"c{host.zbl.taylor_order}taylor"
+                    )
+                )
             )
         )
         and not custom_forward(model, recursive=True)

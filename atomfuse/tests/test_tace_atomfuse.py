@@ -1022,8 +1022,9 @@ def test_oam_l_bucket_rejects_missing_labels_and_overflow():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="regional CUDA Graph replay")
 @pytest.mark.parametrize("all_atoms,scale_zbl", [(False, True), (True, False)])
+@pytest.mark.parametrize("zbl_cutoff", [None, "c2taylor", "c3taylor"])
 def test_regional_bucket_scale_shift_and_zbl_boundaries(
-    monkeypatch, all_atoms, scale_zbl
+    monkeypatch, all_atoms, scale_zbl, zbl_cutoff
 ):
     from copy import deepcopy
 
@@ -1049,7 +1050,24 @@ def test_regional_bucket_scale_shift_and_zbl_boundaries(
         scale_trainable=True,
         shift_trainable=True,
     )
-    cfg["short_range"]["zbl"].update(enable=True, trainable=True)
+    cfg["short_range"]["zbl"].update(
+        enable=True,
+        trainable=True,
+        cutoff_fn=zbl_cutoff,
+        screening=[
+            0.23,
+            0.88534,
+            0.18175,
+            0.50986,
+            0.28022,
+            0.028171,
+            3.1998,
+            0.94229,
+            0.4029,
+            0.20162,
+        ],
+    )
+    cfg["special"]["covalent_radii"] = {"type": "pyykko", "scale": 1.1}
     native, host = (
         TensorModel(SphericalTACE(**deepcopy(cfg))).cuda().train() for _ in range(2)
     )

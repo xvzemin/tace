@@ -2231,3 +2231,42 @@ def test_resume_rejects_foreign_files_and_changed_destination(tmp_path):
     counts.write_bytes(counts.read_bytes() + b"changed")
     with pytest.raises(ValueError, match="Destination file changed"):
         copy([source], destination, verify_existing=True)
+
+
+@pytest.mark.parametrize(
+    "radii,expected",
+    [
+        (None, [0, 1, 2]),
+        ({"type": "ase", "scale": 1.5}, [1, 2]),
+        ({"type": "pyykko"}, [1, 2]),
+    ],
+)
+def test_covalent_filter_uses_model_radius_rule(tmp_path, radii, expected):
+    frames = [Atoms("He2", positions=[[0, 0, 0], [r, 0, 0]]) for r in (0.65, 1.2)]
+    frames.append(Atoms("He"))
+    for atoms in frames:
+        atoms.info["energy"] = 0.0
+    config = {"cutoff": 2.0, "max_neighbors": None}
+    dataset = create_graphs(
+        frames,
+        build_element_lookup([2]),
+        dict(
+            config,
+            keyspec=KeySpecification.from_defaults(),
+            target_property=["energy"],
+            embedding_property=[],
+            neighborlist_backend="ase",
+        ),
+        "train",
+        [tmp_path],
+        storage_mode="memory",
+        graph_config=config,
+    )
+    selected = filter_graphs(
+        dataset, {"min_covalent_ratio": 1.0}, graph_cutoff=2.0, covalent_radii=radii
+    )
+    assert len(selected) == len(expected)
+    if selected.indices is not None:
+        assert selected.indices.tolist() == expected
+    selected.close()
+    dataset.close()
