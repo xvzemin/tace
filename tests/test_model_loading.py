@@ -1932,6 +1932,7 @@ def make_model(
     interaction="cgtp",
     *,
     mlp_type="mlp_v1",
+    node_embedding="linear",
     edge_embedding=None,
     scatter_norm=None,
     radial=None,
@@ -1951,6 +1952,7 @@ def make_model(
         target_property=["energy", "forces", "stress"],
     )
     config["atomic_basis"].update(type=["cgtp", interaction], num_head=1)
+    config["node_embedding"]["type"] = node_embedding
     if interaction != "cgtp" and (
         interaction in PRODUCT or interaction == "nonlinear_ictd"
     ):
@@ -2372,6 +2374,17 @@ def test_select_elements(interaction, elements, tmp_path, double_precision):
             )
     for name, value in model.state_dict().items():
         torch.testing.assert_close(value, original[name], atol=0, rtol=0)
+
+
+def test_periodic_table_element_export(tmp_path, double_precision):
+    model = make_model(node_embedding="periodic_table")
+    selected = select_elements(model, ["H", "O"])
+    path = tmp_path / "periodic_table.pt"
+    export_tace(selected, str(path))
+    restored = load_tace(path, device=DEVICE, strict=True).eval()
+    expected, actual = evaluate(model), evaluate(restored)
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[key], expected[key])
 
 
 def test_new_element_initialization(double_precision):

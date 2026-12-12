@@ -119,7 +119,8 @@ class NodeRepresentation(torch.nn.Module):
         embedding_type = node_embedding["type"]
         if embedding_type not in NODE_EMBEDDING:
             raise ValueError(
-                f"Unknown node_embedding.type: {embedding_type!r}. Expected 'linear'."
+                f"Unknown node_embedding.type: {embedding_type!r}. "
+                f"Expected one of {tuple(NODE_EMBEDDING)}."
             )
         interaction_classes = [
             INTERACTION[interaction] for interaction in atomic_basis["type"]
@@ -295,7 +296,8 @@ class NodeRepresentation(torch.nn.Module):
 
         # === node/edge embedding ===
         self.node_embedding = NODE_EMBEDDING[embedding_type](
-            self.num_elements, num_channel
+            atomic_numbers if embedding_type == "periodic_table" else self.num_elements,
+            num_channel,
         )
         embed = EDGE_EMBEDDING[edge_embedding["type"]]
         options = dict(

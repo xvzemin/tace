@@ -23,7 +23,7 @@ from tace.models.spherical.base import EdgeInteraction, NodeEmbedding
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_config
 from tace.models.spherical.edge import Element2EdgeUpdate, ElementEdgeEmbedding
 from tace.models.spherical.fused import UvO2TensorProduct
-from tace.models.spherical.node import LinearNodeEmbedding
+from tace.models.spherical.node import LinearNodeEmbedding, PeriodicTableNodeEmbedding
 from tace.models.spherical.readout import EdgeReadOut
 from tace.models.spherical.representation import PairRepresentation
 from tace.models.spherical.scatter_norm import (
@@ -433,6 +433,35 @@ def test_embedding_second_moment(num_elements):
     torch.testing.assert_close(
         model.embedding.weight.grad, torch.ones_like(model.embedding.weight)
     )
+
+
+def test_periodic_table_embedding():
+    # Na, Li, Mg, He, Fe, Ce, Th, Yb, Lu, No, Lr and Og in vocabulary order.
+    numbers = [11, 3, 12, 2, 26, 58, 90, 70, 71, 102, 103, 118]
+    embedding = PeriodicTableNodeEmbedding(numbers, 16).to(DEVICE)
+    types = torch.tensor([*range(len(numbers)), 0], device=DEVICE)
+    groups = torch.tensor([0, 0, 1, 31, 21, 3, 3, 15, 16, 15, 16, 31, 0], device=DEVICE)
+    periods = torch.tensor([2, 1, 2, 0, 3, 5, 6, 5, 5, 6, 6, 6, 2], device=DEVICE)
+    blocks = torch.tensor([0, 0, 0, 0, 2, 3, 3, 3, 2, 3, 2, 1, 0], device=DEVICE)
+    expected = (
+        embedding.embedding(types)
+        + embedding.group(groups)
+        + embedding.period(periods)
+        + embedding.block(blocks)
+    ) / 2
+    actual = embedding(types)
+    torch.testing.assert_close(actual, expected)
+    actual.sum().backward()
+    for table, index in (
+        (embedding.embedding, types),
+        (embedding.group, groups),
+        (embedding.period, periods),
+        (embedding.block, blocks),
+    ):
+        counts = torch.bincount(index, minlength=table.num_embeddings).to(table.weight)
+        torch.testing.assert_close(
+            table.weight.grad, counts[:, None].expand_as(table.weight) / 2
+        )
 
 
 @pytest.mark.parametrize("matrix", [False, True])

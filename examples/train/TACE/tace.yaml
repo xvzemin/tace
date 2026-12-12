@@ -376,7 +376,7 @@ model:
       }
 
     node_embedding:
-      type: linear # element-index lookup
+      type: linear # [linear, periodic_table]
 
     edge_embedding:
       type: identity # [identity, element, element2, linear, nonlinear]
