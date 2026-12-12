@@ -500,6 +500,10 @@ class TiledProgram:
         self.completed = set()
         self.local = None
 
+    def reduce_owners(self, descriptions, destinations):
+        """Return the output roots not accumulated by a specialized tile."""
+        return descriptions
+
     def release(self, kind, i):
         """Release a tile intermediate after its last consumer is enqueued."""
         key = kind, i
@@ -1219,7 +1223,7 @@ def launch(
             for root, slot, kind in descriptions
             if kind in ("source", "target") and tile.nodes[root][0] == "convolution"
         }
-        for root, slot, kind in descriptions:
+        for root, slot, kind in tile.reduce_owners(descriptions, destinations):
             output = destinations[slot]
             if kind == "shared":
                 tile.accumulate(root, output)

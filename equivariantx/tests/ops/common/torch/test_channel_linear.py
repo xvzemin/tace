@@ -7,6 +7,35 @@ import torch
 
 from equivariantx import co2, co3, o2
 from equivariantx.ops import config
+from equivariantx.ops.common.torch.channel_linear import adjoint
+
+
+def test_frozen_scalar_pullback(device):
+    from torch.fx.experimental.proxy_tensor import make_fx
+
+    layer = o2.Linear("7x0e", "5x0e", biases=True)
+    x, w, g = (
+        torch.randn(shape, device=device, dtype=torch.float64, requires_grad=True)
+        for shape in ((11, 7), (35,), (11, 5))
+    )
+
+    def pullback(x, w, g):
+        return adjoint(layer.channel_metadata, x, w, g, (True, False, False), 5)[0]
+
+    graph = make_fx(pullback)(x, w, g)
+    output = next(n for n in graph.graph.nodes if n.op == "output")
+    assert output.args[0].target == torch.ops.aten.mm.default
+    bias = x.new_zeros(5)
+    expected = torch.autograd.grad(
+        layer.to(device, torch.float64)(x, w, bias), x, g, create_graph=True
+    )[0]
+    actual = graph(x, w, g)
+    torch.testing.assert_close(actual, expected)
+    for result in zip(
+        torch.autograd.grad(actual.square().sum(), (w, g)),
+        torch.autograd.grad(expected.square().sum(), (w, g)),
+    ):
+        torch.testing.assert_close(*result)
 
 
 def linear_case(space, backend, device):

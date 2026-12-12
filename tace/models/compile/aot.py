@@ -122,6 +122,25 @@ class AOTICompiledTensorModel(torch.nn.Module):
         missing = [key for key in self.input_keys if key not in data]
         if missing:
             raise KeyError(f"missing TACE graph .pt2 inputs: {missing}")
+        real_sizes = None
+        if not self.fixed_inputs and self.metadata.get("tace_independent_efs") == "1":
+            n, e, g = (
+                data["positions"].size(0),
+                data["edge_index"].size(1),
+                data["ptr"].numel() - 1,
+            )
+            single_graph_export = self.metadata["tace_export_num_graphs"] == "1"
+            if single_graph_export and g != 1:
+                raise ValueError(
+                    "This package was exported with one graph. Use a batched sample for multiple structures."
+                )
+            if n < 2 or e < 2:
+                if single_graph_export:
+                    raise ValueError(
+                        "Use a batched export for isolated atoms or empty edge lists."
+                    )
+                data = pad_short_range_graph(data, n, g)
+                real_sizes = n, g
         for key, shape, dtype in self.fixed_inputs:
             value = data[key]
             if (
@@ -155,6 +174,12 @@ class AOTICompiledTensorModel(torch.nn.Module):
             "direct_hessian": None,
         }
         result.update(zip(self.output_keys, outputs))
+        if real_sizes is not None:
+            n, g = real_sizes
+            for key in self.output_keys:
+                result[key] = result[key][
+                    : n if key in ("node_energy", "forces") else g
+                ]
         return result
 
     def reset_target_property(self, target_property: list[str]) -> None:
@@ -255,12 +280,25 @@ def export_aotinductor(
     and any reciprocal-pair count, must match the supplied sample. Atom
     types, coordinates, connectivity and other input values remain variable.
     """
+    return export_graph(
+        model,
+        output_path,
+        sample_data,
+        fixed_shapes=fixed_shapes,
+        flat_model_type=FlatTorchModel,
+    )
+
+
+def export_graph(model, output_path, sample_data, *, fixed_shapes, flat_model_type):
+    """Package a flat inference module using TACE's graph inputs and outputs."""
     if fixed_shapes and sample_data is None:
         raise ValueError("Fixed AOTI export requires sample_data.")
     logging.info("[AOTI 1/5] Preparing model and example inputs...")
     model.eval()
     compile_model = _frozen_graph_model(model)
-    input_keys = graph_aoti_input_keys(compile_model)
+    input_keys = graph_aoti_input_keys(compile_model) + getattr(
+        flat_model_type, "extra_input_keys", ()
+    )
     output_keys = compile_model._output_keys()
     if not output_keys:
         raise ValueError("TACE graph .pt2 export needs at least one output property.")
@@ -271,7 +309,7 @@ def export_aotinductor(
         sample_data = {key: value for key, value in sample_data.items()}
     ensure_sample_inputs(sample_data, input_keys, compile_model)
 
-    flat_model = FlatTorchModel(compile_model, input_keys, output_keys)
+    flat_model = flat_model_type(compile_model, input_keys, output_keys)
     flat_model.eval()
     custom_ops_libs = custom_ops_libs_from_model(flat_model)
     inputs = tuple(sample_data[key] for key in input_keys)
@@ -311,6 +349,12 @@ def export_aotinductor(
         output_keys,
         export_num_graphs=sample_data["ptr"].numel() - 1,
     )
+    if getattr(flat_model, "independent_efs", False):
+        metadata["tace_independent_efs"] = "1"
+    if "energy_owner" in input_keys:
+        metadata["tace_domain_depth"] = str(
+            len(compile_model.readout_fn.representation.interactions)
+        )
     if fixed_shapes:
         metadata["tace_fixed_inputs"] = json.dumps(
             [
@@ -617,6 +661,7 @@ def graph_dynamic_shapes(
     shapes = {
         "positions": {0: num_nodes},
         "node_type": {0: num_nodes},
+        "energy_owner": {0: num_nodes},
         "edge_index": {1: num_edges},
         "edge_shifts": {0: num_edges},
         "edge_pair_inverse": {0: num_edges},
@@ -768,6 +813,19 @@ def canonicalize_inputs(
         from ..utils import prepare_edge_pairs
 
         prepare_edge_pairs(data)
+    if "energy_owner" in input_keys:
+        n = data["positions"].size(0)
+        if "energy_owner" not in data:
+            data["energy_owner"] = torch.ones(
+                n, dtype=torch.bool, device=data["positions"].device
+            )
+        elif (
+            data["energy_owner"].shape != (n,)
+            or data["energy_owner"].dtype != torch.bool
+        ):
+            raise ValueError(
+                "energy_owner must be a boolean mask with one entry per atom."
+            )
     if direct_hessian_cutoff is not None:
         data = prepare_direct_hessian_inputs(data, direct_hessian_cutoff)
     if "total_charge" in input_keys and "total_charge" not in data:
@@ -798,6 +856,35 @@ def as_tensor_dict(data) -> Dict[str, torch.Tensor]:
     if hasattr(data, "keys"):
         return {key: data[key] for key in data.keys()}
     return dict(data)
+
+
+def pad_short_range_graph(data, nodes, graphs):
+    """Append a disconnected two-atom system, leaving all real neighborhoods unchanged."""
+    graph = dict(data)
+    pos, index, batch = data["positions"], data["edge_index"], data["batch"]
+    additions = {
+        "positions": pos.new_tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        "node_type": batch.new_zeros(2),
+        "batch": batch.new_full((2,), graphs),
+        "ptr": batch.new_tensor([nodes + 2]),
+        "edge_shifts": data["edge_shifts"].new_zeros(2, 3),
+        "lattice": torch.eye(3, device=pos.device, dtype=pos.dtype).unsqueeze(0) * 4,
+        "pbc": data["pbc"].new_ones(1, 3),
+        "fidelity_idx": batch.new_zeros(1),
+    }
+    if "energy_owner" in graph:
+        additions["energy_owner"] = graph["energy_owner"].new_zeros(2)
+    for key, addition in additions.items():
+        graph[key] = torch.cat((data[key], addition))
+    graph["edge_index"] = torch.cat(
+        (index, index.new_tensor([[nodes, nodes + 1], [nodes + 1, nodes]])), dim=1
+    )
+    if "edge_pair_rows" in graph:
+        from ..utils import prepare_edge_pairs
+
+        del graph["edge_pair_rows"], graph["edge_pair_inverse"]
+        prepare_edge_pairs(graph)
+    return graph
 
 
 def normalize_pt2_path(output_path: Union[str, Path]) -> str:

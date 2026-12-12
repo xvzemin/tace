@@ -50,7 +50,7 @@ def get_nv_start_capacity(n_atoms: int, max_neighbors: Union[int, str, None]) ->
     return max(1, int(max_neighbors))
 
 
-def build_alchemiops_batch(
+def alchemiops_neighbor_matrix(
     positions: np.ndarray,
     ptr: np.ndarray,
     cutoff: float,
@@ -58,6 +58,40 @@ def build_alchemiops_batch(
     lattice: np.ndarray,
     device=None,
 ):
+    """Build complete directed neighbor rows with AlchemiOps.
+
+    Parameters
+    ----------
+    positions : numpy.ndarray
+        Cartesian coordinates of shape (N, 3), in angstroms.
+    ptr : numpy.ndarray
+        Integer atom offsets of shape (B + 1,) for a nonempty batch.
+    cutoff : float
+        Neighbor radius in angstroms.
+    pbc : numpy.ndarray
+        Boolean periodicity along each lattice vector, of shape (B, 3).
+    lattice : numpy.ndarray
+        Row-vector cells of shape (B, 3, 3), in angstroms.
+    device : torch.device or str, optional
+        Search device. Defaults to CUDA when available, otherwise CPU.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        Neighbor indices (N, K), valid counts (N,), and integer shifts (N, K, 3)
+        on the search device. Only slots strictly below each row count are valid.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from tace.dataset.neighbour_list import alchemiops_neighbor_matrix
+    >>> pos = np.array([[0., 0., 0.], [1., 0., 0.]])
+    >>> _, counts, _ = alchemiops_neighbor_matrix(
+    ...     pos, np.array([0, 2]), 1.5, np.zeros((1, 3), bool),
+    ...     np.zeros((1, 3, 3)), device="cpu")
+    >>> counts.tolist()
+    [1, 1]
+    """
     try:
         import torch
         from nvalchemiops.torch.neighbors import neighbor_list as nvidia_neighbor_list
@@ -145,13 +179,20 @@ def build_alchemiops_batch(
 
         max_found = int(num_neighbors.max().item()) if num_neighbors.numel() else 0
         if max_found <= search_capacity:
-            break
+            return neighbor_matrix, num_neighbors, shifts
         search_capacity = max(max_found, grow_search_capacity(search_capacity))
 
-    total_atoms, capacity = neighbor_matrix.shape
-    slots = torch.arange(capacity, dtype=torch.long, device=device).expand(
-        total_atoms, capacity
+
+def build_alchemiops_batch(positions, ptr, cutoff, pbc, lattice, device=None):
+    import torch
+
+    neighbor_matrix, num_neighbors, shifts = alchemiops_neighbor_matrix(
+        positions, ptr, cutoff, pbc, lattice, device
     )
+    total_atoms, capacity = neighbor_matrix.shape
+    slots = torch.arange(
+        capacity, dtype=torch.long, device=neighbor_matrix.device
+    ).expand(total_atoms, capacity)
     valid = (slots < num_neighbors.unsqueeze(1)).reshape(-1)
     edge_slots = torch.nonzero(valid, as_tuple=False).flatten()
 
@@ -169,7 +210,7 @@ def build_alchemiops_batch(
     )
     edge_index = np.ascontiguousarray(packed[:, :2].T)
     edge_shifts = np.ascontiguousarray(packed[:, 2:])
-    if np.any(edge_index < 0) or np.any(edge_index >= num_atoms):
+    if np.any(edge_index < 0) or np.any(edge_index >= total_atoms):
         raise RuntimeError("AlchemiOps returned an invalid atom index")
     graph_indices = np.searchsorted(ptr, edge_index, side="right") - 1
     if np.any(graph_indices[0] != graph_indices[1]):

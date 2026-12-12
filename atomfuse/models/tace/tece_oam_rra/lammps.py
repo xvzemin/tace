@@ -63,8 +63,8 @@ class ThroughputRRALammpsCalc(StreamedRRALammpsCalc):
         Indexed and streamed force packages for the same checkpoint.
     saved : str or Path, optional
         Streamed force package retaining local product intermediates.
-    primal_edge_limit : int, optional
-        Maximum number of edge rows with retained local product features.
+    primal_edge_limit : tuple of int, optional
+        Retained edge rows for the coefficient and hidden projections, respectively.
     atomic_numbers : sequence of int
         Atomic numbers in model order.
     cutoff : float
@@ -80,26 +80,7 @@ class ThroughputRRALammpsCalc(StreamedRRALammpsCalc):
     saved = None
     primal_edge_limit = None
     graph_mode = "indexed"
-
-    @staticmethod
-    def cache_rows(device):
-        from .force import EDGE_TILE
-
-        total = torch.cuda.get_device_properties(device).total_memory
-        return max(1, round(total / (3 << 29))) * EDGE_TILE
-
-    @staticmethod
-    def supports_saved_primals(updates):
-        from .program import activation
-
-        return all(
-            layer._eqx_metadata is not None
-            and layer.num_head == 4
-            and layer.linear_up.irreps_out.dim == 3520
-            and layer.linear_coefs.irreps_out.dim == 3040
-            and (activation(layer.scalar_act) or (None,))[0] == "silu"
-            for layer in updates
-        )
+    min_saved_edges = 32_768
 
     def __init__(
         self,
@@ -127,18 +108,21 @@ class ThroughputRRALammpsCalc(StreamedRRALammpsCalc):
         capacity = (padded + EDGE_TILE - 1) // EDGE_TILE * EDGE_TILE
         wide = capacity * (164 << 10)
         limit = self.primal_edge_limit
-        if limit is not None and capacity <= limit * 4 // 3:
-            # Each of the four layers retains 3,520 and 3,040 FP32 components.
-            wide = capacity * (44 << 10) + min(capacity, limit) * 4 * 4 * (3520 + 3040)
+        if isinstance(limit, tuple) or (
+            limit is not None and capacity <= limit * 4 // 3
+        ):
+            coeff, hidden = limit if isinstance(limit, tuple) else (limit, limit)
+            # Four FP32 attention layers; other streaming allocations grow with local edges.
+            wide = capacity * (44 << 10) + 16 * (
+                min(capacity, coeff) * 3040 + min(capacity, hidden) * 3520
+            )
         return (3 << 30) + nodes * 96_000 + wide
 
     def graph_for(self, data):
-        from .force import EDGE_TILE
-
         indexed = self.graph_mode == "indexed" and (
             self.indexed_workspace(data.npairs) <= self.workspace_budget
         )
-        if indexed and (self.saved is None or data.npairs < 4 * EDGE_TILE):
+        if indexed and (self.saved is None or data.npairs < self.min_saved_edges):
             return "indexed"
         if (
             self.graph_mode != "streamed"
@@ -160,8 +144,13 @@ class ThroughputRRALammpsCalc(StreamedRRALammpsCalc):
         print(f"EQX TECE-RRA force package: {self.package_filename}", flush=True)
 
     def _initialize_device(self, data):
-        self.workspace_budget, _ = torch.cuda.mem_get_info(
-            torch.as_tensor(data.elems).device
+        device = torch.as_tensor(data.elems).device
+        self.workspace_budget, _ = torch.cuda.mem_get_info(device)
+        self.min_saved_edges = (
+            1024
+            if device.type == "cuda"
+            and torch.cuda.get_device_capability(device) == (12, 0)
+            else type(self).min_saved_edges
         )
         self.select_package(self.graph_for(data))
         return super()._initialize_device(data)
@@ -220,21 +209,11 @@ def export_lammps(model, output, *, capacity, aoti_package=None):
             streamed, Path(directory) / "rra-streamed.pt2", local_owners=True
         )
         saved = limit = None
-        updates = [
-            layer.rejector
-            for layer in streamed.readout_fn.representation.interactions[1::2]
-        ]
-        if (
-            ThroughputRRALammpsCalc.export_saved_primals
-            and ThroughputRRALammpsCalc.supports_saved_primals(updates)
-        ):
-            streamed.readout_fn.representation.o2_angular_basis.method = "generator"
-            limit = ThroughputRRALammpsCalc.cache_rows(
-                next(streamed.parameters()).device
-            )
-            for layer in updates:
-                layer.save_force_primals = True
-                layer.primal_edge_limit = limit
+        if ThroughputRRALammpsCalc.export_saved_primals:
+            from .force import enable_saved_primals
+
+            limit = enable_saved_primals(streamed.readout_fn.representation)
+        if limit is not None:
             saved = export_lammps_aotinductor(
                 streamed, Path(directory) / "rra-primal.pt2", local_owners=True
             )

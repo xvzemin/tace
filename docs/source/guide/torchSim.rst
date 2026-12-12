@@ -27,6 +27,9 @@ energy and forces are needed.
 For a multi-fidelity model, set ``fidelity_idx`` on the calculator or pass
 an integer tensor of shape ``(n_systems,)`` in ``state.system_extras["fidelity_idx"]``.
 
+For frozen CUDA energy, force and stress inference with a compiled
+AtomFuse potential and variable edge counts, see :doc:`atomfuse_adapters`.
+
 .. _torchsim-neighbor-lists:
 
 Neighbor lists
@@ -35,6 +38,11 @@ Neighbor lists
 ``neighbor_list_fn`` defaults to ``torch_sim.neighbors.torchsim_nl``.
 A custom callable takes ``(positions, cell, pbc, cutoff, system_idx)``
 and returns ``(edge_index, system_mapping, unit_shifts)``.
+For repeated MD steps, set ``neighbor_skin=0.5`` (angstroms) on the
+calculator to reuse candidate pairs between searches. Each system uses its
+own cell, and the model receives only edges inside its original cutoff.
+Use an uncapped neighbor search with this option. Leave it at zero for
+independent structures or custom lists that do not use a distance cutoff.
 See :doc:`neighbor_list` and the
 `TorchSim examples <https://github.com/xvzemin/tace/tree/main/examples/torchSim>`_.
 

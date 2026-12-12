@@ -136,6 +136,7 @@ def test_release_export_does_not_freeze_or_rewrite_existing_adapter(
 def test_oam_l_tangent_variant_keeps_preoptimized_base_and_compact_sibling(monkeypatch):
     from atomfuse.models.tace.tace_oam_l import model as oam_l
     from atomfuse.models.tace.tace_oam_l import tangent
+    from atomfuse.models.tace.tace_oam_l.frozen import RadialTangentRepresentation
 
     source = AlreadyOptimized().train()
     base = frozen_export_copy(source)
@@ -145,6 +146,7 @@ def test_oam_l_tangent_variant_keeps_preoptimized_base_and_compact_sibling(monke
     monkeypatch.setattr(
         tangent, "radial_embedding", lambda rep: rep.products[0].weight.detach()
     )
+    monkeypatch.setattr(RadialTangentRepresentation, "prepare_tables", lambda rep: None)
     base.readout_fn.representation.products[0].scalar_norms = True
     variant = tangent._tangent_from_frozen(base, keep_base=True)
     src_rep, base_rep, tangent_rep = (

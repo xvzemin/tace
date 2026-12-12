@@ -260,18 +260,10 @@ def build(
     return tuple(program.nodes), score, value, tuple(specs), heads, channels, eps
 
 
-@lru_cache(maxsize=64)
-def first_adjoint(base, active):
-    """Apply the weighted softmax adjoint before reversing the local update."""
-    nodes, score, value, specs, heads, channels, _ = base
-    program = Program(nodes)
+def attention_seeds(program, score, value, stats, cutoff, heads, channels):
+    """Form cotangents of the score, rotated value and cutoff."""
     size = program.size(value)
-    start = len(specs)
-    result, denominator, maximum, grad_result, grad_denominator = [
-        program.input(start + i, "target", width)
-        for i, width in enumerate((size, heads, heads, size, heads))
-    ]
-    cutoff = program.input(4, "edge", 1)
+    result, denominator, maximum, grad_result, grad_denominator = stats
     cutoff = program.gather(cutoff, (0,) * heads)
     exp = program.unary("exp", program.binary("add", score, program.scale(maximum, -1)))
     quotient = program.binary("mul", exp, program.unary("reciprocal", denominator))
@@ -317,8 +309,20 @@ def first_adjoint(base, active):
         (0,) * heads,
         1,
     )
-    original_cutoff = program.input(4, "edge", 1)
-    outputs = program.adjoint(
-        (score, value, original_cutoff), (grad_score, grad_value, grad_cutoff), active
+    return grad_score, grad_value, grad_cutoff
+
+
+@lru_cache(maxsize=64)
+def first_adjoint(base, active):
+    """Apply the weighted softmax adjoint before reversing the local update."""
+    nodes, score, value, specs, heads, channels, _ = base
+    program = Program(nodes)
+    size = program.size(value)
+    stats = tuple(
+        program.input(len(specs) + i, "target", width)
+        for i, width in enumerate((size, heads, heads, size, heads))
     )
+    cutoff = program.input(4, "edge", 1)
+    seeds = attention_seeds(program, score, value, stats, cutoff, heads, channels)
+    outputs = program.adjoint((score, value, cutoff), seeds, active)
     return repr((tuple(program.nodes), outputs))

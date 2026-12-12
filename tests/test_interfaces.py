@@ -868,6 +868,62 @@ def torchsim_calculator():
     return create
 
 
+def test_torchsim_verlet_tracks_cutoff_images_and_systems(torchsim_calculator):
+    from torch_sim.neighbors import torchsim_nl
+
+    search = Mock(wraps=torchsim_nl)
+    calc = torchsim_calculator(neighbor_skin=0.6, neighbor_list_fn=search)
+    with pytest.raises(ValueError, match="neighbor_skin"):
+        torchsim_calculator(neighbor_skin=-0.1)
+    pos = torch.tensor(
+        [[0, 0, 0], [1.05, 0, 0], [0.2, 0.1, 0.1], [1.1, 0, 0]],
+        device=DEVICE,
+        dtype=torch.float64,
+    )
+    cell = torch.tensor(
+        [
+            [[2.1, 0, 0], [0.12, 2.45, 0], [0, 0, 3]],
+            [[3.4, 0.4, 0.1], [0, 4, 0], [0, 0.1, 3.9]],
+        ],
+        device=DEVICE,
+        dtype=torch.float64,
+    )
+    systems = torch.tensor([0, 0, 1, 1], device=DEVICE)
+    pbc = torch.tensor([True, True, True], device=DEVICE)
+
+    def check():
+        args = pos, cell, pbc, 1.0, systems
+
+        def rows(edges, graphs, shifts):
+            return sorted(
+                map(
+                    tuple,
+                    torch.cat((edges.T, graphs[:, None], shifts.long()), 1).tolist(),
+                )
+            )
+
+        got = calc.neighbor_list_fn(*args)
+        assert rows(*got) == rows(*torchsim_nl(*args))
+
+    check()
+    for x in (1.04, 0.95, 1.08, 1.0, 1.05):
+        pos[1, 0] = x
+        check()
+    assert sum(c.args[3] > 1 for c in search.call_args_list) == 1
+    shear = cell.new_tensor([[1.0, 0.02, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    pos[:2] = pos[:2] @ shear
+    cell[0] = cell[0] @ shear
+    check()
+    assert sum(c.args[3] > 1 for c in search.call_args_list) == 1
+    pos[0] += cell[0, 0]
+    check()
+    pbc[0] = False
+    check()
+    systems[1] = 1
+    check()
+    assert sum(c.args[3] > 1 for c in search.call_args_list) == 4
+
+
 @pytest.mark.parametrize("field", ["atomic_numbers", "system_idx"])
 @pytest.mark.parametrize("fixed", [False, True])
 def test_torchsim_cache_detects_in_place_changes(

@@ -152,6 +152,16 @@ class TensorProgramReplay:
         with torch.cuda.device(self.device):
             for buf, value in zip(self.inputs, inputs):
                 buf.copy_(value)
+        return self._replay()
+
+    @torch.no_grad()
+    def replay_staged(self):
+        """Execute the program on its current input buffers and return owned outputs."""
+        self.context.check()
+        return self._replay()
+
+    def _replay(self):
+        with torch.cuda.device(self.device):
             self.graph.replay()
             if self.output_tree is not None:
                 from torch.utils._pytree import tree_unflatten

@@ -13,7 +13,6 @@ from ..tace_oam_l.tangent_kernels import adjoint_plan
 from .radial_batch import batch_radial
 
 reuse_pairs = ContextVar("eqx_7m_reciprocal_projections", default=False)
-TILE = 32768
 
 
 @lru_cache(maxsize=4)
@@ -134,15 +133,14 @@ def reciprocal_projection(
     out = x.new_zeros(shape.shape)
     coeff = h.new_empty((projection_capacity(len(h)), w.size(1)))[: len(h)]
     torch.addmm(b, h, w, out=coeff)
-    for lo in range(0, len(src), TILE):
-        sl = slice(lo, lo + TILE)
-        contract_direct(
-            meta,
-            src[sl],
-            dst[sl],
-            [((4,), (x, coeff, coeff[:0], y[sl], out), (out,), False)],
-            pair_index=inverse[sl],
-        )
+    contract_direct(
+        meta,
+        src,
+        dst,
+        [((4,), (x, coeff, coeff[:0], y, out), (out,), False)],
+        pair_index=inverse,
+        input_order=True,
+    )
     return out, coeff
 
 
@@ -182,17 +180,10 @@ def reciprocal_adjoint(
     dims = (x.size(1), w.size(1), y.size(1), g.size(1))
     plans = adjoint_plan(meta, dims, x.device, True, True, paired=True)
     stream = torch.cuda.current_stream(x.device).cuda_stream
-    for lo in range(0, len(src), TILE):
-        sl = slice(lo, lo + TILE)
-        n = len(src[sl])
-        args = [
-            v.data_ptr()
-            for v in (x, y[sl], coeff, g, dx, dy[sl], dr[sl], src[sl], dst[sl])
-        ]
-        args.extend((n, dot.data_ptr(), inverse[sl].data_ptr()))
-        runtime().launch(
-            [(k, args, (n + 3) // 4, yz, 128, 0) for k, yz in plans], stream
-        )
+    n = len(src)
+    args = [v.data_ptr() for v in (x, y, coeff, g, dx, dy, dr, src, dst)]
+    args.extend((n, dot.data_ptr(), inverse.data_ptr()))
+    runtime().launch([(k, args, (n + 3) // 4, yz, 128, 0) for k, yz in plans], stream)
     return dx, dy, dr.to(r.dtype)
 
 

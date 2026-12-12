@@ -32,6 +32,7 @@ def execution_plan(
     batch_paths=False,
     indexed=True,
     paired=False,
+    input_order=False,
 ):
     """Group shared inputs and derivative factors using compiled resource usage."""
     paths, _, _, *geometry = parse_metadata(metadata)
@@ -110,6 +111,7 @@ def execution_plan(
                 direction_offset=geometry[3] if len(geometry) > 3 else 0,
                 indexed=indexed,
                 paired=paired,
+                input_order=input_order,
             )
             # Bound compiler work before querying the kernel's register usage.
             if len(code) > SOURCE_SIZE_LIMIT:
@@ -192,6 +194,7 @@ def execution_plan(
                 direction_offset=geometry[3] if len(geometry) > 3 else 0,
                 indexed=indexed,
                 paired=paired,
+                input_order=input_order,
             )
             if len(code) > SOURCE_SIZE_LIMIT:
                 half = len(indices) // 2
@@ -240,8 +243,9 @@ def contract_direct(
     pair_index=None,
     *,
     group_nodes=True,
+    input_order=False,
 ):
-    """Share angular factors across derivative terms and reduce on their owners."""
+    """Reduce angular terms on their owners, optionally retaining input edge order."""
     operands, results = [], []
     operand_ids, result_ids, program = {}, {}, []
     shared_values = {}
@@ -264,6 +268,7 @@ def contract_direct(
         program.append((tuple(mapping), weighted, tuple(pairs)))
     indexed = source is not None
     count = source.numel() if indexed else operands[program[0][0][0]].size(0)
+    input_order = input_order and not torch.are_deterministic_algorithms_enabled()
     phases = execution_plan(
         metadata,
         tuple(program),
@@ -280,6 +285,7 @@ def contract_direct(
         0
         if pair_index is None
         else (1 if pair_index.ndim == 1 else pair_index.shape[0]),
+        input_order,
     )
     orders = {
         owner: prepare_graph(source, target, owner)
@@ -290,7 +296,7 @@ def contract_direct(
                 phase[2] if isinstance(phase[2], tuple) else ((phase[2], 1),)
             )
         }
-        if owner >= 0
+        if owner >= 0 and not input_order
     }
     pointers = [value.data_ptr() for value in (*operands, *results)]
     if pair_index is not None:
@@ -324,7 +330,7 @@ def contract_direct(
             *pointers,
             source.data_ptr() if indexed else 0,
             target.data_ptr() if indexed else 0,
-            orders[owner].data_ptr() if owner >= 0 else 0,
+            orders[owner].data_ptr() if owner in orders else 0,
             count,
             tasks,
             rows,

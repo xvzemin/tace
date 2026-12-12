@@ -293,19 +293,22 @@ class FlatTorchModel(torch.nn.Module):
             output.update(self._first_derivatives(data, graph, output["energy"]))
         return tuple(output[key] for key in self.output_keys)
 
-    def _prepare_graph(self, data: Dict[str, torch.Tensor]) -> Graph:
+    def _prepare_graph(
+        self, data: Dict[str, torch.Tensor], *, edge_derivatives=False
+    ) -> Graph:
         node_fidelity = (
             data["fidelity_idx"][data["batch"]]
             if "fidelity_idx" in data
             else torch.full_like(data["batch"], self.fidelity_idx, dtype=torch.int64)
         )
         num_graphs = data["ptr"].numel() - 1
-        data["positions"].requires_grad_(self.compute_forces)
+        if not edge_derivatives:
+            data["positions"].requires_grad_(self.compute_forces)
         if self.compute_noncollinear_magnetic_forces:
             data["initial_noncollinear_magmoms"].requires_grad_(True)
         displacement = (
             compute_symmetric_displacement(data, num_graphs)
-            if self.compute_stress or self.compute_virials
+            if not edge_derivatives and (self.compute_stress or self.compute_virials)
             else None
         )
         source = data["edge_index"][0]
@@ -320,6 +323,8 @@ class FlatTorchModel(torch.nn.Module):
                 data["lattice"][edge_batch],
             )
         )
+        if edge_derivatives:
+            edge_vector = edge_vector.detach().requires_grad_(True)
         edge_length = torch.linalg.vector_norm(edge_vector, dim=-1, keepdim=True)
         num_atoms_arange = torch.arange(
             data["positions"].shape[0],

@@ -1165,7 +1165,12 @@ def test_optimizer_semantic_muon_groups(muon_mode):
     for module in (model.element, model.experts, *model.product.coefs):
         expected.update(id(p) for p in module.weight)
     for product in (model.nonlinear_product, model.nonlinear_cartesian):
-        for module in (product.linear_up, *product.coefs, product.linear):
+        for module in (
+            product.linear_up,
+            product.linear_gate,
+            *product.coefs,
+            product.linear,
+        ):
             expected.update(id(p) for p in module.weight)
     actual = {id(p) for group in groups if group["use_muon"] for p in group["params"]}
     names = {id(p): name for name, p in model.named_parameters()}

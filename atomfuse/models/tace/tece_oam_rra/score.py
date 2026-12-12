@@ -13,6 +13,8 @@ from .expressions import rotary_dot
 
 WIDTHS = (320, 512, 384, 256, 128)
 TAG = "frozen_rotary_score"
+PROJECTED_WIDTHS = tuple(2 * sum((5 - m) * 64 for m in range(l + 1)) for l in range(5))
+PROJECTED_SIZE = sum((2 * l + 1) * width for l, width in enumerate(PROJECTED_WIDTHS))
 
 
 @lru_cache(maxsize=2)
@@ -137,9 +139,115 @@ def score_roles(nodes):
     }
 
 
+def projection_weights(program, pair):
+    """Identify the ten shared maps of the two rotated endpoints."""
+    nodes = program.nodes
+    projections = {
+        args[:10]
+        for op, _, args, d in nodes
+        if op == "product" and d[0][2] and d[0][2][0] == TAG
+    }
+    if len(projections) != 1:
+        return ()
+    (blocks,) = projections
+    weights = []
+    for side in (1, 0):
+        local = program.gather(
+            pair, (a * 128 + side * 64 + c for a in range(25) for c in range(64))
+        )
+        start = 0
+        for m, width in enumerate(WIDTHS):
+            rows = 2 if m else 1
+            n = width // rows
+            op, _, args, dims = nodes[blocks[len(weights)]]
+            if (
+                op != "matmul"
+                or dims != (rows, n, n)
+                or args[0] != program.slice(local, start, width)
+            ):
+                return ()
+            weights.append(args[1])
+            start += width
+    return tuple(weights)
+
+
+def use_node_projection(atoms, edges, device_bytes):
+    """Select node tables for dense graphs within a fixed device-memory budget."""
+    return (
+        edges >= 2048
+        and atoms * PROJECTED_SIZE <= edges * 3200
+        and atoms * PROJECTED_SIZE * 4 <= device_bytes // 32
+    )
+
+
+def project_endpoints(tile):
+    weights = tile.node_score_weights
+    cache = tile.shared.setdefault("rotary_node_projections", {})
+    if weights not in cache:
+        matrices = [
+            tile.matrix(i, (5 - j % 5) * 64, (5 - j % 5) * 64)[0]
+            for j, i in enumerate(weights)
+        ]
+        h = tile.inputs[0].reshape(-1, 25, 64)
+        tables = []
+        for l in range(5):
+            w = torch.cat(
+                [
+                    matrices[m + side][(l - m) * 64 : (l - m + 1) * 64]
+                    for m in range(l + 1)
+                    for side in (0, 5)
+                ],
+                dim=1,
+            )
+            tables.append(h[:, l * l : (l + 1) ** 2].reshape(-1, 64) @ w)
+        cache[weights] = tuple(tables)
+    return (
+        *cache[weights],
+        tile.inputs[5][tile.begin : tile.end],
+        tile.source,
+        tile.target,
+    )
+
+
+def projected_components(m):
+    """Rotate the node-projected channels and sum over input degrees."""
+    lines = ["float qr=0.f,kr=0.f,qi=0.f,ki=0.f;"]
+    start = sum(2 * (5 - k) * 64 for k in range(m))
+    for l in range(m, 5):
+        dim, width = 2 * l + 1, PROJECTED_WIDTHS[l]
+        off = l * (4 * l * l - 1) // 3
+        lines.extend(
+            (
+                f"{{const float* q=p{l}+dst[e]*{dim * width}+{start}+j*64+c;",
+                f"const float* k=p{l}+src[e]*{dim * width}+{start + (5 - m) * 64}+j*64+c;",
+            )
+        )
+        for a in range(dim):
+            lines.append(
+                f"{{float q0=q[{a * width}],k0=k[{a * width}],r=d[e*165+{off + (l + m) * dim + a}];"
+                "qr=fmaf(r,q0,qr);kr=fmaf(r,k0,kr);"
+            )
+            if m:
+                lines.append(
+                    f"r=d[e*165+{off + (l - m) * dim + a}];qi=fmaf(r,q0,qi);ki=fmaf(r,k0,ki);"
+                )
+            lines.append("}")
+        lines.append("}")
+    return "".join(lines)
+
+
 @lru_cache(maxsize=16)
-def score_source(reverse, scale):
-    args = [f"const float* {name}{m}" for name in ("q", "k") for m in range(5)]
+def score_source(reverse, scale, projected=False):
+    args = (
+        [
+            *(f"const float* p{l}" for l in range(5)),
+            "const float* d",
+            "const long long* src",
+            "const long long* dst",
+        ]
+        if projected
+        else [f"const float* {name}{m}" for name in ("q", "k") for m in range(5)]
+    )
     args += [
         "const float* qb",
         "const float* kb",
@@ -157,10 +265,15 @@ def score_source(reverse, scale):
         n = 5 - m
         section = f"int a=e*{width}+j*64+c;"
         if m:
-            section += f"""
-            int b=a+{n * 64};
-            float qr=q{m}[a],qi=q{m}[b],kr=k{m}[a],ki=k{m}[b],co=C[{m - 1}][h],si=S[{m - 1}][h];
-            """
+            section += f"int b=a+{n * 64};"
+        if projected:
+            section += projected_components(m)
+        elif m:
+            section += f"float qr=q{m}[a],qi=q{m}[b],kr=k{m}[a],ki=k{m}[b];"
+        else:
+            section += "float qr=q0[a],kr=k0[a];"
+        if m:
+            section += f"float co=C[{m - 1}][h],si=S[{m - 1}][h];"
             section += (
                 f"""
                 dq{m}[a]=g[h]*(co*kr-si*ki); dq{m}[b]=g[h]*(co*ki+si*kr);
@@ -171,7 +284,7 @@ def score_source(reverse, scale):
                 else "acc+=qr*(co*kr-si*ki)+qi*(co*ki+si*kr);"
             )
         else:
-            section += "float qr=q0[a]+qb[j*64+c],kr=k0[a]+kb[j*64+c];"
+            section += "qr+=qb[j*64+c];kr+=kb[j*64+c];"
             section += "dq0[a]=g[h]*kr;dk0[a]=g[h]*qr;" if reverse else "acc+=qr*kr;"
         body.append(f"for(int j=t/64;j<{n};j+=2){{{section}}}")
     result = (
@@ -200,9 +313,9 @@ def score_source(reverse, scale):
     }}"""
 
 
-def score_outputs(inputs, scale, reverse):
+def score_outputs(inputs, scale, reverse, projected=None):
     """Evaluate the score or its projected-block and radial derivatives."""
-    q = inputs[0]
+    q = inputs[0] if projected is None else projected[5]
     outs = (
         [q.new_empty((len(q), width)) for width in (*WIDTHS, *WIDTHS)]
         if reverse
@@ -210,8 +323,8 @@ def score_outputs(inputs, scale, reverse):
     )
     outs.append(q.new_empty((len(q), 8 if reverse else 4)))
     if len(q):
-        code = score_source(reverse, scale)
-        ptrs = [v.data_ptr() for v in (*inputs, *outs)]
+        code = score_source(reverse, scale, projected is not None)
+        ptrs = [v.data_ptr() for v in (*(projected or ()), *inputs, *outs)]
         runtime().launch(
             [(kernels((code,), q.device)[code], ptrs, len(q), 1, 128, 0)],
             torch.cuda.current_stream(q.device).cuda_stream,
@@ -222,8 +335,12 @@ def score_outputs(inputs, scale, reverse):
 def tile_score(tile, i, destination=None):
     if i not in tile.values:
         reverse, _, scale = tile.score_roles[i]
-        values = [tile.value(j).contiguous() for j in tile.nodes[i][2][:-1]]
-        out = score_outputs(values, scale, reverse)
+        args = tile.nodes[i][2][:-1]
+        projected = project_endpoints(tile) if tile.node_score_weights else None
+        values = [
+            tile.value(j).contiguous() for j in (args[10:] if projected else args)
+        ]
+        out = score_outputs(values, scale, reverse, projected)
         for j, (_, role, _) in tile.score_roles.items():
             if ("value", j) in tile.dependencies:
                 tile.values[j] = out[role]

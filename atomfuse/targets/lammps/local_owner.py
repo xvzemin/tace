@@ -2,7 +2,7 @@
 
 import torch
 
-from .replay import ForceReplay
+from .replay import ForceReplay, pack_local_rows
 
 ENERGY_GLOBAL = 0x01
 ENERGY_ATOM = 0x02
@@ -85,11 +85,12 @@ class LocalOwnerForceRunner:
         if self.node_batch is None or self.node_batch.numel() != n:
             self.node_batch = torch.zeros(n, device=self.device, dtype=torch.long)
             self.node_ptr = self.node_batch.new_tensor([0, n])
-        types = torch.as_tensor(data.elems)[:n].long()
-        index = torch.empty((2, e), dtype=torch.long, device=self.device)
+        raw_types = torch.as_tensor(data.elems)[:n]
+        owners = None
         if e:
             vectors = torch.as_tensor(data.rij)
             source = torch.as_tensor(data.pair_j)
+            target = torch.as_tensor(data.pair_i)
             if data.ntotal != n:
                 if (
                     self.exchange_indices is None
@@ -102,13 +103,33 @@ class LocalOwnerForceRunner:
                     torch.cuda.current_stream(self.device).synchronize()
                 data.forward_exchange(self.exchange_indices, self.exchange_owners, 1)
                 torch.cuda.synchronize(self.device)
-                torch.index_select(self.exchange_owners.long(), 0, source, out=index[0])
-            else:
-                index[0].copy_(source)
-            index[1].copy_(torch.as_tensor(data.pair_i))
+                owners = self.exchange_owners
         else:
             vectors = torch.empty((0, 3), device=self.device, dtype=torch.float64)
-        return dict(
+            source = target = raw_types[:0]
+        replay = getattr(self, "force_graph", None)
+        if (
+            replay is not None
+            and n == replay.n
+            and e <= replay.capacity
+            and (
+                n < 2
+                or e < 2
+                or (n <= self.graph_max_atoms and e <= self.graph_max_edges)
+            )
+        ):
+            replay.stage_rows(vectors, source, target, raw_types, owners)
+            vectors, index, types = (
+                replay.vectors[:e],
+                replay.indices[:, :e],
+                replay.types[:n],
+            )
+        else:
+            replay = None
+            index = torch.empty((2, e), dtype=torch.long, device=self.device)
+            types = torch.empty(n, dtype=torch.long, device=self.device)
+            pack_local_rows(vectors, source, target, raw_types, owners, index, types)
+        batch = dict(
             edge_vector=vectors,
             edge_index=index,
             node_type=types,
@@ -116,3 +137,6 @@ class LocalOwnerForceRunner:
             ptr=self.node_ptr,
             fidelity_idx=self.fidelity,
         )
+        if replay is not None:
+            replay.staged = batch
+        return batch

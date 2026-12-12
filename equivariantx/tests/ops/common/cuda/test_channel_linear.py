@@ -8,7 +8,11 @@ import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx
 
-from equivariantx.ops.common.cuda.channel_linear import evaluate, scale_parameters
+from equivariantx.ops.common.cuda.channel_linear import (
+    channel_tiles,
+    evaluate,
+    scale_parameters,
+)
 from equivariantx.ops.common.torch.channel_linear import primal
 from equivariantx.ops.compiler import compile_and_package
 from equivariantx.tests.ops.common.torch.test_channel_linear import linear_case
@@ -17,6 +21,39 @@ from equivariantx.tests.utils.testing import package_script
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="Native channel maps require CUDA"
 )
+
+
+@pytest.mark.parametrize("storage", ["mul_ir", "ir_mul"])
+@pytest.mark.parametrize("width", [67, 129])
+def test_dense_tiles_match_scalar_kernel(storage, width):
+    from equivariantx import co3
+    from equivariantx.utils.metadata import parse_metadata
+
+    layer = co3.Linear(f"{width}x0e+{width}x1o", "97x0e+35x1o+33x0e", biases=True)
+    _, layout = parse_metadata(layer.channel_metadata)
+    key = repr((storage, layout))
+    assert channel_tiles(key) is not None
+    values = tuple(
+        torch.randn(shape, device="cuda").requires_grad_()
+        for shape in ((137, 4 * width), (layer.weight_numel,), (layer.bias_numel,))
+    )
+    actual = evaluate(key, *values)
+    expected = torch.cat(
+        [evaluate(key, part, *values[1:]) for part in values[0].split(47)]
+    )
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    reference = primal(key, *(v.double() for v in values), ordinary=True)
+    torch.testing.assert_close(actual.double(), reference, atol=4e-6, rtol=3e-6)
+    grad, refgrad = [
+        torch.autograd.grad(y.sin().mean(), values, create_graph=True)
+        for y in (actual, reference)
+    ]
+    torch.testing.assert_close(grad, refgrad, atol=2e-7, rtol=3e-5)
+    curvatures = [
+        torch.autograd.grad(sum(v.square().sum() for v in g), values)
+        for g in (grad, refgrad)
+    ]
+    torch.testing.assert_close(*curvatures, atol=2e-8, rtol=3e-4)
 
 
 def test_path_normalization_derivatives():

@@ -1,6 +1,7 @@
 """Frame transformations for frozen rotary attention."""
 
 from functools import lru_cache
+from math import prod
 
 import torch
 
@@ -9,11 +10,221 @@ from equivariantx.utils.frame_program import rotate
 from equivariantx.utils.metadata import compact_metadata, parse_metadata
 from equivariantx.utils.program import Program
 
-from .expressions import packed_layout, paired_features
+from .expressions import attention_seeds, packed_layout, paired_features
 from .layout import local_orders
 
 OUTPUT_FRAME = (1, (1600, 165, 1600), ("frozen_output_rotation",))
 ENDPOINT_MATRIX = (1, (3200, 165), ("frozen_endpoint_matrix",))
+ATTENTION_SEEDS = "rotated_attention_seeds"
+
+
+@lru_cache(maxsize=32)
+def lower_attention_seeds(metadata):
+    """Replace only a complete four-head rotation and weighted-softmax pullback."""
+    nodes, roots = parse_metadata(metadata)
+    if not any(
+        op == "product" and data[0][2] and data[0][2][0] == "frozen_expansion"
+        for op, _, _, data in nodes
+    ):
+        return metadata
+    frames = [
+        (data[1], i)
+        for i, (op, _, _, data) in enumerate(nodes)
+        if op == "product" and data[0] == OUTPUT_FRAME
+    ]
+    if sorted(role for role, _ in frames) != [0, 1, 2]:
+        return metadata
+    dx, dw, y = (i for _, i in sorted(frames))
+    x, w, _ = nodes[y][2]
+    gx = nodes[dx][2][2]
+    if (
+        nodes[x][1] != 1600
+        or nodes[w][1] != 165
+        or nodes[dx][2][1] != w
+        or nodes[dw][2][0] != x
+        or nodes[dw][2][2] != gx
+    ):
+        return metadata
+    if nodes[gx][:2] != ("mul", 1600):
+        return metadata
+    g = nodes[gx][2][0]
+    if nodes[g][:2] != ("input", 1600) or nodes[g][3][1] != "target":
+        return metadata
+    p = Program(nodes)
+    stats = tuple(
+        p.input(nodes[g][3][0] - 3 + j, "target", n)
+        for j, n in enumerate((1600, 4, 4, 1600, 4))
+    )
+    cutoff = p.input(4, "edge", 1)
+    for score, (op, size, _, data) in enumerate(nodes):
+        if (op, size) != ("input", 4) or data[1] != "edge":
+            continue
+        ds, dy, dc = attention_seeds(p, score, y, stats, cutoff, 4, 64)
+        if dy != gx or max(ds, dc) >= len(nodes):
+            continue
+        inputs = (x, w, score, cutoff, *stats)
+        outs = (ds, dc, dx, dw)
+        if max(inputs) >= min(outs):
+            return metadata
+        rows = list(nodes)
+        for k, i in enumerate(outs):
+            width = nodes[i][1]
+            tag = (
+                1,
+                (1600, 165, 4, 1, 1600, 4, 4, 1600, 4, width),
+                (ATTENTION_SEEDS, k),
+            )
+            rows[i] = "product", width, (*inputs, score), (tag, len(inputs), 0)
+        return compact_metadata(repr((tuple(rows), roots)))
+    return metadata
+
+
+@lru_cache(maxsize=1)
+def attention_seed_source():
+    order = local_positions()
+    sections = [[] for _ in range(4)]
+    matrix_rows = []
+    for l in range(5):
+        d = 2 * l + 1
+        off = l * (4 * l * l - 1) // 3
+        # A matrix derivative couples one local row to one global row.
+        matrix_rows.extend(
+            (order[l * l + j] << 5) + l * l + k for j in range(d) for k in range(d)
+        )
+        for j in range(d):
+            ix = order[l * l + j]
+            dot = "".join(
+                f"a=fmaf(w[{off + j * d + k}],g[{(l * l + k) * 64}+c],a);"
+                for k in range(d)
+            )
+            sections[(l * l + j) % 4].append(
+                f"{{float a=0.f;{dot}v=fmaf(a,x[{ix * 64}+c],v);dx[{ix * 64}+c]=a*alpha[h];}}"
+            )
+    cases = "".join(
+        f"case {i}:{{{''.join(body)} break;}}" for i, body in enumerate(sections)
+    )
+    return f"""
+    __device__ __constant__ unsigned short angular_pair[165] = {{{",".join(map(str, matrix_rows))}}};
+    extern "C" __global__ void run(const float* local,const float* w,const float* score,
+        const float* cut,const float* node_dot,const float* den,const float* mx,
+        const float* grad,const float* dden,const long long* dst,
+        float* ds,float* dc,float* dx,float* dw){{
+      long long e=blockIdx.x,n=dst[e];int t=threadIdx.x,c=t%64,r=t/64,h=c/16;
+      __shared__ float x[1600],g[1600],alpha[4],q[4],ex[4],part[16];
+      for(int j=t;j<1600;j+=256){{x[j]=local[e*1600+j];g[j]=grad[n*1600+j];}}
+      float s=cut[e];if(t<4){{ex[t]=expf(score[e*4+t]-mx[n*4+t]);q[t]=ex[t]*(1.f/den[n*4+t]);alpha[t]=q[t]*(s*s);}}
+      __syncthreads();dx+=e*1600;w+=e*165;float v=0.f;
+      switch(r){{{cases}}}
+      for(int j=8;j;j>>=1)v+=__shfl_down_sync(0xffffffff,v,j,16);
+      if(!(t%16))part[t/16]=v;
+      __syncthreads();
+      if(t<4){{float a=(part[t]+part[4+t])+(part[8+t]+part[12+t]);
+        float b=q[t]*(s*a-node_dot[n*4+t])+ex[t]*dden[n*4+t];
+        ds[e*4+t]=s*b;v=b+(q[t]*s)*a;
+      }}else v=0.f;
+      if(t<32){{v+=__shfl_down_sync(0xffffffff,v,2);v+=__shfl_down_sync(0xffffffff,v,1);if(!t)dc[e]=v;}}
+      for(int m=t/32;m<165;m+=8){{
+        int pair=angular_pair[m],lane=t%32,u=64*(pair>>5)+lane,b=64*(pair&31)+lane;
+        float a=x[u]*(g[b]*alpha[lane/16])+x[u+32]*(g[b+32]*alpha[2+lane/16]);
+        for(int j=16;j;j>>=1)a+=__shfl_down_sync(0xffffffff,a,j);
+        if(!lane)dw[e*165+m]=a;
+      }}
+    }}"""
+
+
+def rotated_attention_seeds(inputs, target):
+    """Compute score, cutoff, local feature and rotation derivatives in one edge tile."""
+    if (
+        len(inputs) != 9
+        or target.ndim != 1
+        or not target.is_cuda
+        or target.dtype != torch.int64
+    ):
+        raise ValueError("Invalid operands for a frozen attention pullback.")
+    x, head_dot = inputs[0], inputs[4]
+    if head_dot.ndim != 2:
+        raise ValueError("Expected one four-head dot product per receiver.")
+    edges, nodes = len(target), len(head_dot)
+    rows = (edges,) * 4 + (nodes,) * 5
+    widths = (1600, 165, 4, 1, 4, 4, 4, 1600, 4)
+    if (edges and not nodes) or any(
+        v.device != target.device
+        or v.dtype != torch.float32
+        or not v.ndim
+        or v.size(0) != n
+        or prod(v.shape[1:]) != width
+        for v, n, width in zip(inputs, rows, widths, strict=True)
+    ):
+        raise ValueError("Invalid operands for a frozen attention pullback.")
+    result = tuple(x.new_empty((edges, k)) for k in (4, 1, 1600, 165))
+    if edges:
+        args = (*(v.contiguous() for v in inputs), target.contiguous(), *result)
+        code = attention_seed_source()
+        runtime().launch(
+            [
+                (
+                    kernels((code,), x.device)[code],
+                    [a.data_ptr() for a in args],
+                    edges,
+                    1,
+                    256,
+                    0,
+                )
+            ],
+            torch.cuda.current_stream(x.device).cuda_stream,
+        )
+    return result
+
+
+def node_head_dot_source():
+    return """
+    extern "C" __global__ void run(const float* x,const float* g,float* out){
+        long long n=blockIdx.x;int t=threadIdx.x,c=t%64;
+        float v=0.f;
+        for(int j=t/64;j<25;j+=4){
+            long long i=(n*25+j)*64+c;v=fmaf(x[i],g[i],v);
+        }
+        for(int s=8;s;s>>=1)v+=__shfl_down_sync(0xffffffff,v,s,16);
+        __shared__ float part[16];
+        if(!(t%16))part[t/16]=v;
+        __syncthreads();
+        if(t<4)out[n*4+t]=(part[t]+part[t+4])+(part[t+8]+part[t+12]);
+    }"""
+
+
+def node_head_dot(x, grad):
+    """Contract receiver features and their cotangents once per node and head."""
+    if (
+        not x.is_cuda
+        or x.dtype != torch.float32
+        or grad.dtype != x.dtype
+        or grad.device != x.device
+        or not x.ndim
+        or not grad.ndim
+        or x.size(0) != grad.size(0)
+        or prod(x.shape[1:]) != 1600
+        or prod(grad.shape[1:]) != 1600
+    ):
+        raise ValueError("Expected FP32 receiver features with 25 × 64 components.")
+    rows = x.shape[0]
+    out = x.new_empty((rows, 4))
+    if rows:
+        a, g = x.contiguous(), grad.contiguous()
+        code = node_head_dot_source()
+        runtime().launch(
+            [
+                (
+                    kernels((code,), x.device)[code],
+                    [v.data_ptr() for v in (a, g, out)],
+                    rows,
+                    1,
+                    256,
+                    0,
+                )
+            ],
+            torch.cuda.current_stream(x.device).cuda_stream,
+        )
+    return out
 
 
 @lru_cache(maxsize=1)
@@ -50,8 +261,8 @@ def lower_output(nodes, value):
     return nodes
 
 
-@lru_cache(maxsize=3)
-def output_source(role):
+@lru_cache(maxsize=4)
+def output_source(role, reduce=False):
     positions = local_positions()
     cases = []
     for l in range(5):
@@ -81,10 +292,14 @@ def output_source(role):
                     f"b[e*165+{off + (k * d + j if role == 2 else j * d + k)}]*x{k}"
                     for k in range(d)
                 )
-                body += f"y[(e*25+{col})*64+c]={terms};"
+                if reduce:
+                    body += f"atomicAdd(y+(target[e]*25+{col})*64+c,({terms})*weight[e*4+c/16]);"
+                else:
+                    body += f"y[(e*25+{col})*64+c]={terms};"
         cases.append(f"case {l}:{{{body}break;}}")
     return f"""
-    extern "C" __global__ void run(const float* a,const float* b,float* y){{
+    extern "C" __global__ void run(const float* a,const float* b,float* y
+        {",const long long* target,const float* weight" if reduce else ""}){{
         long long e=blockIdx.x; int c=threadIdx.x;
         switch(blockIdx.y){{{"".join(cases)}}}
     }}"""
@@ -313,8 +528,8 @@ def endpoint_matrix_adjoint(nodes, local, source, target, destination=None):
     )
 
 
-@lru_cache(maxsize=1)
-def endpoint_source():
+@lru_cache(maxsize=2)
+def endpoint_source(reduce=False):
     cases = []
     positions = local_positions()
     for l in range(5):
@@ -325,17 +540,79 @@ def endpoint_source():
         for j in range(d):
             body.append("{float a=0;")
             body.extend(f"a=fmaf(w[{off + k * d + j}],v{k},a);" for k in range(d))
-            body.append(f"out[{l * l + j}*64+lane]=a;}}")
+            column = f"{l * l + j}*64+lane"
+            body.append(
+                f"atomicAdd(out+{column},a);}}" if reduce else f"out[{column}]=a;}}"
+            )
         cases.extend((*body, "break;}"))
     return (
-        """
-    extern "C" __global__ void run(const float *x,const float *w,float *out){
+        f"""
+    extern "C" __global__ void run(const float *x,const float *w,float *out
+        {",const long long* source,const long long* target" if reduce else ""}){{
         long long e=blockIdx.x;int c=threadIdx.x,lane=c&63;
-        x+=e*3200;w+=e*165;out+=e*3200+(c/64)*1600;
-        switch(blockIdx.y){"""
+        x+=e*3200;w+=e*165;out+={"(c<64?source[e]:target[e])*1600" if reduce else "e*3200+(c/64)*1600"};
+        switch(blockIdx.y){{"""
         + "".join(cases)
         + "}}"
     )
+
+
+def scatter_frame(local, rotation, target, output, *, weight=None, source=None):
+    """Rotate edge features and add them to node rows in place.
+
+    Parameters
+    ----------
+    local : torch.Tensor
+        Local features of shape ``(E, 1600)``, or endpoint derivatives of
+        shape ``(E, 3200)`` if ``source`` is given.
+    rotation : torch.Tensor
+        Packed rotation matrices of shape ``(E, 165)``.
+    target : torch.Tensor
+        Receiving node indices of shape ``(E,)``.
+    output : torch.Tensor
+        Contiguous FP32 node buffer of shape ``(N, 1600)``.
+    weight : torch.Tensor, optional
+        Attention weights of shape ``(E, 4)`` for a forward reduction.
+    source : torch.Tensor, optional
+        Sending node indices of shape ``(E,)`` for an endpoint reduction.
+    """
+    pair = source is not None
+    edges = target.numel()
+    if (
+        pair == (weight is not None)
+        or not local.is_cuda
+        or local.shape != (edges, 3200 if pair else 1600)
+        or rotation.shape != (edges, 165)
+        or output.ndim != 2
+        or output.shape[1] != 1600
+        or not output.is_contiguous()
+        or target.shape != (edges,)
+        or target.dtype != torch.int64
+        or (pair and (source.shape != target.shape or source.dtype != target.dtype))
+        or (not pair and (weight.shape != (edges, 4) or weight.dtype != torch.float32))
+        or any(v.dtype != torch.float32 for v in (local, rotation, output))
+    ):
+        raise ValueError("Invalid operands for frozen frame accumulation.")
+    extra = (source, target) if pair else (target, weight)
+    tensors = (local, rotation, output, *extra)
+    if any(v.device != output.device for v in tensors):
+        raise ValueError("Frozen frame operands must be on the same CUDA device.")
+    if edges:
+        code = endpoint_source(reduce=True) if pair else output_source(2, reduce=True)
+        xs = [v.contiguous() for v in tensors]
+        runtime().launch(
+            [
+                (
+                    kernels((code,), output.device)[code],
+                    [v.data_ptr() for v in xs],
+                    edges,
+                    5,
+                    128 if pair else 64,
+                    0,
+                )
+            ],
+            torch.cuda.current_stream(output.device).cuda_stream,
+        )
 
 
 def endpoint_adjoint(features, wigner, destination=None):

@@ -9,6 +9,7 @@ from ....utils.metadata import parse_metadata
 from ...precision import validate_uniform
 from ..torch.channel_linear import ChannelLinear
 from .pointwise import evaluate as pointwise
+from .pointwise import launch
 
 
 @lru_cache(maxsize=128)
@@ -69,6 +70,95 @@ def scale_parameters(weight, blocks):
     return scale_cuda(repr(blocks), weight)
 
 
+@lru_cache(maxsize=128)
+def channel_tiles(metadata):
+    """Plan independent dense channel matrices in their native feature layout."""
+    storage, (inputs, outputs, paths, biases, _) = parse_metadata(metadata)
+    by_output = {j: (i, start, scale) for i, j, start, scale in paths}
+    bias = {j: start for j, start, _ in biases}
+    if (
+        len(by_output) != len(paths)
+        or len(paths) != len(outputs)
+        or len(bias) != len(biases)
+        or any(min(inputs[i][1], outputs[j][1]) < 32 for i, j, _, _ in paths)
+    ):
+        return None
+    wide = min(c for _, c in inputs) >= 128
+    rows, inner = (64, 16) if wide else (32, 8)
+    din = sum(d * c for d, c in inputs)
+    dout = sum(d * c for d, c in outputs)
+    cases, group, sy = [], 0, 0
+    for j, (dim, co) in enumerate(outputs):
+        i, start, scale = by_output[j]
+        ci = inputs[i][1]
+        sx = sum(d * c for d, c in inputs[:i])
+        cols = (co + 63) // 64
+        end = group + dim * cols
+        cases.append(f"""
+            if (blockIdx.y < {end}) {{
+                int tile = blockIdx.y - {group};
+                for (long long row=((long long)blockIdx.x*{dim}+tile/{cols})*TM;
+                     row<n*{dim}; row+=(long long)gridDim.x*{dim}*TM)
+                    product<{dim},{ci},{co},{bias.get(j, -1)}>(
+                        x+{sx}, w+{start}, b, y+{sy}, xs, ws, n, row,
+                        (tile%{cols})*TN, float({float(scale).hex()}));
+                return;
+            }}
+        """)
+        group, sy = end, sy + dim * co
+    if group > 65535:
+        return None
+    source = f"""
+    constexpr int TM={rows}, TN=64, TK={inner}, TX=16, TY=8, RM=TM/TY, RN=TN/TX;
+    template<int D,int CI,int CO,int B>
+    __device__ __forceinline__ void product(const float* x,const float* w,const float* b,
+        float* y,float (&xs)[TM][TK+1],float (&ws)[TK][TN],long long n,
+        long long row,int col,float scale) {{
+        int t=threadIdx.x, tx=t%TX, ty=t/TX;
+        float sum[RM][RN]={{}};
+        for (int k=0;k<CI;k+=TK) {{
+            for (int s=t;s<TM*TK;s+=TX*TY) {{
+                long long u=row+s/TK; int c=k+s%TK;
+                xs[s/TK][s%TK]=(u<n*D && c<CI)
+                    ? x[(u/D)*{din}+{"c*D+u%D" if storage == "mul_ir" else "(u%D)*CI+c"}] : 0.f;
+            }}
+            for (int s=t;s<TK*TN;s+=TX*TY) {{
+                int c=k+s/TN, v=col+s%TN;
+                ws[s/TN][s%TN]=(c<CI && v<CO) ? w[(long long)c*CO+v]*scale : 0.f;
+            }}
+            __syncthreads();
+            #pragma unroll
+            for (int z=0;z<TK;++z) {{
+                #pragma unroll
+                for (int a=0;a<RM;++a)
+                    #pragma unroll
+                    for (int h=0;h<RN;++h)
+                        sum[a][h]=fmaf(xs[ty*RM+a][z],ws[z][tx+h*TX],sum[a][h]);
+            }}
+            __syncthreads();
+        }}
+        #pragma unroll
+        for (int a=0;a<RM;++a) {{
+            long long u=row+ty*RM+a;
+            #pragma unroll
+            for (int h=0;h<RN;++h) {{
+                int v=col+tx+h*TX;
+                if (u<n*D && v<CO) {{
+                    float val=sum[a][h];
+                    if (B>=0) val+=b[B+v];
+                    y[(u/D)*{dout}+{"v*D+u%D" if storage == "mul_ir" else "(u%D)*CO+v"}]=val;
+                }}
+            }}
+        }}
+    }}
+    extern "C" __global__ void run(const float* x,const float* w,const float* b,
+                                  float* y,long long n) {{
+        __shared__ float xs[TM][TK+1], ws[TK][TN];
+        {"".join(cases)}
+    }}"""
+    return source, rows, group
+
+
 @torch.library.custom_op("eqx::channel_linear", mutates_args=(), device_types="cuda")
 def evaluate(
     metadata: str, features: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor
@@ -88,6 +178,23 @@ def evaluate(
         raise ValueError("Invalid channel bias dimension.")
     result = features.new_empty((features.shape[0], dout))
     if not result.numel():
+        return result
+    if (
+        features.dtype == torch.float32
+        and features.shape[0] >= 64
+        and all(t.is_contiguous() for t in (features, weight, bias))
+        and (plan := channel_tiles(metadata)) is not None
+    ):
+        source, rows, groups = plan
+        n = features.shape[0]
+        launch(
+            source,
+            (features, weight, bias, result),
+            (n,),
+            ((n + rows - 1) // rows) * 128,
+            threads=128,
+            groups=groups,
+        )
         return result
     offsets = [sum(d * m for d, m in inputs[:i]) for i in range(len(inputs))]
     cases, start = [], 0

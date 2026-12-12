@@ -40,6 +40,16 @@ def adjoint(metadata, features, weight, gradient, needed, bias_numel):
     storage, (input_shapes, output_shapes, paths, biases, groups) = parse_metadata(
         metadata
     )
+    if (
+        needed == (True, False, False)
+        and len(input_shapes) == len(output_shapes) == len(paths) == 1
+        and input_shapes[0][0] == output_shapes[0][0] == 1
+    ):
+        ci, co = input_shapes[0][1], output_shapes[0][1]
+        matrix = weight.reshape(ci, co)
+        if paths[0][3] != 1:
+            matrix = matrix * paths[0][3]
+        return gradient @ matrix.T, None, None
     inputs = unpack(features, input_shapes, storage)
     outputs = unpack(gradient, output_shapes, storage)
     uniform_scale = bool(paths) and all(path[3] == paths[0][3] for path in paths)

@@ -131,6 +131,7 @@ def convolution_source(
     direction_offset=0,
     indexed=True,
     paired=False,
+    input_order=False,
 ):
     """Emit a path tile, accumulating shared destinations before global writes."""
     mul = paths[0][3]
@@ -303,15 +304,23 @@ def convolution_source(
 
     if owner >= 0:
         index = "source" if owner == 0 else "target"
+        first, last, edge = (
+            ("begin", "end", "position")
+            if input_order
+            else ("order[begin]", "order[end]", "order[position]")
+        )
         lines += [
             "const int64_t stop = min((task + 1) * row_size, edges);",
             "int64_t end = task * row_size;",
             "while (end < stop) {",
             "const int64_t begin = end;",
-            f"const int64_t node = {index}[order[begin]];",
-            f"do {{ ++end; }} while (end < stop && {index}[order[end]] == node);",
-            f"const bool exclusive = (begin == 0 || {index}[order[begin - 1]] != node) && (end == edges || {index}[order[end]] != node);",
+            f"const int64_t node = {index}[{first}];",
+            f"do {{ ++end; }} while (end < stop && {index}[{last}] == node);",
         ]
+        if not input_order:
+            lines.append(
+                f"const bool exclusive = (begin == 0 || {index}[order[begin - 1]] != node) && (end == edges || {index}[order[end]] != node);"
+            )
         lines += [
             f"T sum{i} = 0" + (f", correction{i} = 0;" if compensated else ";")
             for i, (_, role, _, _) in enumerate(node_terms)
@@ -319,7 +328,7 @@ def convolution_source(
         ]
         lines += [
             "for (int64_t position = begin; position < end; ++position) {",
-            "const int64_t edge = order[position];",
+            f"const int64_t edge = {edge};",
         ]
     else:
         lines += ["const int64_t edge = task;"]
@@ -376,9 +385,14 @@ def convolution_source(
             if compensated:
                 lines.append(f"sum{i} += correction{i};")
             address = f"g{slot}[node * {dim} + {offset} + u]"
-            if concurrent or any(
-                other_slot == slot and other_role != role
-                for other_slot, other_role, _, _ in node_terms
+            # A receiver can occur in several disjoint runs in the original order.
+            if (
+                input_order
+                or concurrent
+                or any(
+                    other_slot == slot and other_role != role
+                    for other_slot, other_role, _, _ in node_terms
+                )
             ):
                 lines.append(f"if (active) atomicAdd(&{address}, sum{i});")
             else:
@@ -403,6 +417,7 @@ def fused_source(
     direction_offset=0,
     indexed=True,
     paired=False,
+    input_order=False,
 ):
     """Execute independent path tiles in one grid with shared launch operands."""
     header = HEADER.replace("SCALAR", dtype) + ACCUMULATION
@@ -443,6 +458,7 @@ def fused_source(
                 direction_offset,
                 indexed,
                 paired,
+                input_order,
             )
         )
     args += [

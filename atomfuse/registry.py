@@ -19,6 +19,7 @@ REGISTRATION_MODULES = {
     "eqx_oam_l_product": "models.tace.tace_oam_l.product",
     "eqx_oam_l_conv": "models.tace.tace_oam_l.convolution",
     "eqx_oam_l_tangent": "models.tace.tace_oam_l.tangent",
+    "eqx_oam_l_rows": "models.tace.tace_oam_l.radial_rows",
     "eqx_oam_l_element": "models.tace.tace_oam_l.element_grouped",
     "eqx_tace_7m": "ops.oam_7m",
     "eqx_tece_rra": "models.tace.tece_oam_rra.force",
@@ -56,7 +57,9 @@ def optimize(model, *, family, **options):
     family : str
         One of ``tace``, ``mace``, ``nequip``, ``sevennet``, ``equflash``, or ``prophet``.
     **options
-        Keyword arguments accepted by the selected adapter.
+        Keyword arguments accepted by the selected adapter. For TACE,
+        ``frozen=True`` selects precomputed first-derivative kernels where
+        supported. The input must be in evaluation mode with frozen weights.
 
     Examples
     --------

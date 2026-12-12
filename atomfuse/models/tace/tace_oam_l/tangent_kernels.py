@@ -130,24 +130,34 @@ def harmonic_reduction(columns):
     return code
 
 
-def adjoint_source(paths, columns, tangent=True, node_grad=True, *, paired=False):
+def adjoint_source(
+    paths, columns, tangent=True, node_grad=True, *, paired=False, row_tiles=False
+):
     features, weights, harmonics, outputs = columns
     offset, size = paths[0][0], paths[0][5]
     channels = paths[0][3]
     row = "pair[e]" if paired else "e"
     pair_arg = ", const long long* pair" if paired else ""
-    body = [
-        f"""
-extern "C" __global__ void run(const float* x, const float* y, const float* w,
+    signature = f"""const float* x, const float* y, const float* w,
  const float* g, float* dx, float* dy, float* dw, const long long* s,
- const long long* t, long long n, const float* wdot{pair_arg}) {{
+ const long long* t, long long n, const float* wdot{pair_arg}"""
+    if row_tiles:
+        entry = f"__device__ __forceinline__ void edge({signature}, long long begin, long long e) {{"
+        dot_row = "(pair[e]-begin)"
+    else:
+        entry = f"""
+extern "C" __global__ void run({signature}) {{
  const long long e = (long long)blockIdx.x*(blockDim.x/32) + threadIdx.x/32;
- if(e>=n) return;
+ if(e>=n) return;"""
+        dot_row = row
+    body = [
+        entry
+        + f"""
  const int c = threadIdx.x%32 + blockIdx.y*32, lane = threadIdx.x%32;
  const long long i=s[e], j=t[e];
  x += i*{features} + {offset} + c; {f"dx += i*{features} + {offset} + c;" if node_grad else ""}
  g += j*{outputs} + c; w+={row}*{weights}+c;
- {f"float dr=0.f; wdot+={row}*{weights}+c;" if tangent else f"dw+=e*{weights}+c;"}
+ {f"float dr=0.f; wdot+={dot_row}*{weights}+c;" if tangent else f"dw+=e*{weights}+c;"}
  y += e*{harmonics}; dy += e*{harmonics};
 """
     ]
@@ -191,11 +201,21 @@ extern "C" __global__ void run(const float* x, const float* y, const float* w,
         body.append("if(lane==0) atomicAdd(dw+e,dr);")
     body.extend(harmonic_reduction(attr_cols))
     body.append("}")
+    if row_tiles:
+        body.append(f"""
+extern "C" __global__ void run({signature}, long long begin, const long long* order,
+ const long long* offsets, long long group) {{
+ const long long warp=(long long)blockIdx.x*(blockDim.x/32)+threadIdx.x/32;
+ for(long long p=offsets[group]+warp;p<offsets[group+1];p+=gridDim.x*(blockDim.x/32))
+   edge(x,y,w,g,dx,dy,dw,s,t,n,wdot,pair,begin,order[p]);
+}}""")
     return "\n".join(body)
 
 
 @lru_cache(maxsize=32)
-def adjoint_plan(metadata, columns, device, tangent, node_grad, *, paired=False):
+def adjoint_plan(
+    metadata, columns, device, tangent, node_grad, *, paired=False, row_tiles=False
+):
     grouped = defaultdict(list)
     for path in parse_metadata(metadata)[0]:
         grouped[path[0]].append(path)
@@ -205,7 +225,10 @@ def adjoint_plan(metadata, columns, device, tangent, node_grad, *, paired=False)
         for i in range(0, len(group), 16)
     ]
     code = [
-        adjoint_source(p, columns, tangent, node_grad, paired=paired) for p in groups
+        adjoint_source(
+            p, columns, tangent, node_grad, paired=paired, row_tiles=row_tiles
+        )
+        for p in groups
     ]
     compiled = kernels(code, device)
     return tuple(

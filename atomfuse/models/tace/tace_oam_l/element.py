@@ -64,6 +64,19 @@ def _map(metadata, output_width, x, table, types, rows=None, owners=None):
     return torch.ops.eqx.element_linear(metadata, 2, types, x, table, empty)
 
 
+def transpose_table(table, blocks):
+    return torch.cat(
+        [
+            table[:, offset : offset + ci * co]
+            .reshape(table.shape[0], ci, co)
+            .transpose(1, 2)
+            .reshape(table.shape[0], co * ci)
+            for offset, ci, co in blocks
+        ],
+        dim=-1,
+    )
+
+
 class _FrozenMap(torch.autograd.Function):
     """Apply the transposed per-species matrix as a coalesced forward GEMV.
 
@@ -74,32 +87,22 @@ class _FrozenMap(torch.autograd.Function):
     generate_vmap_rule = True
 
     @staticmethod
-    def forward(x, table, types, plan, rows, owners):
+    def forward(x, table, types, plan, rows, owners, transpose):
         forward, _, _, dout, _ = plan
         return _map(forward, dout, x, table, types, rows, owners)
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        _, table, types, ctx.plan, rows, owners = inputs
-        ctx.save_for_backward(table, types, rows, owners)
+        _, table, types, ctx.plan, rows, owners, transpose = inputs
+        ctx.save_for_backward(table, types, rows, owners, transpose)
         ctx.save_for_forward(table, types)
 
     @staticmethod
     def backward(ctx, dy):
-        table, types, rows, owners = ctx.saved_tensors
+        table, types, rows, owners, transpose = ctx.saved_tensors
         _, reverse, din, _, blocks = ctx.plan
-        # One shared [species, path, output, input] table, never one matrix per
-        # atom. This constant transformation can be folded in a frozen export.
-        transpose = torch.cat(
-            [
-                table[:, offset : offset + ci * co]
-                .reshape(table.shape[0], ci, co)
-                .transpose(1, 2)
-                .reshape(table.shape[0], co * ci)
-                for offset, ci, co in blocks
-            ],
-            dim=-1,
-        )
+        if transpose is None:
+            transpose = transpose_table(table, blocks)
         if torch.is_grad_enabled():
             rows = owners = None  # use the recursive EQX derivative rule
         return (
@@ -109,16 +112,27 @@ class _FrozenMap(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
     @staticmethod
-    def jvp(ctx, dx, dtable, dtypes, dplan, drows, downers):
+    def jvp(ctx, dx, dtable, dtypes, dplan, drows, downers, dtranspose):
         table, types = ctx.saved_tensors
         forward, _, _, dout, _ = ctx.plan
         return _map(forward, dout, dx, table, types)
 
 
 class OAMLElementLinear(e3nnElementLinear):
+    @torch.no_grad()
+    def prepare_force_tables(self):
+        """Pack forward and transposed channel matrices for a frozen force export."""
+        from ..common import FrozenTensors
+
+        weight = flat_weights(linear_weights(self), self.weight_shapes, self.weight[0])
+        self.force_tables = FrozenTensors(
+            (weight, transpose_table(weight, self.frozen_plan[-1]))
+        )
+
     def prepare_plan(self):
         linear = self.eqx_linear
         self.scalar_prefix = (
@@ -163,8 +177,14 @@ class OAMLElementLinear(e3nnElementLinear):
         if not x.is_cuda or trainable:
             return super().forward(x, node_type)
         rows, owners = (None, None) if groups is None else groups
-        weight = flat_weights(linear_weights(self), self.weight_shapes, x)
-        out = _FrozenMap.apply(x, weight, node_type, self.frozen_plan, rows, owners)
+        weight, transpose = (
+            self.force_tables()
+            if hasattr(self, "force_tables")
+            else (flat_weights(linear_weights(self), self.weight_shapes, x), None)
+        )
+        out = _FrozenMap.apply(
+            x, weight, node_type, self.frozen_plan, rows, owners, transpose
+        )
         if self.bias is not None:
             bias = self.bias.reshape(self.num_elements, -1)[node_type]
             out = out + bias.index_select(-1, self._bias_index) * self._bias_mask

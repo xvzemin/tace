@@ -13,6 +13,7 @@ from atomfuse.models.tace.tace_oam_7m.model import (
     update_node,
 )
 from equivariantx.utils.autograd import forward_ad_active
+from tace.models.lammps import AOTI_LAMMPS_GHOST_EXCHANGE
 from tace.models.spherical.representation import NodeRepresentation
 
 
@@ -66,12 +67,14 @@ class RRARepresentation(NodeRepresentation):
             (not self.training and not hasattr(self, "radial_pack"))
             or self.model_dtype != torch.float32
             or not graph.edge_vector.is_cuda
-            or graph.lmp
+            or (graph.lmp and graph.lmp_data is not AOTI_LAMMPS_GHOST_EXCHANGE)
             or forward_ad_active()
             or "edge_pair_rows" in data
         ):
             return super().forward(data, graph)
         index, types = data["edge_index"], graph.node_type
+        n = graph.lmp_natoms[0] if graph.lmp else types.shape[0]
+        local_types = types[:n] if graph.lmp else types
         basis, cut = self.radial_basis(
             graph.edge_length, types, index, self.atomic_numbers
         )
@@ -96,12 +99,44 @@ class RRARepresentation(NodeRepresentation):
         )
         x = None
         descriptors = []
+        # Use the tiled adjoint for symbolic export and for at least one full edge tile.
+        from .force import EDGE_TILE
+
+        edges = index.shape[1]
+        streamed = not isinstance(edges, int) or edges >= EDGE_TILE
         for i, (inter, product, h) in enumerate(
             zip(self.interactions, self.products, heads)
         ):
             if i:
                 features = inter.linear_up(inter.norm1(x))
-            if i % 2:
+                if graph.lmp:
+                    features = inter.handle_lammps(
+                        features, graph.lmp_data, graph.lmp_natoms, i
+                    )
+            if (
+                i % 2
+                and streamed
+                and getattr(inter.rejector, "save_force_primals", False)
+            ):
+                from .interaction import stream
+
+                layers = inter.edge_info.mlp
+                for j in range(1, len(layers) - 1):
+                    h = layers[j](h)
+                msg = stream(
+                    inter.rejector,
+                    features,
+                    h,
+                    layers[-1].get_weight(),
+                    layers[-1].bias,
+                    index,
+                    cut,
+                    matrix,
+                    matrix,
+                    basis,
+                )
+                msg = inter.linear_down(msg[:n] if graph.lmp else msg)
+            elif i % 2:
                 for j in range(1, len(inter.edge_info.mlp)):
                     h = inter.edge_info.mlp[j](h)
                 msg = inter._compute_messages(
@@ -117,13 +152,11 @@ class RRARepresentation(NodeRepresentation):
                     graph=graph,
                     projected_weights=h,
                 )
-                msg = inter.linear_down(msg)
+                msg = inter.linear_down(msg[:n] if graph.lmp else msg)
             else:
                 hidden, den = radial_activations(inter, h)
-                msg = message(
-                    inter, features, angular, hidden, den, cut, index, len(types)
-                )
-            x = update_node(inter, product, msg, x, types, data["batch"])
+                msg = message(inter, features, angular, hidden, den, cut, index, n)
+            x = update_node(inter, product, msg, x, local_types, data["batch"])
             if i == len(self.interactions) - 1 and hasattr(self, "final_norm"):
                 x = self.final_norm(x)
             descriptors.append(x)

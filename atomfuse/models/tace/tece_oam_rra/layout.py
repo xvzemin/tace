@@ -1,6 +1,7 @@
 """Packed feature views and shared adjoints for TECE-OAM-RRA."""
 
 from functools import lru_cache, partial
+from math import prod
 
 import torch
 
@@ -8,10 +9,16 @@ from equivariantx.ops.common.channel_product import channel_product
 from equivariantx.ops.common.cuda.execution import TiledProgram
 from equivariantx.ops.common.cuda.runtime import kernels, runtime
 from equivariantx.utils.frame_program import rotate
+from equivariantx.utils.metadata import compact_metadata, parse_metadata
 from equivariantx.utils.program import Program
 
 from .expressions import packed_layout, paired_features
-from .score import score_roles, tile_score
+from .score import projection_weights, score_roles, tile_score, use_node_projection
+
+ORDER_ROWS = (5, 8, 6, 4, 2)
+ORDER_WIDTHS = tuple(n * 128 for n in ORDER_ROWS)
+ORDER_PULLBACK = "frozen_order_pullback"
+MIN_ORDER_EDGES = 4096
 
 
 class LocalSplit(torch.autograd.Function):
@@ -92,12 +99,79 @@ def paired_layout(nodes):
         for l in range(1, 5)
         for d in (2 * l + 1,)
     )
-    return pair, roles, degrees, (matrix, source, target)
+    return (
+        pair,
+        roles,
+        degrees,
+        (matrix, source, target),
+        projection_weights(program, pair),
+    )
 
 
-@lru_cache(maxsize=3)
-def paired_source(weighted, by_degree=False):
+def order_slices(nodes, layout):
+    """Return the five slices of a weighted endpoint rotation, if present."""
+    if layout is not None:
+        pair, roles = layout[:2]
+        offsets = tuple((sum(ORDER_WIDTHS[:m]), n) for m, n in enumerate(ORDER_WIDTHS))
+        for root, role in roles.items():
+            if role != 2 or nodes[root][2][0] != pair:
+                continue
+            slices = sorted(
+                (off, size, i)
+                for i, (op, size, args, off) in enumerate(nodes)
+                if op == "slice" and args == (root,)
+            )
+            if tuple((off, n) for off, n, _ in slices) == offsets:
+                return root, pair, tuple(i for _, _, i in slices)
+    return ()
+
+
+@lru_cache(maxsize=32)
+def lower_order_pullback(metadata):
+    """Fuse both radial-product adjoints of the frozen five-order rotation."""
+    from .frame import ATTENTION_SEEDS
+
+    nodes, roots = parse_metadata(metadata)
+    if not any(
+        op == "product" and d[0][2][:1] == (ATTENTION_SEEDS,) for op, _, _, d in nodes
+    ):
+        return metadata
+    layout = paired_layout(nodes)
+    if layout is None:
+        return metadata
+    pair, roles, _, (matrix, source, target), _ = layout
+    adjoints = sorted((role, i) for i, role in roles.items() if role != 2)
+    if [role for role, _ in adjoints] != [0, 1]:
+        return metadata
+    a, b = (nodes[i][2] for _, i in adjoints)
+    weight, grad = a[1:]
+    op, _, bands, _ = nodes[grad]
+    if (
+        b[0] != pair
+        or b[2] != grad
+        or op != "concat"
+        or tuple(nodes[j][1] for j in bands) != ORDER_WIDTHS
+    ):
+        return metadata
+    op, _, terms, _ = nodes[bands[0]]
+    if op != "add" or tuple(nodes[j][1] for j in terms) != (640, 640):
+        return metadata
+    inputs = (source, target, matrix, weight, *terms, *bands[1:])
+    if max(inputs) >= min(i for _, i in adjoints):
+        return metadata
+    widths = tuple(nodes[j][1] for j in inputs)
+    rows = list(nodes)
+    for role, i in adjoints:
+        width = nodes[i][1]
+        tag = (1, (*widths, width), (ORDER_PULLBACK, role))
+        rows[i] = "product", width, (*inputs, nodes[i][2][role]), (tag, len(inputs), 0)
+    return compact_metadata(repr((tuple(rows), roots)))
+
+
+@lru_cache(maxsize=5)
+def paired_source(mode):
     order = local_orders()
+    by_degree = mode == "degree"
     cases = []
     for l in range(int(by_degree), 5):
         dim = 2 * l + 1
@@ -116,14 +190,44 @@ def paired_source(weighted, by_degree=False):
             dot = "+".join(
                 f"d[e*165+{offset + row * dim + k}]*v{k}" for k in range(dim)
             )
-            w = f"*w[(e*15+{group})*128+t]" if weighted else ""
-            lines.append(f"out[(e*25+{a})*128+t]=({dot}){w};")
+            m = abs(row - l)
+            local = f"(e*{ORDER_ROWS[m]}+{a - sum(ORDER_ROWS[:m])})*128+t"
+            packed = f"(e*25+{a})*128+t"
+            radial = f"(e*15+{group})*128+t"
+            if mode == "pullback":
+                grad = f"gh[{local}]+g0[{local}]" if not m else f"g{m}[{local}]"
+                lines.extend(
+                    (
+                        f"float dy{a}={grad},x{a}=({dot});",
+                        f"out[{packed}]=w[{radial}]*dy{a};",
+                    )
+                )
+            elif mode == "orders":
+                lines.append(f"out{m}[{local}]=({dot})*w[{radial}];")
+            else:
+                weight = f"*w[{radial}]" if mode == "weighted" else ""
+                lines.append(f"out[{packed}]=({dot}){weight};")
+        if mode == "pullback":
+            for m in range(l + 1):
+                ids = [
+                    i for i, (d, k, _) in enumerate(order) if d == l and abs(k - l) == m
+                ]
+                group = order[ids[0]][2]
+                dot = "+".join(f"x{i}*dy{i}" for i in ids)
+                lines.append(f"dw[(e*15+{group})*128+t]={dot};")
         cases.append(f"case {l - int(by_degree)}:{{{''.join(lines)}break;}}")
-    outputs = (
-        ",".join(f"float* out{l}" for l in range(1, 5))
-        if by_degree
-        else "float* out,const float* w"
-    )
+    if mode == "pullback":
+        outputs = (
+            "const float* w,const float* gh,"
+            + ",".join(f"const float* g{m}" for m in range(5))
+            + ",float* out,float* dw"
+        )
+    elif mode == "orders":
+        outputs = ",".join(f"float* out{m}" for m in range(5)) + ",const float* w"
+    elif by_degree:
+        outputs = ",".join(f"float* out{l}" for l in range(1, 5))
+    else:
+        outputs = "float* out,const float* w"
     return f"""
     extern "C" __global__ void run(const float* x,const float* d,
         const long long* src,const long long* dst,{outputs}) {{
@@ -131,6 +235,50 @@ def paired_source(weighted, by_degree=False):
         long long node=t<64?src[e]:dst[e];
         switch(blockIdx.y){{{"".join(cases)}}}
     }}"""
+
+
+def order_frames(features, frame, source, target, weight, gradients=()):
+    """Write contiguous order blocks or their joint radial-product pullback."""
+    rows = source.numel()
+    widths = (1920, ORDER_WIDTHS[0], *ORDER_WIDTHS) if gradients else (1920,)
+    values = (weight, *gradients)
+    if (
+        not features.is_cuda
+        or features.dtype != torch.float32
+        or prod(features.shape[1:]) != 1600
+        or (rows and not features.shape[0])
+        or source.shape != (rows,)
+        or target.shape != source.shape
+        or source.dtype != torch.int64
+        or target.dtype != source.dtype
+        or frame.shape[0:1] != (rows,)
+        or prod(frame.shape[1:]) != 165
+        or frame.dtype != features.dtype
+        or any(v.device != features.device for v in (source, target, frame))
+        or len(values) != len(widths)
+        or any(
+            v.dtype != features.dtype
+            or v.device != features.device
+            or v.ndim != 2
+            or v.shape[1] != n
+            or v.shape[0] not in (1, rows)
+            for v, n in zip(values, widths, strict=True)
+        )
+    ):
+        raise ValueError("Invalid operands for the frozen FP32 order blocks.")
+    sizes = (3200, 1920) if gradients else ORDER_WIDTHS
+    out = tuple(features.new_empty((rows, width)) for width in sizes)
+    if rows:
+        inputs = tuple(v.expand(rows, -1).contiguous() for v in values)
+        operands = (*inputs, *out) if gradients else (*out, *inputs)
+        code = paired_source("pullback" if gradients else "orders")
+        args = tuple(v.contiguous() for v in (features, frame, source, target))
+        ptrs = [v.data_ptr() for v in (*args, *operands)]
+        runtime().launch(
+            [(kernels((code,), features.device)[code], ptrs, rows, 5, 128, 0)],
+            torch.cuda.current_stream(features.device).cuda_stream,
+        )
+    return out
 
 
 @lru_cache(maxsize=2)
@@ -167,21 +315,46 @@ class PairedFrameTile(TiledProgram):
             else None
         )
         self.degrees = ()
-        if self.pair_layout is not None:
-            degrees, leaves = pair_layout[2:]
-            if (
-                all(
+        self.node_score_weights = ()
+        self.pack_shared_matrices = False
+        if self.pair_layout is not None and self.inputs[0].is_cuda:
+            degrees, leaves, weights = pair_layout[2:]
+            h, frame = self.inputs[0], self.inputs[5]
+            if frame.dtype == torch.float32 and all(
+                x.is_contiguous() for x in (h, frame, self.source, self.target)
+            ):
+                device = torch.cuda.get_device_properties(h.device)
+                self.pack_shared_matrices = (device.major, device.minor) == (
+                    12,
+                    0,
+                ) and frame.shape[0] >= 4096
+                if (
+                    weights
+                    and frame.ndim == 2
+                    and frame.shape[1] == 165
+                    and not any(self.dependent[j] for j in weights)
+                    and use_node_projection(
+                        h.shape[0], frame.shape[0], device.total_memory
+                    )
+                ):
+                    self.node_score_weights = weights
+                if all(
                     i in self.expressions and self.expressions[i][1] == leaves
                     for i in degrees
-                )
-                and self.inputs[0].is_cuda
-                and self.inputs[5].dtype == torch.float32
-                and all(
-                    x.is_contiguous()
-                    for x in (self.inputs[0], self.inputs[5], self.source, self.target)
-                )
-            ):
-                self.degrees = degrees
+                ):
+                    self.degrees = degrees
+
+    def matrix(self, i, rows, columns):
+        if (
+            not self.pack_shared_matrices
+            or self.dependent[i]
+            or min(rows, columns) < 32
+        ):
+            return super().matrix(i, rows, columns)
+        key = ("row_major", i, rows, columns)
+        if key not in self.shared:
+            self.shared[key] = super().matrix(i, rows, columns).contiguous()
+        return self.shared[key]
 
     def expression_inputs(self, i):
         if self.degrees and i in self.expressions:
@@ -193,7 +366,7 @@ class PairedFrameTile(TiledProgram):
                     x = self.inputs[0]
                     outputs = [x.new_empty((rows, self.nodes[j][1])) for j in roots]
                     if rows:
-                        code = paired_source(False, by_degree=True)
+                        code = paired_source("degree")
                         operands = (
                             x,
                             self.inputs[5][self.begin : self.end],
@@ -246,7 +419,7 @@ class PairedFrameTile(TiledProgram):
             weights = self.value(args[1]).contiguous() if i != pair else None
             if weights is not None and weights.size(0) != rows:
                 return super().value(i, destination)
-            code = paired_source(weights is not None)
+            code = paired_source("weighted" if weights is not None else "plain")
             operands = [
                 self.inputs[0],
                 self.inputs[5][self.begin : self.end],

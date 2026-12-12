@@ -42,6 +42,43 @@ def convolution_case(width=4, edges=7, shared=False, device="cpu"):
     return module, inputs, index
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip, reason="NVIDIA CUDA"
+)
+def test_input_order_accumulates_disjoint_receiver_runs():
+    from equivariantx.ops.common.cuda.o3.convolution import contract_direct
+    from equivariantx.utils.metadata import compact_metadata
+
+    tp = o3.TensorProduct(
+        "32x0e",
+        "0e",
+        "32x0e",
+        [(0, 0, 0, "uvu", True)],
+        internal_weights=False,
+        shared_weights=False,
+    )
+    meta = compact_metadata(O3TensorProductConv(tp).kernel_metadata)
+    gen = torch.Generator(device="cuda").manual_seed(137)
+    edges = 4103
+    src, dst = torch.randint(113, (2, edges), device="cuda", generator=gen)
+    pairs = torch.arange(edges, device="cuda") // 2
+    x, y, w = (
+        torch.randn(shape, device="cuda", generator=gen)
+        for shape in ((113, 32), (edges, 1), ((edges + 1) // 2, 32))
+    )
+    expected = torch.zeros_like(x).index_add_(0, dst, x[src] * w[pairs] * y)
+    out = torch.zeros_like(x)
+    contract_direct(
+        meta,
+        src,
+        dst,
+        [((4,), (x, w, w[:0], y, out), (out,), False)],
+        pair_index=pairs,
+        input_order=True,
+    )
+    torch.testing.assert_close(out, expected, rtol=1e-5, atol=2e-5)
+
+
 @pytest.mark.parametrize("mode", ["last", "full"])
 @pytest.mark.parametrize("ordered", [False, True])
 def test_pair_weight_derivatives(mode, ordered, device, double_precision, monkeypatch):

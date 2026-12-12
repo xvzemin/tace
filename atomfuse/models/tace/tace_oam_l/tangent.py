@@ -11,6 +11,7 @@ from .angular import edge_attributes
 from .convolution import _affine
 from .projection import edge_limit
 from .radial import RadialParameters, _kernel, radial_heads
+from .radial_rows import supports_row_plan
 from .tangent_kernels import coordinate_adjoint, encode_tangent, heads
 
 HEAD_TILE = 65_536
@@ -259,6 +260,9 @@ def supports_radial_embedding(rep):
         or custom_forward(edge, recursive=True)
         or basis.apply_cutoff
         or basis.use_distance_transform
+        or any(
+            hasattr(inter, "conv_weights") for inter in getattr(rep, "interactions", ())
+        )
         or type(basis.radial_fn) is not j0SphericalBesselBasis
         or basis.num_basis != 8
         or edge.radial_proj.bias is not None
@@ -378,10 +382,20 @@ def _tangent_from_frozen(base, *, save_projection=False, keep_base=False):
             "Radial-tangent OAM-L requires its bias-free eight-mode j0 embedding."
         )
     rep.__class__ = RadialTangentRepresentation
+    rep.prepare_tables()
     rep.stream_heads = not save_projection
     rep.saved_edge_limit = (
         edge_limit(rep, next(model.parameters()).device) if save_projection else 0
     )
+    rep.group_radial_rows = save_projection and supports_row_plan(
+        embedding_weight.device
+    )
+    if save_projection:
+        from .element import OAMLElementLinear
+
+        for module in tuple(rep.modules()):
+            if isinstance(module, OAMLElementLinear):
+                module.prepare_force_tables()
     from .product_kernels import square_metadata
 
     for product in rep.products:

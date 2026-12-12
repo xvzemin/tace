@@ -25,6 +25,8 @@ from tace.dataset.quantity import PROPERTIES
 from tace.lightning import load_tace
 from tace.utils.env import DEVICE, enable_acceleration
 
+from .neighbors import VerletNeighbors
+
 
 class TACETorchSimCalc(ModelInterface):
     """Evaluate a TACE model on a batched TorchSim state.
@@ -41,6 +43,9 @@ class TACETorchSimCalc(ModelInterface):
         FP32 matrix multiplication precision.
     neighbor_list_fn : callable, optional
         Neighbor search with the signature of `torch_sim.neighbors.torchsim_nl`.
+    neighbor_skin : float, optional
+        Extra neighbor search radius in angstroms for an uncapped cutoff search.
+        Zero rebuilds each frame. Per-edge outputs retain the original ordering.
     compute_forces, compute_stress : bool, optional
         Include forces and stress in the output. Both default to True.
     atomic_numbers, system_idx : torch.Tensor, optional
@@ -68,6 +73,7 @@ class TACETorchSimCalc(ModelInterface):
         dtype: torch.dtype = torch.float32,
         matmul: str | None = None,
         neighbor_list_fn: Callable | None = None,
+        neighbor_skin: float = 0.0,
         compute_forces: bool = True,
         compute_stress: bool = True,
         atomic_numbers: torch.Tensor | None = None,
@@ -109,6 +115,13 @@ class TACETorchSimCalc(ModelInterface):
         )
         self._dtype = model.get_model_dtype()
         target_property = model.get_target_property()
+        if neighbor_skin != 0:
+            cached = VerletNeighbors(self.neighbor_list_fn, neighbor_skin)
+            if not any(
+                PROPERTIES[p]["scope"] == "per-edge"
+                for p in (*target_property, *model.get_embedding_property())
+            ):
+                self.neighbor_list_fn = cached
         for name, enabled in (
             ("forces", self._compute_forces),
             ("stress", self._compute_stress),

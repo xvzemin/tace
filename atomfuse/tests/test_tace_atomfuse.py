@@ -105,7 +105,7 @@ def test_stream_message_captures_its_force_adjoint():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA frozen message")
 def test_streamed_heads_cross_tiles_and_match_released_message(monkeypatch):
-    from atomfuse.models.tace.tace_oam_l import tangent
+    from atomfuse.models.tace.tace_oam_l import projection, radial_rows, tangent
     from equivariantx.utils.metadata import compact_metadata
 
     torch.manual_seed(13)
@@ -163,6 +163,57 @@ def test_streamed_heads_cross_tiles_and_match_released_message(monkeypatch):
         monkeypatch.setattr(tangent, "HEAD_TILE", tile)
         for got, ref in zip(evaluate(tangent.stream_message), expected, strict=True):
             torch.testing.assert_close(got, ref, rtol=1e-4, atol=5e-5)
+    monkeypatch.setattr(projection, "TILE", 8)
+    for limit in (0, 44, 73):
+        values = evaluate(lambda *args: projection.project(*args, limit)[:2])
+        for got, ref in zip(values, expected, strict=True):
+            torch.testing.assert_close(got, ref, rtol=1e-4, atol=5e-5)
+
+    # Repeated radial inputs have independent harmonics, destinations and force cotangents.
+    reps = torch.arange(29, device="cuda")
+    inv = torch.arange(73, device="cuda") % len(reps)
+    monkeypatch.setattr(radial_rows, "tile_size", lambda n: 8)
+    keys, order = torch.sort(inv // 8, stable=True)
+    rows = [reps, inv, order, torch.searchsorted(keys, torch.arange(5, device="cuda"))]
+    args = (
+        x,
+        y,
+        r[reps][inv].detach().requires_grad_(),
+        args[3][reps][inv],
+        args[4][reps][inv],
+        *(v[reps][inv] for v in idx),
+        *idx,
+        *args[9:],
+    )
+    r = args[2]
+    expected = evaluate(tangent.message)
+    actual = evaluate(lambda *a: radial_rows.row_project(*a, 73, rows)[:2])
+    for got, ref in zip(actual, expected, strict=True):
+        torch.testing.assert_close(got, ref, rtol=1e-4, atol=5e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA radial row plan")
+def test_radial_rows_require_exact_distance_and_ordered_species():
+    from atomfuse.models.tace.tace_oam_l.radial_rows import row_plan, tile_size
+
+    keys = torch.arange(80_000, device="cuda") % 20_000
+    source = keys // 2 % 2
+    target = 1 - source
+    base = (keys // 4 + 1).double()
+    length = torch.where(keys % 2 == 0, base, torch.nextafter(base, base + 1))
+    reps, inverse, order, offsets = row_plan(length[:, None], source, target, len(keys))
+    torch.testing.assert_close(reps, torch.arange(20_000, device="cuda"))
+    torch.testing.assert_close(inverse, keys)
+    tile = tile_size(len(reps))
+    for i, edges in enumerate(order.tensor_split(offsets[1:-1].cpu())):
+        assert (inverse[edges] // tile == i).all()
+    torch.testing.assert_close(
+        order.sort().values, torch.arange(len(keys), device="cuda")
+    )
+    unique = torch.arange(len(keys), dtype=torch.float64, device="cuda")
+    fallback = row_plan(unique, source, target, len(keys))
+    assert fallback[0].numel() >= len(keys)
+    assert all(not v.numel() for v in fallback[1:])
 
 
 def test_atomfuse_capacity_retries_only_allocation_failures(monkeypatch):
@@ -254,6 +305,7 @@ def test_atomfuse_dispatch_rejects_missing_representation():
 
 
 def test_frozen_radial_embedding_requires_matching_activation():
+    from atomfuse.models.tace.tace_oam_7m.tangent import tangent_embedding
     from atomfuse.models.tace.tace_oam_l.tangent import radial_embedding
     from tace.models.radial import RadialBasis
     from tace.models.spherical.edge import NonLinearEdgeEmbedding
@@ -272,6 +324,10 @@ def test_frozen_radial_embedding_requires_matching_activation():
         torch.autograd.grad(actual.sum(), x)[0],
         torch.autograd.grad(expected.sum(), x)[0],
     )
+    rep.interactions = torch.nn.ModuleList(torch.nn.Module() for _ in range(3))
+    rep.interactions[1].conv_weights = torch.nn.Identity()
+    assert radial_embedding(rep) is None and tangent_embedding(rep) is None
+    del rep.interactions[1].conv_weights
     edge.act1.acts[0].f = torch.nn.Tanh()
     assert radial_embedding(rep) is None
 
@@ -542,6 +598,9 @@ def test_frozen_indexed_adjoint(out):
     expected = evaluate(layer)
     layer.__class__ = OAMLElementLinear
     layer.prepare_plan()
+    for a, b in zip(evaluate(layer), expected, strict=True):
+        torch.testing.assert_close(a, b)
+    layer.prepare_force_tables()
     for a, b in zip(evaluate(layer), expected, strict=True):
         torch.testing.assert_close(a, b)
 
@@ -2077,16 +2136,21 @@ def test_rotary_edge_prefix_preserves_shared_receiver_adjoints():
         first_adjoint(base, active), source, target, args
     )
     first = saved_adjoint(base, active, len(args))
-    tail = saved_adjoint(base, active, len(args), score_only=True)
-    for kept in (0, 2, 7):
+    middle = saved_adjoint(base, active, len(args), count=2)
+    tail = saved_adjoint(base, active, len(args), count=1)
+    for coefficients, hidden in ((0, 0), (2, 2), (4, 2), (7, 0), (7, 7)):
         outputs = [torch.zeros_like(t) for t in complete]
         operands = [
             *args,
             values[1][:, :1],
-            values[1][:kept],
-            torch.nn.functional.silu(values[0].flatten(1))[source[:kept]],
+            values[1][:coefficients],
+            torch.nn.functional.silu(values[0].flatten(1))[source[:hidden]],
         ]
-        for b, e, plan in ((0, kept, first), (kept, 7, tail)):
+        for b, e, plan in (
+            (0, hidden, first),
+            (hidden, coefficients, middle),
+            (coefficients, 7, tail),
+        ):
             if e == b:
                 continue
             slots, flags = edge_slots(plan)
@@ -2105,10 +2169,21 @@ def test_rotary_edge_prefix_preserves_shared_receiver_adjoints():
                 t.cuda().requires_grad_(i in active) for i, t in enumerate(values)
             ]
             result = saved_interaction(
-                capped_program(meta, kept), source.cuda(), target.cuda(), cuda_values
+                capped_program(meta, (coefficients, hidden)),
+                source.cuda(),
+                target.cuda(),
+                cuda_values,
             )
             torch.testing.assert_close(result[0].cpu(), y)
-            assert [t.shape[0] for t in result[3:]] == [len(source), kept, kept]
+            assert [t.shape[0] for t in result[3:]] == [
+                len(source),
+                coefficients,
+                hidden,
+            ]
+            assert all(
+                t.untyped_storage().nbytes() == t.numel() * t.element_size()
+                for t in result[3:]
+            )
             gradients = torch.autograd.grad(
                 result[:2],
                 [cuda_values[i] for i in active],
@@ -2278,10 +2353,12 @@ def test_frozen_rotary_expansion_pairs_only_matching_cotangents():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA expansion")
-def test_rotary_expansion_joint_input_adjoint():
+@pytest.mark.parametrize("period", [10, 11])
+def test_rotary_expansion_joint_input_adjoint(period):
     from torch.nn.functional import silu
 
     from atomfuse.models.tace.tece_oam_rra.expansion import (
+        channel_copies,
         expansion,
         tile_factory,
     )
@@ -2296,12 +2373,14 @@ def test_rotary_expansion_joint_input_adjoint():
             (indices, weight)
             for k in range(45)
             for indices, weight in (
-                ((k, k % 11, k % 20, k, k % 5, k), -0.25),
+                ((k, k % period, k % 20, k, k % 5, k), -0.25),
                 ((k, -1, -1, -1, -1, k), 1.0),
             )
         ),
     )
     scales = (0.75, 1.5, 1.25)
+    assert channel_copies(meta) == (5 if period == 10 else 1)
+    assert channel_copies((*meta[:2], meta[2][1:])) == 1
     for n in (0, 13):
         h, c = (
             torch.randn((n, width * 2), device="cuda")[:, ::2].requires_grad_()
@@ -2309,7 +2388,7 @@ def test_rotary_expansion_joint_input_adjoint():
         )
         h3, w3 = h.reshape(n, 110, 32), c.reshape(n, 95, 32)
         k = torch.arange(45, device=h.device)
-        expected = h3[:, k] - 0.25 * h3[:, k] * h3[:, k % 11] * (
+        expected = h3[:, k] - 0.25 * h3[:, k] * h3[:, k % period] * (
             silu(h3[:, k % 20]) * scales[0]
         ) * (silu(w3[:, k]) * scales[1]) * (silu(h3[:, 20 + k % 5]) * scales[2])
         dy = torch.randn_like(expected).reshape(n, 1440)
@@ -2387,6 +2466,9 @@ def test_frozen_rotary_endpoint_layout_and_radial_roles():
         paired_features,
     )
     from atomfuse.models.tace.tece_oam_rra.layout import (
+        ORDER_WIDTHS,
+        order_frames,
+        order_slices,
         paired_layout,
         paired_tile,
     )
@@ -2439,8 +2521,14 @@ def test_frozen_rotary_endpoint_layout_and_radial_roles():
     )
     layout = (128, (25, 15, 25), tuple(((i, k, i), 1.0) for i, k in enumerate(radial)))
     products = [p.product((x, weights, grad), layout, role) for role in (2, 0, 1)]
+    assert not order_slices(tuple(p.nodes), paired_layout(tuple(p.nodes)))
+    slices = tuple(
+        p.slice(products[0], sum(ORDER_WIDTHS[:m]), size)
+        for m, size in enumerate(ORDER_WIDTHS)
+    )
     nodes = tuple(p.nodes)
     assert paired_layout(nodes)[:2] == (x, dict(zip(products, (2, 0, 1))))
+    assert order_slices(nodes, paired_layout(nodes)) == (products[0], x, slices)
     if not torch.cuda.is_available():
         return
     s = torch.tensor([1, 1, 0, 3, 1, 2], device="cuda")
@@ -2476,6 +2564,27 @@ def test_frozen_rotary_endpoint_layout_and_radial_roles():
         torch.testing.assert_close(
             tile.value(i).double(), ref[1:5].flatten(1), rtol=3e-6, atol=5e-6
         )
+    for section in (slice(1, 5), slice(2, 2)):
+        inputs = (feats, d[section], s[section], t[section], w[section].flatten(1))
+        outputs = order_frames(*inputs)
+        assert all(v.is_contiguous() for v in outputs)
+        torch.testing.assert_close(
+            torch.cat(outputs, 1).double(),
+            value[section].flatten(1),
+            rtol=3e-6,
+            atol=5e-6,
+        )
+        scalar, *bands = g[section].flatten(1).split(ORDER_WIDTHS, dim=1)
+        part = scalar * 0.25
+        grads = order_frames(*inputs, (part, scalar - part, *bands))
+        with pytest.raises(ValueError, match="order blocks"):
+            order_frames(*inputs, (part,))
+        repeated = order_frames(*inputs, (part, scalar - part, *bands))
+        assert all(torch.equal(a, b) for a, b in zip(grads, repeated, strict=True))
+        for v, expected in zip(grads, (dx, dw), strict=True):
+            torch.testing.assert_close(
+                v.double(), expected[section].flatten(1), rtol=3e-6, atol=6e-6
+            )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -2574,6 +2683,96 @@ def test_frozen_rotary_score_matches_complete_expressions_only():
         assert score_nodes(edge_bias, roots, reverse) is edge_bias
 
 
+def test_frozen_rotary_score_matches_node_projections():
+    from atomfuse.models.tace.tece_oam_rra.score import (
+        TAG,
+        WIDTHS,
+        projection_weights,
+        use_node_projection,
+    )
+    from equivariantx.utils.program import Program
+
+    p = Program()
+    pair = p.input(0, "edge", 3200)
+    matrices, projected = [], []
+    for side in (1, 0):
+        x = p.gather(
+            pair, (a * 128 + side * 64 + c for a in range(25) for c in range(64))
+        )
+        offset = 0
+        for m, width in enumerate(WIDTHS):
+            rows = 2 if m else 1
+            n = width // rows
+            matrix = p.input(len(matrices) + 1, "shared", n * n)
+            matrices.append(matrix)
+            projected.append(p.matmul(p.slice(x, offset, width), matrix, rows, n, n))
+            offset += width
+    desc = (1, (*WIDTHS, *WIDTHS, 4), (TAG, False, 0, 0.0625))
+    other = Program(p.nodes)
+    p.product((*projected, p.constant(4, 0)), desc, 10)
+    assert projection_weights(p, pair) == tuple(matrices)
+    projected[0], projected[5] = projected[5], projected[0]
+    other.product((*projected, other.constant(4, 0)), desc, 10)
+    assert not projection_weights(other, pair)
+    assert use_node_projection(400, 20000, 8 << 30)
+    assert not use_node_projection(4000, 20000, 72 << 30)
+    assert not use_node_projection(4000, 290000, 8 << 30)
+    assert not use_node_projection(10, 100, 72 << 30)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_frozen_rotary_score_node_tables_and_pullback():
+    from atomfuse.models.tace.tece_oam_rra.score import project_endpoints, score_outputs
+
+    rng = torch.Generator(device="cuda").manual_seed(42)
+
+    def rand(*shape):
+        return torch.randn(*shape, generator=rng, device="cuda")
+
+    h, d = rand(4, 25, 64), rand(8, 165) * 0.25
+    weights = [
+        rand((5 - m) * 64, (5 - m) * 64) * 0.04 for _ in range(2) for m in range(5)
+    ]
+    src = torch.tensor([1, 0, 1, 3, 1], device="cuda")
+    dst = torch.tensor([3, 1, 3, 0, 1], device="cuda")
+    tile = SimpleNamespace(
+        begin=2,
+        end=7,
+        inputs=[h, None, None, None, None, d],
+        source=src,
+        target=dst,
+        node_score_weights=tuple(range(10)),
+        shared={},
+        matrix=lambda i, *shape: weights[i][None],
+    )
+    projection = project_endpoints(tile)
+    assert project_endpoints(tile)[0] is projection[0]
+    blocks = []
+    for side, endpoints in enumerate((dst, src)):
+        rotated = []
+        for l in range(5):
+            dim, off = 2 * l + 1, l * (4 * l * l - 1) // 3
+            wigner = d[2:7, off : off + dim * dim].reshape(-1, dim, dim)
+            rotated.append(
+                wigner.double() @ h[endpoints, l * l : (l + 1) ** 2].double()
+            )
+        for m in range(5):
+            components = [
+                torch.cat([rotated[l][:, l + s * m] for l in range(m, 5)], dim=1)
+                @ weights[side * 5 + m].double()
+                for s in ((1, -1) if m else (1,))
+            ]
+            blocks.append(torch.cat(components, dim=1).float())
+    extras = [rand(320), rand(320), rand(len(src), 8), rand(8), rand(4)]
+    for reverse in (False, True):
+        if reverse:
+            extras.append(rand(len(src), 4))
+        ref = score_outputs([*blocks, *extras], 0.0625, reverse)
+        result = score_outputs(extras, 0.0625, reverse, projection)
+        for actual, expected in zip(result, ref, strict=True):
+            torch.testing.assert_close(actual, expected, atol=1e-5, rtol=2e-5)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_frozen_rotary_score_and_all_input_derivatives():
     from atomfuse.models.tace.tece_oam_rra.score import (
@@ -2632,6 +2831,7 @@ def test_rotary_output_frame_and_both_adjoints():
         OUTPUT_FRAME,
         lower_output,
         output_frame,
+        scatter_frame,
     )
     from equivariantx.utils.frame_program import rotate
     from equivariantx.utils.program import Program
@@ -2691,6 +2891,137 @@ def test_rotary_output_frame_and_both_adjoints():
     with pytest.raises(ValueError, match="destination"):
         output_frame(x.flatten(1).float(), d.float(), 2, dest)
 
+    source = torch.tensor([3, 1, 3, 0, 2, 3, 2], device=device)
+    target = torch.tensor([0, 1, 3, 3, 3, 0, 1], device=device)
+    weight = torch.randn(7, 4, device=device, generator=rng)
+    initial = torch.randn(5, 1600, device=device, generator=rng)
+    result = initial.clone()
+    scatter_frame(x.flatten(1).float(), d.float(), target, result, weight=weight)
+    expected = initial.double().index_add(
+        0, target, (y * weight.repeat_interleave(16, -1)[:, None]).flatten(1)
+    )
+    torch.testing.assert_close(result.double(), expected, rtol=4e-6, atol=6e-6)
+
+    pair = torch.cat((x, -0.5 * x), -1).flatten(1).float()
+    result = initial.clone()
+    scatter_frame(pair, d.float(), target, result, source=source)
+    expected = (
+        initial.double()
+        .index_add(0, source, y.flatten(1))
+        .index_add(0, target, -0.5 * y.flatten(1))
+    )
+    torch.testing.assert_close(result.double(), expected, rtol=4e-6, atol=6e-6)
+    saved = result.clone()
+    scatter_frame(pair[:0], d[:0].float(), target[:0], result, source=source[:0])
+    assert torch.equal(result, saved)
+    with pytest.raises(ValueError, match="operands"):
+        scatter_frame(pair, d.float(), target, result, weight=weight, source=source)
+
+
+def test_rotary_attention_seed_match_requires_all_four_derivatives():
+    from atomfuse.models.tace.tece_oam_rra.expressions import attention_seeds
+    from atomfuse.models.tace.tece_oam_rra.frame import (
+        ATTENTION_SEEDS,
+        OUTPUT_FRAME,
+        lower_attention_seeds,
+    )
+    from equivariantx.utils.metadata import parse_metadata
+    from equivariantx.utils.program import Program
+
+    p = Program()
+    x, matrix, scores, cutoff = (
+        p.input(slot, "edge", size)
+        for slot, size in ((0, 1600), (6, 165), (12, 4), (4, 1))
+    )
+    stats = tuple(
+        p.input(13 + j, "target", w) for j, w in enumerate((1600, 4, 4, 1600, 4))
+    )
+    p.product((x, x), (1, (1600, 1600), ("frozen_expansion",)), 1)
+    y = p.product((x, matrix, x), OUTPUT_FRAME, 2)
+    ds, dy, dc = attention_seeds(p, scores, y, stats, cutoff, 4, 64)
+    dx, dw = (p.product((x, matrix, dy), OUTPUT_FRAME, j) for j in (0, 1))
+    roots = tuple((j, k, "edge") for k, j in enumerate((ds, dc, dx, dw)))
+    spec = repr((tuple(p.nodes), roots))
+    rows, lowered_roots = parse_metadata(lower_attention_seeds(spec))
+    assert lowered_roots == roots
+    assert [rows[j][3][0][2] for j, _, _ in roots] == [
+        (ATTENTION_SEEDS, k) for k in range(4)
+    ]
+    # A different cotangent cannot share this kernel even if its layout is identical.
+    other = p.input(29, "target", 1600)
+    rows = list(p.nodes)
+    _, size, (_, dummy, _), data = rows[dw]
+    rows[dw] = ("product", size, (x, dummy, other), data)
+    different = repr((tuple(rows), roots))
+    assert lower_attention_seeds(different) == different
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_rotary_attention_seeds_match_autograd():
+    from atomfuse.models.tace.tece_oam_rra.frame import (
+        node_head_dot,
+        rotated_attention_seeds,
+    )
+
+    device = torch.device("cuda")
+    rng = torch.Generator(device=device).manual_seed(42)
+
+    def draw(*shape):
+        return 0.3 * torch.randn(
+            *shape, dtype=torch.float64, device=device, generator=rng
+        )
+
+    target = torch.tensor([0, 1, 3, 0, 3, 3, 1], device=device)
+    e, n = len(target), 5
+    x, d, score = (
+        draw(e, *shape).requires_grad_() for shape in ((25, 64), (165,), (4,))
+    )
+    cut = (
+        torch.linspace(0, 1, e, device=device, dtype=torch.float64)
+        .view(e, 1)
+        .requires_grad_()
+    )
+    maximum = draw(n, 4)
+    order = [
+        (l, l + k)
+        for m in range(5)
+        for k in ((m, -m) if m else (0,))
+        for l in range(m, 5)
+    ]
+    blocks = []
+    for l, matrix in enumerate(d.split((1, 9, 25, 49, 81), 1)):
+        dim = 2 * l + 1
+        blocks.append(
+            matrix.reshape(e, dim, dim).mT
+            @ x[:, [order.index((l, j)) for j in range(dim)]]
+        )
+    value = torch.cat(blocks, 1).reshape(e, 25, 4, 16)
+    exp = (score - maximum[target]).exp()
+    denominator = torch.ones_like(maximum).index_add(0, target, exp * cut)
+    y = x.new_zeros(n, 25, 4, 16).index_add(
+        0, target, value * (exp * cut.square())[:, None, :, None]
+    )
+    y = y / denominator[:, None, :, None]
+    g, gd = draw(n, 25, 4, 16), draw(n, 4)
+    expected = torch.autograd.grad(
+        (y * g).sum() + (denominator * gd).sum(), (score, cut, x, d)
+    )
+    head_dot = node_head_dot(
+        y.detach().flatten(1).float(), g.reshape(n, 25, 64).float()
+    )
+    torch.testing.assert_close(
+        head_dot.double(), (y * g).sum((1, 3)), atol=3e-6, rtol=3e-6
+    )
+    inputs = (x.flatten(1), d, score, cut, head_dot, denominator, maximum, g, gd)
+    inputs = tuple(a.detach().float() for a in inputs)
+    actual = rotated_attention_seeds(inputs, target)
+    for got, ref in zip(actual, expected, strict=True):
+        torch.testing.assert_close(got.double(), ref.flatten(1), atol=4e-6, rtol=5e-6)
+    empty = tuple(a[:0] for a in inputs[:4]) + inputs[4:]
+    assert all(v.size(0) == 0 for v in rotated_attention_seeds(empty, target[:0]))
+    with pytest.raises(ValueError, match="operands"):
+        rotated_attention_seeds(inputs, target.int())
+
 
 def test_rotary_saved_primals_respect_device_budget(monkeypatch):
     pytest.importorskip("lammps.mliap.mliap_unified_abc")
@@ -2722,9 +3053,23 @@ def test_rotary_saved_primals_respect_device_budget(monkeypatch):
     calc.workspace_budget = 70 << 30
     data.npairs = 540000
     assert calc.graph_for(data) == "streamed"
+    calc.primal_edge_limit = (393216, 65536)
+    assert calc.graph_for(data) == "saved"
+    calc.workspace_budget = 32 << 30
+    assert calc.graph_for(data) == "streamed"
     data.npairs = 6655 * 74
     calc.graph_mode = "streamed"
     assert calc.graph_for(data) == "streamed"
+    calc.graph_mode, calc.primal_edge_limit = "indexed", None
+    data.nlocal, data.npairs = 20, 1024
+    assert calc.graph_for(data) == "indexed"
+    calc.min_saved_edges = 1024
+    assert calc.graph_for(data) == "saved"
+    data.npairs -= 1
+    assert calc.graph_for(data) == "indexed"
+    data.npairs += 1
+    calc.workspace_budget = 4 << 30
+    assert calc.graph_for(data) == "indexed"
     update = SimpleNamespace(
         _eqx_metadata="valid",
         num_head=4,
@@ -2732,6 +3077,21 @@ def test_rotary_saved_primals_respect_device_budget(monkeypatch):
         linear_coefs=SimpleNamespace(irreps_out=SimpleNamespace(dim=3040)),
         scalar_act=torch.nn.SiLU(),
     )
-    assert ThroughputRRALammpsCalc.supports_saved_primals((update,))
+    from atomfuse.models.tace.tece_oam_rra.force import supports_saved_primals
+
+    assert supports_saved_primals((update,))
     update.scalar_act = torch.nn.Tanh()
-    assert not ThroughputRRALammpsCalc.supports_saved_primals((update,))
+    assert not supports_saved_primals((update,))
+
+
+def test_retained_edge_capacity():
+    from atomfuse.models.tace.tece_oam_rra.force import saved_capacity
+
+    assert [saved_capacity(n) for n in (0, 33, 8192, 9990, 23680, 262145)] == [
+        0,
+        33,
+        8192,
+        10240,
+        24576,
+        270336,
+    ]

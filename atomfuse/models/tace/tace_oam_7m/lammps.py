@@ -13,12 +13,14 @@ from ..tace_oam_l.receiver import TiledAtomFuseLammpsCalc
 from .frozen import BatchedSeven, SevenDistanceTangent
 from .model import optimize_oam_7m
 from .receiver import SevenReceiverTiles
-from .reciprocal import TILE, reuse_pairs
+from .reciprocal import reuse_pairs
 from .tangent import (
     projection_capacity,
     retain_projections,
     tangent_embedding,
 )
+
+MIN_RECIPROCAL_EDGES = 32_768
 
 
 class SevenLammpsCalc(LocalOwnerForceRunner, TACEAOTILammpsCalc):
@@ -61,7 +63,7 @@ class SevenThroughputLammpsCalc(SevenLammpsCalc):
         token = retain_projections.set(retain)
         pair_token = reuse_pairs.set(
             not replay
-            and e >= TILE
+            and e >= MIN_RECIPROCAL_EDGES
             and 2 * projection_capacity(rows) * self.projection_bytes_per_edge
             <= self.projection_budget
         )
@@ -92,16 +94,13 @@ def export_lammps(model, output, *, capacity, aoti_package=None):
     """Export a frozen OAM or OMat 7M energy and pair-force graph."""
     frozen = frozen_export_copy(optimize_oam_7m(model))
     rep = frozen.readout_fn.representation
-    heads = [
-        (i.edge_info.mlp, i.scatter_norm.edge_density.mlp) for i in rep.interactions
-    ]
     loader = SevenCapacityLammpsCalc if capacity else SevenLammpsCalc
-    if (
-        not hasattr(rep.interactions[0], "conv_weights")
-        and tangent_embedding(rep) is not None
-    ):
+    if tangent_embedding(rep) is not None:
         rep.__class__ = SevenDistanceTangent
-        if not capacity and len({(m[1].eps, m[4].eps) for m, _ in heads}) == 1:
+        norms = {
+            (i.edge_info.mlp[1].eps, i.edge_info.mlp[4].eps) for i in rep.interactions
+        }
+        if not capacity and len(norms) == 1:
             rep.__class__ = BatchedSeven
             rep.prepare()
             rep.save_projection = True

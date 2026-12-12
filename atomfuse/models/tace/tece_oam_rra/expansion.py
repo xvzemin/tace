@@ -10,14 +10,26 @@ from equivariantx.ops.common.cuda.runtime import kernels, runtime
 from equivariantx.utils.program import Program
 
 from .frame import (
+    ATTENTION_SEEDS,
     ENDPOINT_MATRIX,
     OUTPUT_FRAME,
     endpoint_adjoint,
     endpoint_matrix_adjoint,
     lower_output,
+    node_head_dot,
     output_frame,
+    rotated_attention_seeds,
+    scatter_frame,
 )
-from .layout import PairedFrameTile, paired_layout, paired_tile
+from .layout import (
+    MIN_ORDER_EDGES,
+    ORDER_PULLBACK,
+    PairedFrameTile,
+    order_frames,
+    order_slices,
+    paired_layout,
+    paired_tile,
+)
 from .score import score_roles
 
 
@@ -127,28 +139,48 @@ def outputs(metadata, scales, reverse):
     return cases
 
 
+def channel_copies(metadata):
+    """Return the number of identical interleaved 32-channel path blocks."""
+    lanes = [[] for _ in range(5)]
+    for indices, weight in metadata[2]:
+        lane = indices[-1] % 5
+        if any(i >= 0 and i % 5 != lane for i in indices):
+            return 1
+        lanes[lane].append((tuple(i - lane if i >= 0 else i for i in indices), weight))
+    return 5 if all(lane == lanes[0] for lane in lanes[1:]) else 1
+
+
 @lru_cache(maxsize=16)
 def source(metadata, scales, reverse):
-    cases = [
-        f"case {group}: {dest}={value};break;"
-        for group, (dest, value) in enumerate(outputs(metadata, scales, reverse))
-    ]
+    terms = outputs(metadata, scales, reverse)
+    copies = channel_copies(metadata)
+    if copies == 5:
+        # One lane evaluates all its paths, reusing inputs across outputs and adjoints.
+        body = "".join(f"{dest}={value};" for dest, value in terms[::copies])
+        channel = "threadIdx.x"
+        threads = 32 * copies
+    else:
+        cases = "".join(
+            f"case {i}: {dest}={value};break;" for i, (dest, value) in enumerate(terms)
+        )
+        body = f"for(int i=threadIdx.x/32;i<{len(terms)};i+=blockDim.x/32){{switch(i){{{cases}}}}}"
+        channel = "threadIdx.x%32"
+        threads = 256
     parameters = "const float *dy, float *dh, float *dc" if reverse else "float *z"
     offsets = (
         "dy+=edge*1440+c;dh+=edge*3520+c;dc+=edge*3040+c;"
         if reverse
         else "z+=edge*1440+c;"
     )
-    return f"""
+    code = f"""
     __device__ __forceinline__ float act(float x,float a){{return a*(x/(1.f+expf(-x)));}}
     __device__ __forceinline__ float grad(float x,float a){{float s=1.f/(1.f+expf(-x));return a*(s+x*s*(1.f-s));}}
-    extern "C" __global__ void run(const float *h,const float *w,{parameters}){{
-        long long edge=blockIdx.x; int c=threadIdx.x%32;
+    extern "C" __global__ void run(const float *__restrict__ h,const float *__restrict__ w,{parameters}){{
+        long long edge=blockIdx.x; int c={channel};
         h+=edge*3520+c; w+=edge*3040+c; {offsets}
-        for(int i=threadIdx.x/32;i<{205 if reverse else 45};i+=blockDim.x/32){{
-            switch(i){{{"".join(cases)}}}
-        }}
+        {body}
     }}"""
+    return code, threads
 
 
 @lru_cache(maxsize=16)
@@ -277,7 +309,7 @@ def expansion(metadata, scales, hidden, coefficient, grad=None):
         else (hidden.new_empty((hidden.size(0), 1440)),)
     )
     if hidden.size(0):
-        code = source(metadata, scales, reverse)
+        code, threads = source(metadata, scales, reverse)
         kernel = kernels((code,), hidden.device)[code]
         runtime().launch(
             [
@@ -286,7 +318,7 @@ def expansion(metadata, scales, hidden, coefficient, grad=None):
                     [x.data_ptr() for x in (*inputs, *outputs)],
                     hidden.size(0),
                     1,
-                    256,
+                    threads,
                     0,
                 )
             ],
@@ -306,6 +338,9 @@ class ExpansionTile(PairedFrameTile):
         endpoint,
         matrix_endpoint,
         output_roles,
+        seed_roots,
+        orders,
+        radial_roots,
         pair_layout=None,
         score_layout=None,
     ):
@@ -314,6 +349,20 @@ class ExpansionTile(PairedFrameTile):
         self.endpoint = endpoint
         self.matrix_endpoint = matrix_endpoint
         self.output_roles = output_roles
+        self.seed_roots = seed_roots
+        self.radial_roots = radial_roots
+        self.orders = ()
+        if (
+            orders
+            and self.pack_shared_matrices
+            and self.end - self.begin >= MIN_ORDER_EDGES
+        ):
+            owner, _, slices = orders
+            if self.uses["value", owner] == len(slices) and all(
+                self.dependencies.get(("value", j)) == (("value", owner),)
+                for j in slices
+            ):
+                self.orders = orders
         _, self.expansion, self.hidden, self.coefficient, self.scales = description[2]
 
     def expansion_input(self, i):
@@ -323,7 +372,112 @@ class ExpansionTile(PairedFrameTile):
             return self.inputs[data[0]].flatten(1)[self.begin : self.end]
         return self.value(i)
 
+    def reduce_output(self, i, weight, output):
+        if self.output_roles.get(i) != 2 or weight.shape[1] != 4:
+            return False
+        local, rotation, _ = self.nodes[i][2]
+        scatter_frame(
+            self.value(local), self.value(rotation), self.target, output, weight=weight
+        )
+        for child in self.dependencies["value", i]:
+            self.release(*child)
+        return True
+
+    def reduce_owners(self, descriptions, destinations):
+        root = self.endpoint
+        if (
+            root is None
+            or self.uses["value", root] != 2
+            or self.inputs[0].dtype != torch.float32
+            or self.source.dtype != torch.int64
+            or self.target.dtype != torch.int64
+            or torch.are_deterministic_algorithms_enabled()
+        ):
+            return descriptions
+        slices = [(i, k) for i, slot, k in descriptions if slot == 0]
+        if (
+            len(slices) != 2
+            or {k for _, k in slices} != {"source", "target"}
+            or any(
+                self.nodes[i] != ("slice", 1600, (root,), 1600 * (k == "target"))
+                or self.uses["value", i] != 1
+                for i, k in slices
+            )
+        ):
+            return descriptions
+        local, rotation, _ = self.nodes[root][2]
+        scatter_frame(
+            self.value(local),
+            self.value(rotation),
+            self.target,
+            destinations[0],
+            source=self.source,
+        )
+        for dep in self.dependencies["value", root]:
+            self.release(*dep)
+        for i, _ in slices:
+            self.release("value", root)
+            self.release("value", i)
+        return tuple(entry for entry in descriptions if entry[1] != 0)
+
     def value(self, i, destination=None):
+        if self.orders and i in self.orders[2]:
+            owner, pair, slices = self.orders
+            self.orders = ()
+            if i not in self.values:
+                if pair in self.values or owner in self.values:
+                    return super().value(i, destination)
+                weight = self.value(self.nodes[owner][2][1])
+                results = order_frames(
+                    self.inputs[0],
+                    self.inputs[5][self.begin : self.end],
+                    self.source,
+                    self.target,
+                    weight,
+                )
+                self.values.update(zip(slices, results))
+                for dep in self.dependencies["value", owner]:
+                    self.release(*dep)
+                for _ in slices:
+                    self.release("value", owner)
+            out = self.values[i]
+            return out if destination is None else destination.copy_(out)
+        if i in self.radial_roots:
+            if i not in self.values:
+                _, _, _, w, *parts = self.nodes[i][2][:-1]
+                results = order_frames(
+                    self.inputs[0],
+                    self.inputs[5][self.begin : self.end],
+                    self.source,
+                    self.target,
+                    self.value(w),
+                    tuple(self.value(j) for j in parts),
+                )
+                for root, k in self.radial_roots.items():
+                    if ("value", root) in self.dependencies:
+                        self.values[root] = results[k]
+                        for dep in self.dependencies["value", root]:
+                            self.release(*dep)
+            out = self.values[i]
+            return out if destination is None else destination.copy_(out)
+        if i in self.seed_roots:
+            if i not in self.values:
+                ids = self.nodes[i][2][:-1]
+                stats = [self.inputs[self.nodes[j][3][0]] for j in ids[4:]]
+                key = ("node_head_dot", ids[4], ids[7])
+                if key not in self.shared:
+                    self.shared[key] = node_head_dot(stats[0], stats[3])
+                results = rotated_attention_seeds(
+                    tuple(self.value(j) for j in ids[:4])
+                    + (self.shared[key], *stats[1:]),
+                    self.target,
+                )
+                for root, k in self.seed_roots.items():
+                    if ("value", root) in self.dependencies:
+                        self.values[root] = results[k]
+                        for child in self.dependencies["value", root]:
+                            self.release(*child)
+            return self.values[i]
         if i in self.output_roles:
             if i not in self.values:
                 role = self.output_roles[i]
@@ -404,6 +558,7 @@ def tile_factory(nodes):
         ),
         None,
     )
+    layout = paired_layout(nodes)
     return partial(
         ExpansionTile,
         roles=roles,
@@ -422,7 +577,18 @@ def tile_factory(nodes):
             for i, (op, _, _, d) in enumerate(nodes)
             if op == "product" and d[0] == OUTPUT_FRAME
         },
-        pair_layout=paired_layout(nodes),
+        seed_roots={
+            i: d[0][2][1]
+            for i, (op, _, _, d) in enumerate(nodes)
+            if op == "product" and d[0][2] and d[0][2][0] == ATTENTION_SEEDS
+        },
+        orders=order_slices(nodes, layout),
+        radial_roots={
+            i: d[0][2][1]
+            for i, (op, _, _, d) in enumerate(nodes)
+            if op == "product" and d[0][2][:1] == (ORDER_PULLBACK,)
+        },
+        pair_layout=layout,
         score_layout=score_roles(nodes),
     )
 

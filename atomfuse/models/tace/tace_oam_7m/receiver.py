@@ -137,8 +137,6 @@ class SevenReceiverTiles(AffineOAMReceiver):
             or any(p.requires_grad for p in self.rep.parameters())
         ):
             return
-        if hasattr(self.rep.interactions[0], "conv_weights"):
-            return
         self.distance_weight = tangent_embedding(self.rep)
         if self.distance_weight is None:
             return

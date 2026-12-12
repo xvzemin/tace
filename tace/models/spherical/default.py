@@ -293,6 +293,21 @@ def resolve_layer_options(
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
+    radial = cfg["radial_basis"]
+    product_basis = cfg["product_basis"]
+    if "mlp_type" in radial:
+        raise ValueError("Set model.config.mlp_type instead of radial_basis.mlp_type.")
+    if "multi_cutoff" in radial:
+        raise ValueError(
+            "Unsupported option radial_basis.multi_cutoff. Set model.config.cutoff instead."
+        )
+    if "jn_max_eigenvalue" in radial:
+        raise ValueError(
+            "Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue."
+        )
+    for name in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
+        if name in product_basis:
+            raise ValueError(f"product_basis.{name} is not configurable.")
     check_model_options(cfg)
     radii = cfg["special"]["covalent_radii"]
     if not isinstance(radii, Mapping):
@@ -304,21 +319,12 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
             "short_range.zbl.cutoff_fn must be null, 'c2taylor' or 'c3taylor'."
         )
     ZBLBasis.screening_initialization(zbl["screening"])
-    radial = cfg["radial_basis"]
     RadialBasis.check_radial_selection(
         radial["num_radial_basis"], radial["max_eigenvalue"]
     )
-    if "jn_max_eigenvalue" in radial:
-        raise ValueError(
-            "Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue."
-        )
     if radial["radial_basis"] != "spb" and radial["use_interpolation"]:
         raise ValueError("use_interpolation requires radial_basis='spb'.")
     atomic_basis = cfg["atomic_basis"]
-    product_basis = cfg["product_basis"]
-    for name in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
-        if name in product_basis:
-            raise ValueError(f"product_basis.{name} is not configurable.")
 
     if cfg["mlp_type"] not in MLP:
         raise ValueError("mlp_type must be 'mlp_v1' or 'mlp_v2'.")
@@ -343,12 +349,6 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         or eps <= 0
     ):
         raise ValueError("layer_norm.eps must be finite and positive or null.")
-    if "multi_cutoff" in radial:
-        raise ValueError(
-            "Unsupported option radial_basis.multi_cutoff. Set model.config.cutoff instead."
-        )
-    if "mlp_type" in radial:
-        raise ValueError("Set model.config.mlp_type instead of radial_basis.mlp_type.")
     atomic_basis, product_basis = resolve_layer_options(
         atomic_basis, product_basis, cfg["num_layers"]
     )

@@ -9,6 +9,26 @@ import torch
 from atomfuse.targets.lammps.local_owner import LocalOwnerForceRunner
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Kokkos/CUDA input staging")
+def test_strided_kokkos_rows_share_work_with_periodic_owner_remap():
+    from atomfuse.targets.lammps.replay import pack_local_rows
+
+    gpu = torch.device("cuda")
+    ids = torch.arange(6, dtype=torch.int32, device=gpu).view(3, 2)
+    v = torch.arange(18, device=gpu, dtype=torch.float64).view(3, 6)[:, ::2]
+    src, dst = ids[:, 1], ids[:, 0] // 2
+    types = ids[:, 0]
+    owners = torch.tensor([0, 2, 1, 0, 2, 1], device=gpu, dtype=torch.float64)
+    index = torch.full((2, 5), -1, device=gpu, dtype=torch.long)
+    vectors = torch.zeros((5, 3), device=gpu, dtype=torch.float64)
+    elements = torch.full((4,), -1, device=gpu, dtype=torch.long)
+    pack_local_rows(v, src, dst, types, owners, index, elements, vectors, clear_to=4)
+    assert index.tolist() == [[2, 0, 1, 3, -1], [0, 1, 2, 3, -1]]
+    assert elements.tolist() == [0, 2, 4, -1]
+    torch.testing.assert_close(vectors[:3], v)
+    assert vectors[3:].tolist() == [[2, 0, 0], [0, 0, 0]]
+
+
 def test_local_runner_checks_rank_before_opening_a_package(monkeypatch):
     class Host:
         def _initialize_device(self, data):

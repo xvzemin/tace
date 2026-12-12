@@ -4,17 +4,36 @@ import torch
 
 from equivariantx.utils.metadata import compact_metadata
 
+from ..common import FrozenTensors
 from .angular import edge_attributes
 from .element_grouped import grouping
 from .model import _OAMLRepresentation
 from .projection import project
 from .radial import prepare_radial
+from .radial_rows import row_plan, row_project
 from .tangent import embedding, message, stream_message
 
 
 class RadialTangentRepresentation(_OAMLRepresentation):
     saved_edge_limit = 0
     stream_heads = False
+    group_radial_rows = False
+
+    @torch.no_grad()
+    def prepare_tables(self):
+        """Freeze the initial species lift and both element-conditioned radial heads."""
+        self.register_buffer(
+            "species_lift",
+            self.interactions[0]
+            .linear_up(self.node_embedding.embedding.weight)
+            .detach()
+            .contiguous(),
+            persistent=False,
+        )
+        for inter, update in zip(self.interactions, self.edge_updates, strict=True):
+            p = prepare_radial(inter, update)
+            inter.radial_pack = FrozenTensors(p[:10])
+            inter.radial_eps = p.info_eps, p.density_eps
 
     def forward(self, data, graph):
         types, index = graph.node_type, data["edge_index"]
@@ -29,6 +48,11 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         )
         if length.dtype != torch.float64:
             raise ValueError("Radial-tangent OAM-L requires FP64 edge geometry.")
+        rows = (
+            list(row_plan(length.detach(), st, tt, self.saved_edge_limit))
+            if self.group_radial_rows and reuse_projection
+            else None
+        )
         basis = self.radial_basis.radial_fn
         feats, fdot = embedding(
             length.detach(),
@@ -39,24 +63,14 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         )
         cutoff = self.radial_basis.cutoff_fn(length)
         attrs = edge_attributes(graph.edge_vector, length, cutoff, self.model_dtype)
-        table = self.interactions[0].linear_up(self.node_embedding.embedding.weight)
-        x = torch.nn.functional.embedding(types, table)
+        x = torch.nn.functional.embedding(types, self.species_lift)
         descriptors = []
-        for i, (inter, update, product) in enumerate(
-            zip(self.interactions, self.edge_updates, self.products)
-        ):
+        for i, (inter, product) in enumerate(zip(self.interactions, self.products)):
             residual = None
             if i:
                 residual = inter.resnetBB(x, local_types, groups)
                 x = inter.linear_up(x)
                 x = inter.handle_lammps(x, graph.lmp_data, graph.lmp_natoms, i)
-            if hasattr(inter, "radial_pack"):
-                parameters = inter.radial_pack()
-                eps = inter.radial_eps
-            else:
-                p = prepare_radial(inter, update)
-                parameters = [q.contiguous() for q in p[:10]]
-                eps = p.info_eps, p.density_eps
             conv = inter.rejector
             inp = conv.reshape_in(x)
             dummy = x.new_empty(1).expand(local_types.shape[0], conv.eqx_tp.output_dim)
@@ -71,11 +85,13 @@ class RadialTangentRepresentation(_OAMLRepresentation):
                 src.contiguous(),
                 dst.contiguous(),
                 dummy,
-                list(parameters),
-                *eps,
+                list(inter.radial_pack()),
+                *inter.radial_eps,
                 compact_metadata(conv.eqx_tp.kernel_metadata),
             )
-            if i and reuse_projection:
+            if i and rows is not None:
+                z, d = row_project(*operands, self.saved_edge_limit, rows)[:2]
+            elif i and reuse_projection:
                 z, d = project(*operands, self.saved_edge_limit)[:2]
             else:
                 z, d = (

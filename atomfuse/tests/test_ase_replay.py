@@ -20,19 +20,71 @@ from tace.models.compile import aot
 from tace.utils.env import ACCELERATION_ENV
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA release schedules")
-@pytest.mark.parametrize("release", ["TACE-OAM-7M", "TACE-OAM-L", "TECE-OAM-RRA-1.0"])
-def test_frozen_ase_energy_forces_stress(release, monkeypatch, request):
-    path = Path.home() / ".cache" / "tace" / f"{release}.pt"
+def test_compiled_edge_derivative_preserves_independent_structures(monkeypatch):
+    from atomfuse.models.tace.edge_forces import FlatEdgeForceModel
+    from tace.models.compile.wrapper import FlatTorchModel
+
+    for flag in ACCELERATION_ENV.values():
+        monkeypatch.setenv(flag, "0")
+    model = aot.as_compile_tensor_model(
+        make_model().double().eval().requires_grad_(False)
+    )
+    keys, outputs = aot.graph_aoti_input_keys(model), model._output_keys()
+    data = graph("cpu")
+    data["lattice"][0, 1, 0] = 0.8
+    data["pbc"][1] = False
+    direct = FlatTorchModel(model, keys, outputs).eval()
+    edges = FlatEdgeForceModel(model, keys, outputs).eval()
+
+    def evaluate(module, graph):
+        return dict(
+            zip(outputs, module(*(graph[k].clone() for k in keys)), strict=True)
+        )
+
+    for n in (6, 1):
+        if n == 1:
+            for k in (
+                "positions",
+                "node_type",
+                "batch",
+                "pbc",
+                "lattice",
+                "fidelity_idx",
+            ):
+                data[k] = data[k][:1]
+            data["ptr"] = torch.tensor([0, 1])
+            data["edge_index"], data["edge_shifts"] = (
+                data["edge_index"][:, :0],
+                data["edge_shifts"][:0],
+            )
+        ref = evaluate(direct, data)
+        observed = evaluate(
+            edges, data if n == 6 else aot.pad_short_range_graph(data, 1, 1)
+        )
+        for k, expected in ref.items():
+            torch.testing.assert_close(
+                observed[k][: len(expected)], expected, atol=1e-10, rtol=1e-9
+            )
+
+
+@pytest.fixture(params=("TACE-OAM-7M", "TACE-OAM-L", "TECE-OAM-RRA-1.0"))
+def frozen_release(request, monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA release schedules")
+    path = Path.home() / ".cache" / "tace" / f"{request.param}.pt"
     if not path.is_file():
         pytest.skip("no locally cached foundation checkpoint")
     for flag in ACCELERATION_ENV.values():
         monkeypatch.setenv(flag, "0")
     for backend in (torch.backends.cuda.matmul, torch.backends.cudnn):
-        value = backend.allow_tf32
-        request.addfinalizer(lambda b=backend, v=value: setattr(b, "allow_tf32", v))
+        previous = backend.allow_tf32
+        request.addfinalizer(lambda b=backend, v=previous: setattr(b, "allow_tf32", v))
+    return path
+
+
+def test_frozen_ase_energy_forces_stress(frozen_release, monkeypatch):
     calc = TACEAseCalc(
-        path,
+        frozen_release,
         device="cuda",
         dtype="float32",
         matmul="ieee",
@@ -74,21 +126,95 @@ def test_frozen_ase_energy_forces_stress(release, monkeypatch, request):
     fast = calc.model
     assert fast._ase_frozen_force_model and fast is not initial
     assert next(fast.parameters()).data_ptr() != next(initial.parameters()).data_ptr()
+    assert optimize(fast, family="tace", frozen=True) is fast
+    with pytest.raises(ValueError, match="Frozen inference"):
+        optimize(fast, family="tace", task="training", frozen=True)
     assert optimize_calculator(calc, family="tace", backend="cuda").model is fast
     results = [predictions()]
     rep = fast.readout_fn.representation
-    if release == "TACE-OAM-7M":
+    if frozen_release.stem == "TACE-OAM-7M":
         monkeypatch.setattr(rep, "projection_edge_limit", 0)
         results.append(predictions())
-    elif release == "TACE-OAM-L":
+    elif frozen_release.stem == "TACE-OAM-L":
         monkeypatch.setattr(rep, "saved_edge_limit", 0)
         results.append(predictions())
+    from atomfuse.targets.torch import ReplayPotential
+
+    calc.model = ReplayPotential(fast)
+    results.append(predictions())
+    assert calc.model.program is not None
     for result in results:
         for frame, pred, expected in zip(structures, result, reference, strict=True):
             for actual, wanted, atol in zip(
                 pred, expected, (1e-5 * len(frame), 3e-4, 3e-6), strict=True
             ):
                 np.testing.assert_allclose(actual, wanted, atol=atol, rtol=2e-5)
+
+
+def test_frozen_torchsim_keeps_independent_systems(frozen_release):
+    pytest.importorskip("torch_sim")
+    from torch_sim.io import atoms_to_state
+
+    from atomfuse.targets.torch import ReplayPotential
+    from tace.interface.torchsim import TACETorchSimCalc
+
+    frame = Atoms(
+        "FeNiO",
+        positions=[(0, 0, 0), (1.6, 1.7, 1.5), (0.4, 1.5, 1.9)],
+        cell=[5.1, 4.4, 5.5],
+        pbc=True,
+    )
+    other = frame[[2, 0]]
+    other.set_cell([5.7, 4.6, 5.1], scale_atoms=True)
+    state = atoms_to_state(
+        [frame, other], device=torch.device("cuda"), dtype=torch.float64
+    )
+    calc = TACETorchSimCalc(
+        frozen_release, device="cuda", matmul="ieee", enable_eqx=True
+    )
+    original = calc(state)
+    calc.model = optimize(calc.model, family="tace", frozen=True)
+    assert calc.model._ase_frozen_force_model
+    result = calc(state)
+    assert result["energy"].shape == (2,)
+    for key, atol in (("energy", 3e-5), ("forces", 3e-4), ("stress", 3e-6)):
+        torch.testing.assert_close(result[key], original[key], atol=atol, rtol=2e-5)
+
+    fast = calc.model
+    replay = ReplayPotential(fast)
+    calc.model = replay
+    first = calc(state)
+    saved = {k: v.clone() for k, v in first.items()}
+    captured = replay.program
+    assert captured is not None
+    for frames in (
+        [frame, other],
+        [frame, Atoms("Fe", cell=[12] * 3, pbc=True)],
+        [Atoms("Ni", cell=[12] * 3, pbc=True)],
+    ):
+        moved = atoms_to_state(frames, device=torch.device("cuda"), dtype=torch.float64)
+        moved.positions[0, 0] += 0.13
+        calc.model = fast
+        expected = calc(moved)
+        calc.model = replay
+        observed = calc(moved)
+        for key, atol in (("energy", 3e-5), ("forces", 3e-4), ("stress", 3e-6)):
+            torch.testing.assert_close(
+                observed[key], expected[key], atol=atol, rtol=2e-5
+            )
+            torch.testing.assert_close(first[key], saved[key], atol=0, rtol=0)
+    assert replay.program is captured
+    if frozen_release.stem == "TACE-OAM-7M":
+        data = graph("cuda")
+        expected = fast(dict(data))
+        data["atomic_numbers"] = data["batch"].new_tensor(fast.get_atomic_numbers())[
+            data.pop("node_type")
+        ]
+        raw = ReplayPotential(fast)
+        result = raw(data)
+        assert raw.program is not None
+        for key, atol in (("energy", 3e-5), ("forces", 3e-4), ("stress", 3e-6)):
+            torch.testing.assert_close(result[key], expected[key], atol=atol, rtol=2e-5)
 
 
 def test_replay_factory_never_reloads_an_existing_model():
@@ -114,6 +240,57 @@ def test_default_graph_loader_still_uses_default_runner(monkeypatch):
     with pytest.raises(ValueError, match="not a TACE"):
         aot.load_aotinductor("example.pt2", "cpu")
     assert loads == [(("example.pt2",), {})]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA AOTI replay")
+def test_batched_aoti_replays_changed_edges_and_returns_real_nodes(
+    tmp_path, monkeypatch
+):
+    from atomfuse.models.tace.edge_forces import FlatEdgeForceModel
+    from atomfuse.targets.torch import load_replay
+
+    for flag in ACCELERATION_ENV.values():
+        monkeypatch.setenv(flag, "0")
+    model = make_model().float().eval().requires_grad_(False).cuda()
+    first = graph("cuda")
+    path = aot.export_graph(
+        model,
+        tmp_path / "local.pt2",
+        first,
+        fixed_shapes=False,
+        flat_model_type=FlatEdgeForceModel,
+    )
+    potential = load_replay(path)
+    reference = aot.as_compile_tensor_model(model)
+    runner = potential.compiled_model
+    assert runner._can_stage(first)
+    assert not runner._can_stage(dict(first, edge_index=first["edge_index"].int()))
+    monkeypatch.setattr(
+        runner, "_direct", lambda _: pytest.fail("unexpected replay miss")
+    )
+    result = potential(first)
+    captured = runner.program
+    assert captured is not None
+    saved = {k: result[k].clone() for k in potential.output_keys}
+
+    for n, e, ptr in ((4, 4, [0, 3, 4]), (1, 0, [0, 1]), (6, 12, [0, 3, 6])):
+        changed = dict(first)
+        for k in ("positions", "node_type", "batch"):
+            changed[k] = first[k][:n].clone()
+        changed["positions"][0, 1] += 0.31
+        changed["node_type"] = 1 - changed["node_type"]
+        changed["edge_index"] = first["edge_index"][:, :e].contiguous()
+        changed["edge_shifts"] = first["edge_shifts"][:e]
+        for k in ("lattice", "pbc", "fidelity_idx"):
+            changed[k] = first[k][: len(ptr) - 1].clone()
+        changed["lattice"][0, 1, 0] = 0.4
+        changed["pbc"][-1] = False
+        changed["ptr"] = first["ptr"].new_tensor(ptr)
+        observed, expected = potential(changed), reference(dict(changed))
+        for k in potential.output_keys:
+            torch.testing.assert_close(observed[k], expected[k], atol=3e-5, rtol=4e-4)
+            torch.testing.assert_close(result[k], saved[k], atol=0, rtol=0)
+        assert runner.program is captured
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA AOTI replay")

@@ -20,7 +20,7 @@ from tace.lightning import export_tace, load_tace
 from tace.models.compile import export_aotinductor
 from tace.utils.env import enable_acceleration
 
-ALLOWED_BACKEND = ["state_dict", "full_model", "aoti"]
+ALLOWED_BACKEND = ["state_dict", "full_model", "aoti", "atomfuse"]
 
 
 def parse_args():
@@ -36,6 +36,17 @@ def parse_args():
         help="Model file or registered foundation model name",
     )
     parser.add_argument("-o", "--output", type=str, default=None, help="Output path")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--domains",
+        action="store_true",
+        help="Export a dynamic AtomFuse package for spatially partitioned inference.",
+    )
+    scope.add_argument(
+        "--exchange",
+        action="store_true",
+        help="Export a rank-local AtomFuse package for per-layer NCCL ghost exchange.",
+    )
     parser.add_argument(
         "--conv-weights", help="Frozen radial weights: spline, sample, or a YAML file"
     )
@@ -94,8 +105,22 @@ def parse_args():
         help="Neighbor-list backend for --sample",
     )
     args = parser.parse_args()
-    if args.fixed_shapes and (args.backend != "aoti" or not args.sample):
-        parser.error("--fixed-shapes requires --backend aoti and --sample")
+    if args.domains and (args.backend != "atomfuse" or args.fixed_shapes):
+        parser.error("--domains requires --backend atomfuse and dynamic shapes")
+    if args.exchange and (
+        args.backend != "atomfuse" or args.fixed_shapes or args.sample
+    ):
+        parser.error(
+            "--exchange requires --backend atomfuse and uses its own dynamic trace"
+        )
+    if args.fixed_shapes and (
+        args.backend not in ("aoti", "atomfuse") or not args.sample
+    ):
+        parser.error("--fixed-shapes requires --backend aoti or atomfuse and --sample")
+    if args.backend == "atomfuse" and (args.conv_weights or args.dtype == "float64"):
+        parser.error(
+            "--backend atomfuse requires FP32 weights and the original radial functions"
+        )
     return args
 
 
@@ -165,12 +190,19 @@ def main():
     )
     if args.backend == "aoti":
         enable_acceleration(enable_compile=True)
+    elif args.backend == "atomfuse":
+        enable_acceleration(enable_eqx=True)
     model = load_tace(
         args.model,
         args.device,
         strict=True,
         use_ema=True,
         dtype=args.dtype,
+        **(
+            {"matmul": "ieee", "target_property": ["energy", "forces", "stress"]}
+            if args.backend == "atomfuse"
+            else {}
+        ),
     )
     model.reset_fidelity_idx(args.fidelity_idx)
     model.eval()
@@ -185,7 +217,7 @@ def main():
         prepare_conv_weights(model, args.conv_weights)
 
     sample_data = None
-    if args.backend == "aoti" and args.sample:
+    if args.backend in ("aoti", "atomfuse") and args.sample:
         sample_data = _build_sample_data(
             model,
             args.sample,
@@ -203,12 +235,25 @@ def main():
         output_path = args.output or _default_full_model_output_path(args.model)
         torch.save(model, output_path)
         print(f"[Done] full_model saved to: {output_path}")
-    elif args.backend == "aoti":
+    elif args.backend in ("aoti", "atomfuse"):
+        export_graph = export_aotinductor
+        if args.backend == "atomfuse":
+            from atomfuse.targets.torch import export as export_graph
+
         output_path = args.output or _default_aoti_output_path(args.model)
-        output_path = export_aotinductor(
-            model, output_path, sample_data=sample_data, fixed_shapes=args.fixed_shapes
+        mode = "domains" if args.domains else "exchange" if args.exchange else None
+        if mode and not args.output:
+            path = Path(output_path)
+            output_path = str(path.with_name(path.stem + "-" + mode + ".pt2"))
+        output_path = export_graph(
+            model,
+            output_path,
+            sample_data=sample_data,
+            fixed_shapes=args.fixed_shapes,
+            **({mode: True} if mode else {}),
         )
-        print(f"[Done] AOTInductor graph model saved to: {output_path}")
+        target = "rank-local exchange" if args.exchange else "graph"
+        print(f"[Done] AOTInductor {target} model saved to: {output_path}")
     else:
         raise ValueError(
             f"Unsupported backend '{args.backend}'. One of {ALLOWED_BACKEND} is available."

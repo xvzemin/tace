@@ -287,11 +287,26 @@ def plan(model, *, task=None, backend=None, regional_only=False):
     return ExecutionPlan(task, backend, "regional", (*regions, *heads), reason)
 
 
-def optimize_model(model, *, task=None, backend=None, regional_only=False, **options):
+def optimize_model(
+    model, *, task=None, backend=None, regional_only=False, frozen=False, **options
+):
     """Apply a whole-model or regional plan to a CUDA model."""
     from ...registry import require_cuda
 
     require_cuda(model)
+    if frozen and (
+        task not in (None, "inference")
+        or model.training
+        or any(p.requires_grad for p in model.parameters())
+    ):
+        raise ValueError(
+            "Frozen inference requires model.eval().requires_grad_(False)."
+        )
+    frozen_release = (
+        frozen and backend in (None, "cuda") and not regional_only and not options
+    )
+    if frozen_release and getattr(model, "_ase_frozen_force_model", False):
+        return model
     report, result = _optimize_with_report(
         model, task=task, backend=backend, regional_only=regional_only, **options
     )
@@ -303,6 +318,10 @@ def optimize_model(model, *, task=None, backend=None, regional_only=False, **opt
         )
     ):
         raise NotImplementedError(f"No AtomFuse schedule applies. {report.reason}")
+    if frozen_release and report.backend == "cuda" and report.schedule != "regional":
+        from .ase import frozen_force_model
+
+        return frozen_force_model(result)
     return result
 
 

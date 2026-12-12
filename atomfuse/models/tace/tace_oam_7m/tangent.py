@@ -212,6 +212,9 @@ radial_message.register_autograd(reverse, setup_context=setup)
 def tangent_embedding(rep):
     from tace.models.linear import mlpLinear
 
+    weight = radial_embedding(rep)
+    if weight is None:
+        return None
     for inter in rep.interactions:
         m, d = inter.edge_info.mlp, inter.scatter_norm.edge_density.mlp
         if not (
@@ -230,7 +233,7 @@ def tangent_embedding(rep):
             and m[1].eps == d[1].eps
         ):
             return None
-    return radial_embedding(rep)
+    return weight
 
 
 def distance_inputs(rep, length, matrix=None, *, dual=True):

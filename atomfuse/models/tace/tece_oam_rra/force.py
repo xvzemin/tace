@@ -17,15 +17,66 @@ from .expressions import base_program, first_adjoint
 EDGE_TILE = 8192
 
 
+def saved_capacity(rows):
+    """Return the allocation size for retained edge features."""
+    if rows < EDGE_TILE:
+        return rows
+    # Small systems need less than one additional full tile of wide edge features.
+    block = min(EDGE_TILE, 1 << max(0, (rows - 1).bit_length() - 5))
+    return (rows + block - 1) // block * block
+
+
+def supports_saved_primals(updates):
+    from .program import activation
+
+    return bool(updates) and all(
+        layer._eqx_metadata is not None
+        and layer.num_head == 4
+        and layer.linear_up.irreps_out.dim == 3520
+        and layer.linear_coefs.irreps_out.dim == 3040
+        and (activation(layer.scalar_act) or (None,))[0] == "silu"
+        for layer in updates
+    )
+
+
+def enable_saved_primals(representation):
+    updates = [layer.rejector for layer in representation.interactions[1::2]]
+    if not supports_saved_primals(updates):
+        return None
+    device = next(representation.parameters()).device
+    total = torch.cuda.get_device_properties(device).total_memory
+    sizes = (
+        updates[0].linear_coefs.irreps_out.dim,
+        updates[0].linear_up.irreps_out.dim,
+    )
+    # Reserve at most 25% for the expensive scalar projection and 5% for the hidden state.
+    limits = tuple(
+        total // (fraction * len(updates) * 4 * width * EDGE_TILE) * EDGE_TILE
+        for fraction, width in zip((4, 20), sizes)
+    )
+    representation.o2_angular_basis.method = "generator"
+    for layer in updates:
+        layer.save_force_primals = True
+        layer.primal_edge_limit = limits
+    return limits
+
+
 def primal_program(metadata):
     plan = parse_metadata(metadata)
-    if len(plan) == 2 and isinstance(plan[0], int) and isinstance(plan[1], str):
-        return plan
+    if (
+        len(plan) == 2
+        and isinstance(plan[0], (int, tuple))
+        and isinstance(plan[1], str)
+    ):
+        limits, payload = plan
+        return (limits if isinstance(limits, tuple) else (limits, limits)), payload
     return None, metadata
 
 
 def capped_program(metadata, limit):
-    """Encode the maximum number of retained wide edge rows."""
+    """Encode the row limits for the coefficient and hidden projections."""
+    if isinstance(limit, tuple) and not 0 <= limit[1] <= limit[0]:
+        raise ValueError("Hidden edge rows must fit within the coefficient edge rows.")
     return compact_metadata(repr((limit, compact_metadata(metadata))))
 
 
@@ -165,15 +216,14 @@ def saved_nodes(base):
 
 
 @lru_cache(maxsize=64)
-def saved_adjoint(base, active, start, joint=False, *, score_only=False):
+def saved_adjoint(base, active, start, joint=False, *, count=3):
     from .expansion import lower_expansion
     from .frame import lower_endpoint
 
     lowered = lower_expansion(base, saved_nodes(base)) if joint else None
     nodes, outputs = parse_metadata(first_adjoint(lowered or base, active))
     rows = list(nodes)
-    ids = saved_nodes(base)[:1] if score_only else saved_nodes(base)
-    for slot, i in enumerate(ids, start):
+    for slot, i in enumerate(saved_nodes(base)[:count], start):
         rows[i] = "input", rows[i][1], (), (slot, "edge")
     nodes = tuple(rows)
     if lowered is not None:
@@ -182,7 +232,7 @@ def saved_adjoint(base, active, start, joint=False, *, score_only=False):
 
 
 @lru_cache(maxsize=16)
-def value_plan(base, joint=False):
+def value_plan(base, joint=False, count=3):
     from equivariantx.ops.common.cuda.execution import execution_plan
 
     from .expansion import lower_expansion
@@ -190,35 +240,32 @@ def value_plan(base, joint=False):
     nodes, _, value, *_ = (
         (lower_expansion(base, saved_nodes(base)) or base) if joint else base
     )
-    _, coefficient, hidden = saved_nodes(base)
+    roots = (*saved_nodes(base)[1:count], value)
     return execution_plan(
         repr(
             (
                 nodes,
-                tuple(
-                    (i, slot, "edge")
-                    for slot, i in enumerate((coefficient, hidden, value))
-                ),
+                tuple((i, slot, "edge") for slot, i in enumerate(roots)),
             )
         )
     )
 
 
 @lru_cache(maxsize=16)
-def value_tile(base, joint):
+def value_tile(base, joint, count=3):
     from .expansion import tile_factory
 
-    return tile_factory(value_plan(base, joint)[0])
+    return tile_factory(value_plan(base, joint, count)[0])
 
 
 @lru_cache(maxsize=32)
 def adjoint_programs(metadata):
     from .frame import lower_endpoint_matrix
 
-    first, second = parse_metadata(metadata)
-    if isinstance(first, str):
-        return lower_endpoint_matrix(first), lower_endpoint_matrix(second)
-    return lower_endpoint_matrix(metadata), None
+    plans = parse_metadata(metadata)
+    if isinstance(plans[0], str):
+        return tuple(lower_endpoint_matrix(p) for p in plans)
+    return (lower_endpoint_matrix(metadata),)
 
 
 @lru_cache(maxsize=32)
@@ -251,47 +298,51 @@ def expansion_pullback(
     from equivariantx.ops.common.cuda.execution import launch
 
     from .expansion import adjoint_tile
+    from .layout import MIN_ORDER_EDGES, lower_order_pullback
 
     inputs = [x.contiguous() for x in inputs]
     from .score import lower_pullback
 
-    first, tail = adjoint_programs(metadata)
+    plans = adjoint_programs(metadata)
+    split_orders = False
     if all(t.dtype == torch.float32 for t in inputs):
-        first = lower_pullback(first)
-        if tail is not None:
-            tail = lower_pullback(tail)
-    outputs = tece_contraction_outputs(first, source, target, inputs)
+        plans = tuple(lower_pullback(plan) for plan in plans)
+        if source.dtype == target.dtype == torch.int64:
+            from .frame import lower_attention_seeds
+
+            plans = tuple(lower_attention_seeds(plan) for plan in plans)
+            split_orders = source.numel() >= MIN_ORDER_EDGES and (
+                torch.cuda.get_device_capability(source.device) == (12, 0)
+            )
+    outputs = tece_contraction_outputs(plans[0], source, target, inputs)
     for x in outputs:
         x.zero_()
     if outputs and source.numel():
         source, target = source.contiguous(), target.contiguous()
         rows = source.numel()
-        kept = inputs[-1].shape[0] if tail is not None else rows
-        if kept == rows:
-            launch(
-                first,
-                inputs,
-                source,
-                target,
-                outputs,
-                BACKWARD_TILE_SIZE,
-                tile_class=adjoint_tile(first),
-            )
-        else:
-            for begin, end, plan in ((0, kept, first), (kept, rows, tail)):
-                if begin == end:
-                    continue
+        bounds = (0, *(inputs[-i].shape[0] for i in range(1, len(plans))), rows)
+        for begin, end, plan in zip(bounds, bounds[1:], plans):
+            if begin == end:
+                continue
+            if split_orders and end - begin >= MIN_ORDER_EDGES:
+                plan = lower_order_pullback(plan)
+            if begin == 0 and end == rows:
+                args, src, dst, out = inputs, source, target, outputs
+            else:
                 ids, flags = edge_slots(plan)
                 section = slice(begin, end)
-                launch(
-                    plan,
-                    [t[section] if i in ids else t for i, t in enumerate(inputs)],
-                    source[section],
-                    target[section],
-                    [t[section] if flag else t for t, flag in zip(outputs, flags)],
-                    BACKWARD_TILE_SIZE,
-                    tile_class=adjoint_tile(plan),
-                )
+                src, dst = source[section], target[section]
+                args = [t[section] if i in ids else t for i, t in enumerate(inputs)]
+                out = [t[section] if flag else t for t, flag in zip(outputs, flags)]
+            launch(
+                plan,
+                args,
+                src,
+                dst,
+                out,
+                BACKWARD_TILE_SIZE,
+                tile_class=adjoint_tile(plan),
+            )
     return outputs
 
 
@@ -322,7 +373,7 @@ def saved_interaction(
 
     inputs = [x.contiguous() for x in inputs]
     source, target = source.contiguous(), target.contiguous()
-    limit, metadata = primal_program(metadata)
+    limits, metadata = primal_program(metadata)
     base = base_program(metadata, inputs)
     if all(t.dtype == torch.float32 for t in inputs):
         base = lower_primal(base)
@@ -330,11 +381,15 @@ def saved_interaction(
     ids = saved_nodes(base)
     result, denominator, maximum = tece_outputs(metadata, source, target, inputs)
     rows = source.numel()
-    capacity = (rows + EDGE_TILE - 1) // EDGE_TILE * EDGE_TILE
-    kept = rows if limit is None else min(rows, limit)
-    retained = capacity if limit is None else min(capacity, limit)
-    saved = [inputs[0].new_empty((capacity, nodes[score][1]))[:rows]]
-    saved += [inputs[0].new_empty((retained, nodes[i][1]))[:kept] for i in ids[1:]]
+    capacity = saved_capacity(rows)
+    capacities = (capacity,) + (
+        (capacity, capacity)
+        if limits is None
+        else tuple(min(capacity, n) for n in limits)
+    )
+    saved = [
+        inputs[0].new_empty((n, nodes[i][1]))[:rows] for n, i in zip(capacities, ids)
+    ]
     result.zero_()
     if not rows:
         denominator.fill_(eps)
@@ -350,40 +405,62 @@ def saved_interaction(
         tile = score_tile(score_plan, inputs, source, target, begin, end, shared)
         saved[0][begin:end].copy_(tile.value(score))
         del tile
+    shared.pop("rotary_node_projections", None)
     scale = normalized_exp_forward(
         saved[0], inputs[4], target, result.shape[0], eps, denominator, maximum
     )
     scale.mul_(inputs[4].square())
     joint = inputs[0].dtype == torch.float32
-    plan = value_plan(base, joint)
-    tile_class = value_tile(base, joint)
+    direct = (
+        joint
+        and target.dtype == torch.int64
+        and not torch.are_deterministic_algorithms_enabled()
+    )
+    output = result.flatten(1)
+    schedules = {}
     for begin in range(0, rows, EDGE_TILE):
         end = min(begin + EDGE_TILE, rows)
+        count = 1 + (begin < capacities[1]) + (begin < capacities[2])
+        if count not in schedules:
+            schedules[count] = (
+                value_plan(base, joint, count),
+                value_tile(base, joint, count),
+            )
+        plan, tile_class = schedules[count]
         tile = tile_class(plan, inputs, source, target, begin, end, shared)
-        if begin < kept:
-            count = min(end, kept) - begin
-            for i, tensor in zip(ids[1:], saved[1:]):
-                tensor[begin : begin + count].copy_(tile.value(i)[:count])
-                tile.release("value", i)
-        message = tile.value(value)
-        reduce_messages(
-            message, tile.target, result.flatten(1), scale[begin:end], channels
-        )
-        del message, tile
+        for i, tensor in zip(ids[1:count], saved[1:count]):
+            dest = tensor[begin:end]
+            value_out = tile.value(i, dest if dest.shape[0] == end - begin else None)
+            if value_out is not dest:
+                dest.copy_(value_out[: dest.shape[0]])
+            del value_out
+            tile.release("value", i)
+        weight = scale[begin:end]
+        if not (
+            direct
+            and hasattr(tile, "reduce_output")
+            and tile.reduce_output(value, weight, output)
+        ):
+            reduce_messages(tile.value(value), tile.target, output, weight, channels)
+        del tile
     return [result, denominator, maximum, *saved]
 
 
 @saved_interaction.register_fake
 def saved_outputs(metadata, source, target, inputs):
-    limit, metadata = primal_program(metadata)
+    limits, metadata = primal_program(metadata)
     base = base_program(metadata, inputs)
     rows = source.shape[0]
-    kept = rows if limit is None else torch.sym_min(rows, limit)
+    sizes = (rows,) + (
+        (rows, rows)
+        if limits is None
+        else tuple(torch.sym_min(rows, n) for n in limits)
+    )
     return [
         *tece_outputs(metadata, source, target, inputs),
         *(
-            inputs[0].new_empty((rows if j == 0 else kept, base[0][i][1]))
-            for j, i in enumerate(saved_nodes(base))
+            inputs[0].new_empty((n, base[0][i][1]))
+            for n, i in zip(sizes, saved_nodes(base))
         ),
     ]
 
@@ -413,7 +490,7 @@ def backward(ctx, grads):
     if active:
         from .expansion import lower_expansion
 
-        limit, description = primal_program(ctx.kernel_metadata)
+        limits, description = primal_program(ctx.kernel_metadata)
         base = base_program(description, values)
         args = [*values, result, denominator, maximum, grad_result, grad_denominator]
         joint = (
@@ -422,10 +499,17 @@ def backward(ctx, grads):
         )
         metadata = saved_adjoint(base, active, len(args), joint)
         slots = sorted({slot for _, slot, _ in parse_metadata(metadata)[1]})
-        if limit is not None:
-            tail = saved_adjoint(base, active, len(args), joint, score_only=True)
-            metadata = compact_metadata(repr((metadata, tail)))
-        operator = expansion_pullback if joint or limit is not None else contraction
+        if limits is not None:
+            counts = (2, 1) if limits[0] != limits[1] else (1,)
+            plans = (
+                metadata,
+                *(
+                    saved_adjoint(base, active, len(args), joint, count=n)
+                    for n in counts
+                ),
+            )
+            metadata = compact_metadata(repr(plans))
+        operator = expansion_pullback if joint or limits is not None else contraction
         for slot, grad in zip(
             slots, operator(metadata, source, target, [*args, *primals])
         ):

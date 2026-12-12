@@ -60,21 +60,21 @@ def project(
     h, d = radial_heads(p, feats, st, tt)
     z = x.new_zeros(shape.shape)
     torch.addmm(p.projection_bias, h[:k], p.projection, out=cache[:k])
+    contract_direct(
+        meta,
+        src[:k],
+        dst[:k],
+        [((4,), (x, cache[:k], cache[:0], y[:k], z), (z,), False)],
+        input_order=True,
+    )
     scratch = x.new_empty((min(TILE, n - k), p.projection.shape[1]))
-    for lo, hi in ((0, k), (k, n)):
-        for start in range(lo, hi, TILE):
-            sl = slice(start, min(start + TILE, hi))
-            if start < k:
-                rows = cache[sl]
-            else:
-                rows = scratch[: sl.stop - start]
-                torch.addmm(p.projection_bias, h[sl], p.projection, out=rows)
-            contract_direct(
-                meta,
-                src[sl],
-                dst[sl],
-                [((4,), (x, rows, rows[:0], y[sl], z), (z,), False)],
-            )
+    for start in range(k, n, TILE):
+        sl = slice(start, min(start + TILE, n))
+        rows = scratch[: sl.stop - start]
+        torch.addmm(p.projection_bias, h[sl], p.projection, out=rows)
+        contract_direct(
+            meta, src[sl], dst[sl], [((4,), (x, rows, rows[:0], y[sl], z), (z,), False)]
+        )
     return z, d, cache
 
 
