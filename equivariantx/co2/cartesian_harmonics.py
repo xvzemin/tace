@@ -89,8 +89,7 @@ class CartesianHarmonics(torch.nn.Module):
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse)
         _, scales = torch_kernel.layout(self.orders, self.normalization)
-        if hasattr(self, "harmonic_scales"):
-            self.harmonic_scales = self.harmonic_scales.new_tensor(scales)
+        self.harmonic_scales = self.harmonic_scales.new_tensor(scales)
         return self
 
     def forward(self, vectors):
@@ -98,7 +97,7 @@ class CartesianHarmonics(torch.nn.Module):
         validate_module_precision(self, (vectors,))
         if vectors.ndim < 1 or vectors.shape[-1] != 2:
             raise ValueError("Vectors must have trailing dimension two.")
-        if getattr(self, "backend", "torch") == "cuda" and vectors.is_cuda:
+        if self.backend == "cuda" and vectors.is_cuda:
             from ..ops.cuda.co2 import cartesian_harmonics as cuda_kernel
 
             return cuda_kernel.evaluate(self, vectors)

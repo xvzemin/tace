@@ -82,8 +82,6 @@ def sparse_product(module, name, features, direction, operation):
 
 def evaluate(module, features, vectors, method, operation):
     """Keep generator actions sparse throughout the angular recurrence."""
-    if not hasattr(module, "generator_indices"):
-        return reference(module, features, vectors, method)
     direction = vectors / vectors.norm(dim=-1, keepdim=True)
     harmonic = module.harmonics(direction)
 

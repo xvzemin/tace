@@ -75,7 +75,7 @@ def test_exact_sparse_harmonics(monkeypatch, backend, normalize, normalization):
 
 
 @pytest.mark.parametrize("backend", ["torch", "cuda"])
-def test_compiled_and_legacy_state(backend):
+def test_compiled_harmonics(backend):
     from equivariantx.ops.torch.co2.cartesian_harmonics import reference
 
     layer = co2.CartesianHarmonics([0, 1, 2, 3], True, backend=backend).to(
@@ -92,6 +92,5 @@ def test_compiled_and_legacy_state(backend):
             atol=2e-11,
             rtol=2e-11,
         )
-    del layer.harmonic_indices, layer.harmonic_scales, layer.backend
     layer = layer.float().double()
-    torch.testing.assert_close(layer(x), reference(layer, x), atol=0, rtol=0)
+    torch.testing.assert_close(layer(x), reference(layer, x), atol=2e-11, rtol=2e-11)

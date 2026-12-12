@@ -171,10 +171,3 @@ def test_detracer_retained_storage():
     for rank in (6, 8):
         module = co2.PlanarDetracer(rank, dtype=torch.float64)
         assert sum(value.numel() for value in module.buffers()) < 4 * 3**rank * rank**2
-    legacy = co2.PlanarDetracer(2, dtype=torch.float64)
-    legacy.identity = torch.eye(9, dtype=torch.float64)
-    plane = torch.diag(torch.tensor([1.0, 0.0, 1.0], dtype=torch.float64))
-    torch.testing.assert_close(
-        legacy.matrix(plane),
-        co2.PlanarDetracer(2, dtype=torch.float64).matrix(plane),
-    )

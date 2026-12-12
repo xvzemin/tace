@@ -140,35 +140,13 @@ class Linear(CartesianLinear):
         self.register_buffer("input_index", index, persistent=False)
         self.register_buffer("input_inverse", index.argsort(), persistent=False)
         self.group_widths = repr(tuple(s.stop - s.start for s in self.input_sections))
-        self.set_reference(indices)
+        self.register_buffer(
+            "input_expansion", indices.to(index).clone(), persistent=False
+        )
+        self.set_reference_bases()
 
-    def set_reference(self, indices=None):
-        """Retain ordinary Cartesian coordinates, including older cached modules."""
-        if indices is None and not hasattr(self, "input_expansion"):
-            indices = torch.zeros(self.irreps_in.dim, dtype=torch.long, device="cpu")
-            packed = self.input_index.detach().cpu()
-            for i, (dest, dim, count, mul_out) in enumerate(self.compact_groups):
-                rows = packed[self.input_sections[i]].reshape(dim, count).T
-                section = self.weight_sections[i]
-                offsets = getattr(self, f"weight_index_{i}").detach().cpu()
-                offsets = (
-                    offsets * mul_out if self.weight_rows[i] else offsets[::mul_out]
-                ) + section.start
-                expansion = self.expansions[i][1]
-                for row, offset in zip(rows, offsets.tolist()):
-                    for ins, path in self.groups[dest]:
-                        if ins.i_in >= 0 and path.start <= offset < path.stop:
-                            width = self.irreps_in[ins.i_in].ir.dim
-                            channel = (offset - path.start) // mul_out
-                            start = self.slices_in[ins.i_in].start + channel * width
-                            indices[start : start + width] = row[list(expansion)]
-                            break
-        if indices is not None:
-            self.register_buffer(
-                "input_expansion",
-                indices.to(self.input_index).clone(),
-                persistent=False,
-            )
+    def set_reference_bases(self):
+        """Build the Cartesian reference matrices at the module dtype and device."""
         degrees = {self.cartesian_out[dest].ir.l for dest, *_ in self.compact_groups}
         for degree in sorted(degrees):
             self.register_buffer(
@@ -176,11 +154,6 @@ class Linear(CartesianLinear):
                 path_matrix(degree).to(self.bias).clone(),
                 persistent=False,
             )
-
-    def __setstate__(self, state):
-        super().__setstate__(state)
-        if not hasattr(self, "input_expansion"):
-            self.set_reference()
 
     def forward(self, features, weight=None, bias=None):
         """Apply channel weights and irreducible projection to compact coordinates."""
@@ -222,5 +195,5 @@ class Linear(CartesianLinear):
                 .unsqueeze(-1)
                 .to(self._buffers[name])
             )
-        self.set_reference()
+        self.set_reference_bases()
         return self

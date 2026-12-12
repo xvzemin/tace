@@ -123,7 +123,7 @@ class CartesianHarmonics(torch.nn.Module):
         validate_module_precision(self, (vectors,))
         if vectors.shape[-1] != 3:
             raise ValueError("Input vectors must have three Cartesian entries.")
-        if getattr(self, "backend", "torch") == "cuda" and vectors.is_cuda:
+        if self.backend == "cuda" and vectors.is_cuda:
             from ..ops.cuda.co3 import cartesian_harmonics as cuda_kernel
 
             return cuda_kernel.evaluate(self, vectors)

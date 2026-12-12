@@ -70,7 +70,6 @@ def test_portable_export_does_not_change_source(tmp_path, monkeypatch, basis):
 
 
 def test_rank_local_keeps_custom_siblings_and_only_lowers_known_nodes(monkeypatch):
-    from atomfuse.models.tace import plan
     from atomfuse.tests.test_tace_plan import CustomProduct
     from tace.models.spherical.inter import O3CgtpInteraction
 
@@ -96,9 +95,6 @@ def test_rank_local_keeps_custom_siblings_and_only_lowers_known_nodes(monkeypatc
     protected = ("interactions.0", "interactions.1", "products.2")
     untouched = {key: rep.get_submodule(key) for key in protected}
     rejected = rep.interactions[1].rejector
-    reported = plan(model, task="inference", backend="torch", regional_only=True)
-    regions = {r.path: r for r in reported.regions}
-    assert all(regions[p].lower is None for p in protected)
     assert lower_rank_local(model, "torch") == (
         "interactions.2",
         "products.0",

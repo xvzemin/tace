@@ -14,7 +14,7 @@ from .restriction import Restriction, restriction_matrix, restriction_scale
 
 def execution(module, features):
     """Resolve the frame backend without importing native kernels on CPU."""
-    if getattr(module, "backend", "torch") == "cuda" and features.is_cuda:
+    if module.backend == "cuda" and features.is_cuda:
         from ..ops.cuda.co2 import local_frame as cuda_kernel
 
         return cuda_kernel

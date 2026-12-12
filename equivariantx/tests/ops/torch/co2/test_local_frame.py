@@ -261,26 +261,11 @@ def test_matrix_five_derivatives_and_forward_ad(inverse, nodes):
         )
 
 
-def test_empty_irreps_and_legacy_object(tmp_path):
+def test_empty_irreps():
     empty = co2.LocalFrame("").double()
     for inverse in (False, True):
         values = inputs(empty, inverse, (1,), (3,))
         torch.testing.assert_close(capture(empty, inverse, values)(*values), values[0])
-    layer = co2.LocalFrame("64x0e+64x3e", mmax=1).double()
-    del layer.backend
-    path = tmp_path / "old-frame.pt"
-    torch.save(layer, path)
-    restored = torch.load(path, weights_only=False)
-    for inverse in (False, True):
-        values = inputs(restored, inverse, (1,), (3,))
-        graph = capture(restored, inverse, values)
-        torch.testing.assert_close(
-            graph(*values),
-            reference(restored, inverse, *values),
-            atol=3e-10,
-            rtol=3e-10,
-        )
-    assert not hasattr(restored, "backend")
 
 
 @pytest.mark.parametrize("inverse", [False, True])

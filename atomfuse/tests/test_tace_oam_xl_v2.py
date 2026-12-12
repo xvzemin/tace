@@ -1855,7 +1855,10 @@ def test_reject_reduced_inputs_and_intermediates(dtype):
         validate_graph(graph)
 
 
-def test_allow_data_precision_but_reject_autocast():
+def test_model_precision_policy():
+    require_unscaled(0, "radial_scale")
+    with pytest.raises(ValueError, match="removed"):
+        require_unscaled(1, "radial_scale")
     data = {
         "positions": torch.ones(4, 3, dtype=torch.float64),
         "features": torch.ones(4, 5),
@@ -1882,13 +1885,7 @@ def test_old_reduced_options_fail(key, value):
         validate_environment({key: value})
 
 
-def test_zero_legacy_arguments_and_extension_cache(monkeypatch):
-    validate_environment(
-        {"EQX_XL_RADIAL_HALF_SCALE": "0", "EQX_XL_MATRIX_PRECISION": "off"}
-    )
-    require_unscaled(0, "radial_scale")
-    with pytest.raises(ValueError, match="removed"):
-        require_unscaled(1, "radial_scale")
+def test_graph_extension_cache(monkeypatch):
     from atomfuse.models.tace.tace_oam_xl_v2 import extensions
 
     monkeypatch.setattr(extensions, "GRAPH_EXTENSIONS", {})

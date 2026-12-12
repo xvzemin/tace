@@ -14,7 +14,7 @@ from ..ops.torch.co2 import spherical as torch_kernel
 
 
 def execution(module, features):
-    if getattr(module, "backend", "torch") == "cuda" and features.is_cuda:
+    if module.backend == "cuda" and features.is_cuda:
         from ..ops.cuda.co2 import spherical as cuda_kernel
 
         return cuda_kernel

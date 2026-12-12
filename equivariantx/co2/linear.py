@@ -172,7 +172,7 @@ class Linear(LinearWeights, torch.nn.Module):
             bias = self.bias if self.bias_numel else features.new_empty(0)
         if weight.shape[-1] != self.weight_numel or bias.shape[-1] != self.bias_numel:
             raise ValueError("Weight or bias size does not match the instructions.")
-        if getattr(self, "backend", "torch") == "cuda" and features.is_cuda:
+        if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co2 import linear as cuda_kernel
 
             return cuda_kernel.linear(self, features, weight, bias)
@@ -286,7 +286,7 @@ class UuLinear(torch.nn.Module):
             or weight.shape[-1] != self.weight_numel
         ):
             raise ValueError("Incorrect feature or weight dimension.")
-        if getattr(self, "backend", "torch") == "cuda" and features.is_cuda:
+        if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co2 import linear as cuda_kernel
 
             return cuda_kernel.uu_linear(self, features, weight)

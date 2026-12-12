@@ -1,6 +1,5 @@
 """Exact high-rank Cartesian polynomials and their complete derivative paths."""
 
-import io
 from fractions import Fraction
 
 import pytest
@@ -207,7 +206,7 @@ def test_capture_policy_and_shared_degrees(monkeypatch):
 
 
 @pytest.mark.parametrize("normalization", ["norm", "component", "integral"])
-def test_dtype_and_legacy_pickle(normalization):
+def test_dtype_and_nonpersistent_polynomials(normalization):
     layer = co3.CartesianHarmonics([4, 6, 4], True, normalization)
     expected = {
         degree: kernel.polynomial_matrix(degree, normalization).clone()
@@ -219,17 +218,9 @@ def test_dtype_and_legacy_pickle(normalization):
             getattr(layer, f"polynomial_{degree}"), expected[degree], atol=0, rtol=0
         )
     assert not any("polynomial" in name for name in layer.state_dict())
-    for degree in (4, 6):
-        delattr(layer, f"polynomial_{degree}")
-    stream = io.BytesIO()
-    torch.save(layer, stream)
-    stream.seek(0)
-    legacy = torch.load(stream, weights_only=False)
-    legacy.float().double()
-    assert not hasattr(legacy, "polynomial_4") and not hasattr(legacy, "polynomial_6")
     value = torch.randn(3, 3, dtype=torch.float64)
-    graph = make_fx(legacy)(value)
-    close((graph(value),), (kernel.reference(legacy, value),), value.dtype)
+    graph = make_fx(layer)(value)
+    close((graph(value),), (kernel.reference(layer, value),), value.dtype)
 
 
 def test_public_dynamo_graph():

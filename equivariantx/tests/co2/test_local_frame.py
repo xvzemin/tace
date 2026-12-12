@@ -286,5 +286,3 @@ def test_backend_derivatives(backend, method, double_precision, monkeypatch):
     expected = torch.func.jvp(reference.to_global, (local, rotation), tangent)
     monkeypatch.setattr(config, "TORCH_REFERENCE", False)
     torch.testing.assert_close(actual, expected, atol=3e-10, rtol=3e-10)
-    del module.backend
-    torch.testing.assert_close(module(x, rotation), reference(x, rotation))

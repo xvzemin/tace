@@ -1,7 +1,6 @@
 """Test channel mixing in Cartesian convolution layouts."""
 
 import os
-import pickle
 import subprocess
 import sys
 
@@ -563,31 +562,6 @@ def test_compact_reference_independent(
             sum((g * d).sum() for g, d in zip(result, directions))
             for result in gradients
         ]
-
-
-@pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("output_basis", ["spherical", "cartesian"])
-def test_compact_reference_legacy(output_basis, mixed, monkeypatch):
-    module, full, indices = compact_reference_modules(output_basis, mixed=mixed)
-    original = module.input_expansion.clone()
-    del module._buffers["input_expansion"]
-    for name in tuple(module._buffers):
-        if name.startswith("reference_basis_"):
-            del module._buffers[name]
-    restored = pickle.loads(pickle.dumps(module)).float().double()
-    torch.testing.assert_close(restored.input_expansion, original)
-    values = (
-        torch.randn(3, restored.input_dim, dtype=torch.float64),
-        torch.randn(restored.weight_numel, dtype=torch.float64),
-        torch.randn(restored.bias_numel, dtype=torch.float64),
-    )
-    monkeypatch.setattr(config, "TORCH_REFERENCE", True)
-    torch.testing.assert_close(
-        restored(*values),
-        full(values[0][..., indices], *values[1:]),
-        atol=2e-12,
-        rtol=2e-12,
-    )
 
 
 def test_compact_reference_empty_and_broadcast(monkeypatch):

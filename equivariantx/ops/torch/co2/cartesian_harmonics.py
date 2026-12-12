@@ -51,11 +51,7 @@ def reference(module, vectors):
 
 def evaluate(module, vectors):
     """Expand compact harmonics with signed column selection, avoiding GEMM."""
-    if (
-        config.TORCH_REFERENCE
-        or not config.TORCH_PLANAR_HARMONICS
-        or not hasattr(module, "harmonic_indices")
-    ):
+    if config.TORCH_REFERENCE or not config.TORCH_PLANAR_HARMONICS:
         return reference(module, vectors)
     values = circular_harmonics.evaluate(
         vectors, max(module.orders, default=0), module.normalize

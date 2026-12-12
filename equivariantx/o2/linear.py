@@ -273,7 +273,7 @@ class Linear(LinearWeights, torch.nn.Module):
                 "Linear feature, weight, and bias batch dimensions do not broadcast."
             ) from error
 
-        if getattr(self, "backend", "torch") == "cuda" and features.is_cuda:
+        if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o2 import linear as cuda_kernel
 
             return cuda_kernel.linear(self, features, weight, bias, leading_shape)
@@ -458,7 +458,7 @@ class UuLinear(torch.nn.Module):
             raise ValueError(f"UuLinear features must end in {self.irreps_in.dim}.")
         if weight.ndim < 1 or weight.size(-1) != self.weight_numel:
             raise ValueError(f"UuLinear weights must end in {self.weight_numel}.")
-        if getattr(self, "backend", "torch") == "cuda" and features.is_cuda:
+        if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o2 import linear as cuda_kernel
 
             return cuda_kernel.uu_linear(self, features, weight)

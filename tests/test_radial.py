@@ -1,4 +1,4 @@
-"""Spherical Bessel values, derivatives and radial normalization."""
+"""Radial bases, covalent radii and cutoff derivatives."""
 
 import math
 from decimal import Decimal, localcontext
@@ -10,6 +10,7 @@ from ase.data import covalent_radii
 
 from equivariantx.nn import SphericalBesselBasis
 from equivariantx.nn.bessel import compute_jn_zeros
+from tace.models.physical_prior import get_covalent_radii
 from tace.models.radial import (
     AgnesiTransform,
     AttenuationTransform,
@@ -25,6 +26,45 @@ from tace.models.radial import (
 )
 
 pytestmark = pytest.mark.usefixtures("double_precision")
+
+
+def test_ase_radius_defaults():
+    from tace.dataset.element import ATOMIC_COVALENT_RADII
+
+    np.testing.assert_array_equal(get_covalent_radii(), covalent_radii)
+    np.testing.assert_array_equal(ATOMIC_COVALENT_RADII, covalent_radii)
+
+
+def test_pyykko_radius_indices_and_scaling():
+    radii = get_covalent_radii("pyykko")
+    assert radii.shape == (119,)
+    np.testing.assert_array_equal(
+        radii[[1, 2, 3, 6, 8, 26, 118]], [0.32, 0.46, 1.33, 0.75, 0.63, 1.16, 1.57]
+    )
+    np.testing.assert_allclose(
+        get_covalent_radii("pyykko", 1.1), radii * 1.1, rtol=0, atol=1e-15
+    )
+    np.testing.assert_array_equal(
+        get_covalent_radii("pyykko", 1.234567)[1:4], [0.3951, 0.5679, 1.6420]
+    )
+    radii[:] = 0
+    assert get_covalent_radii("pyykko")[2] == 0.46
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"type": "unknown"},
+        {"type": None},
+        {"scale": 0},
+        {"scale": -1},
+        {"scale": True},
+        {"scale": float("inf")},
+    ],
+)
+def test_invalid_radius_selection(options):
+    with pytest.raises(ValueError, match="covalent_radii"):
+        get_covalent_radii(**options)
 
 
 @pytest.mark.parametrize(
@@ -306,17 +346,20 @@ def test_cutoff_broadcast_and_derivatives(cutoff_cls):
     torch.testing.assert_close(tangent, expected_tangent)
 
 
-@pytest.mark.parametrize("cutoff_cls", [C2PolynomialCutoff, C3PolynomialCutoff])
+@pytest.mark.parametrize(
+    "cutoff_cls,order", [(C2PolynomialCutoff, 3), (C3PolynomialCutoff, 4)]
+)
 @pytest.mark.parametrize("p", [1, 2, 5, 6, 50])
-def test_polynomial_cutoff_legacy_agreement(cutoff_cls, p):
+def test_polynomial_cutoff_derivatives(cutoff_cls, order, p):
     module = cutoff_cls(6.0, p)
     r = torch.linspace(0.01, 5.7, 19, requires_grad=True)
-    actual = module(r)
-    expected = module.legacy_forward(r)
-    torch.testing.assert_close(actual, module.calculate_envelope(r, module.cutoff, p))
-    for order in range(4):
+    x = r / module.cutoff
+    coefficient = -p * math.comb(p + order - 1, order - 1) / module.cutoff
+    expected = coefficient * x.pow(p - 1) * (1 - x).pow(order - 1)
+    actual = torch.autograd.grad(module(r).sum(), r, create_graph=True)[0]
+    for derivative in range(1, 4):
         torch.testing.assert_close(actual, expected, atol=2e-10, rtol=2e-10)
-        if order < 3:
+        if derivative < 3:
             actual = torch.autograd.grad(actual.sum(), r, create_graph=True)[0]
             expected = torch.autograd.grad(expected.sum(), r, create_graph=True)[0]
 

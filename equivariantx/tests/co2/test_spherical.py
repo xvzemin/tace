@@ -247,7 +247,7 @@ def test_sparse_coupling_derivatives(
     assert layer(x[:0], v[:0]).shape == (0, 3, 2 * degrees[2] + 1)
 
 
-def test_sparse_coupling_mixed_modes_and_legacy(monkeypatch, double_precision):
+def test_sparse_coupling_mixed_modes(monkeypatch, double_precision):
     from equivariantx.ops import config
     from equivariantx.ops.torch.co2.spherical import reference
 
@@ -275,8 +275,6 @@ def test_sparse_coupling_mixed_modes_and_legacy(monkeypatch, double_precision):
         atol=2e-9,
         rtol=2e-9,
     )
-    del layer.generator_indices
-    torch.testing.assert_close(layer(x, v), oracle(x, v))
     layer.float().double()
     assert layer.generator_indices.dtype == torch.long
     torch.testing.assert_close(layer(x, v), oracle(x, v), atol=2e-11, rtol=2e-11)

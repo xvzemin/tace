@@ -488,7 +488,12 @@ def diagonal_force_loss(function, x, y, weight):
     return output, *forces, torch.autograd.grad(loss, weight)[0]
 
 
-def check_diagonal_product(space, shared, dtype, nodes, mode, monkeypatch):
+@pytest.mark.parametrize("space", ["o2", "co2"])
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("nodes", [0, 7])
+@pytest.mark.parametrize("mode", ["independent", "self", "frozen_left"])
+def test_diagonal_product(space, shared, dtype, nodes, mode, monkeypatch):
     from equivariantx.ops import config
 
     monkeypatch.setattr(config, "TORCH_CHANNEL_SLICES", True)
@@ -505,7 +510,8 @@ def check_diagonal_product(space, shared, dtype, nodes, mode, monkeypatch):
     assert_gradient_is_independent(actual, values)
 
 
-def check_diagonal_transforms(space, monkeypatch):
+@pytest.mark.parametrize("space", ["o2", "co2"])
+def test_diagonal_transforms(space, monkeypatch):
     from equivariantx.ops import config
     from equivariantx.tests.utils.testing import check_forward_ad
 
@@ -544,7 +550,9 @@ def check_diagonal_transforms(space, monkeypatch):
     )
 
 
-def check_diagonal_broadcast(space, shared, monkeypatch):
+@pytest.mark.parametrize("space", ["o2", "co2"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_diagonal_broadcast(space, shared, monkeypatch):
     from equivariantx.ops import config
 
     monkeypatch.setattr(config, "CHANNEL_SLICES_MIN_WIDTH", 3)
@@ -559,7 +567,8 @@ def check_diagonal_broadcast(space, shared, monkeypatch):
     assert_gradient_is_independent(actual, (x, y, weight))
 
 
-def check_diagonal_boundaries(space, monkeypatch):
+@pytest.mark.parametrize("space", ["o2", "co2"])
+def test_diagonal_boundaries(space, monkeypatch):
     from equivariantx import co2, o2
     from equivariantx.ops import config
     from equivariantx.ops.common.torch import channel_product
@@ -649,7 +658,9 @@ def test_cpu_slice_required_masks(nodes, mask):
         mask = tuple(value.requires_grad for value in operands)
 
 
-def check_diagonal_dynamic(space, shared, monkeypatch):
+@pytest.mark.parametrize("space", ["o2", "co2"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_diagonal_dynamic(space, shared, monkeypatch):
     from torch.fx.experimental.dynamic_spec import (
         ParamsSpec,
         ShapesSpec,
@@ -710,3 +721,30 @@ def check_diagonal_dynamic(space, shared, monkeypatch):
                 *values[:2],
                 (values[-1] - 0.001 * expected[-1]).detach().requires_grad_(),
             )
+
+
+def test_small_shared_u1u(monkeypatch):
+    from equivariantx import o2
+    from equivariantx.ops.common.torch import channel_product
+
+    layer = o2.TensorProduct(
+        "1024x1m",
+        "1x1m",
+        "1024x2m",
+        [(0, 0, 0, "u1u", True)],
+        backend="torch",
+        internal_weights=False,
+        shared_weights=True,
+    ).double()
+    x = torch.randn(7, 2048, dtype=torch.float64)
+    y = torch.randn(7, 2, dtype=torch.float64)
+    weight = torch.randn(1024, dtype=torch.float64)
+
+    def reject(*args):
+        raise AssertionError("selected CPU slices")
+
+    monkeypatch.setattr(channel_product, "tensor_product", reject)
+    graph = make_fx(layer)(x, y, weight)
+    torch.testing.assert_close(graph(x, y, weight), layer(x, y, weight))
+    with pytest.raises(AssertionError, match="selected CPU slices"):
+        make_fx(layer)(x[:1], torch.randn(32, 2, dtype=torch.float64), weight)

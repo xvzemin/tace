@@ -34,10 +34,6 @@ def uu_linear(module, features, weight):
     from ...common.cuda.uu_linear import evaluate as channelwise
     from ...common.torch.uu_linear import supported as supported_channelwise
 
-    if (
-        hasattr(module, "uu_metadata")
-        and supported_channelwise(features, weight)
-        and (not forward_ad_active())
-    ):
+    if supported_channelwise(features, weight) and not forward_ad_active():
         return channelwise(module.uu_metadata, features, weight)
     return torch_kernel.uu_linear(module, features, weight)

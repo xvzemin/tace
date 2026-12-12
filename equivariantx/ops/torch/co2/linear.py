@@ -43,11 +43,7 @@ def linear(module, features, weight, bias):
 
 def uu_linear(module, features, weight):
     """Evaluate the declared UuLinear paths and output layout."""
-    if (
-        not config.TORCH_REFERENCE
-        and config.TORCH_UU_LINEAR
-        and hasattr(module, "uu_metadata")
-    ):
+    if not config.TORCH_REFERENCE and config.TORCH_UU_LINEAR:
         if config.TORCH_UU_ADJOINT:
             return channelwise.evaluate(module.uu_metadata, features, weight)
         if module.path_mode == "sum" and (

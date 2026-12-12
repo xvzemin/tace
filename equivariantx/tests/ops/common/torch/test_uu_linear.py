@@ -202,7 +202,7 @@ def test_dynamic_compile(monkeypatch, space, mode, backend, device):
 
 @pytest.mark.parametrize("space", ["o2", "co2"])
 @pytest.mark.parametrize("mode", ["sum", "expand"])
-def test_broadcast_legacy_and_empty(monkeypatch, space, mode, device):
+def test_broadcast_and_empty(monkeypatch, space, mode, device):
     monkeypatch.setattr(config, "TORCH_UU_LINEAR", True)
     monkeypatch.setattr(config, "TORCH_UU_ADJOINT", True)
     layer, inputs, reference = linear_case(space, mode, "cuda", device)
@@ -212,9 +212,6 @@ def test_broadcast_legacy_and_empty(monkeypatch, space, mode, device):
     torch.testing.assert_close(actual, expected, atol=3e-11, rtol=3e-11)
     gradients = [torch.autograd.grad(y.sin().sum(), inputs) for y in (actual, expected)]
     torch.testing.assert_close(*gradients, atol=3e-10, rtol=3e-10)
-    del layer.uu_metadata
-    del layer.backend
-    torch.testing.assert_close(layer(*inputs), reference(*inputs))
     for irreps_in, irreps_out in [("", "2x0e"), ("2x1m", "2x0e"), ("2x0e", "")]:
         if mode == "expand" and irreps_out:
             with pytest.raises(ValueError, match="multiplicities must be positive"):

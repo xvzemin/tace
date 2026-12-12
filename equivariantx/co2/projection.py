@@ -114,7 +114,7 @@ class PlaneProjector(torch.nn.Module):
         validate_module_precision(self, (tensor, plane))
         if tensor.shape[-1] != self.dim or plane.shape[-2:] != (3, 3):
             raise ValueError("Tensor or plane has an incorrect trailing shape.")
-        if getattr(self, "backend", "torch") == "cuda" and tensor.is_cuda:
+        if self.backend == "cuda" and tensor.is_cuda:
             from ..ops.cuda.co2 import projection as cuda_kernel
 
             return cuda_kernel.project(self, tensor, plane)
@@ -209,7 +209,7 @@ class PlanarDetracer(torch.nn.Module):
             raise ValueError("Tensor has an incorrect trailing size.")
         if plane.shape[-2:] != (3, 3):
             raise ValueError("Plane matrices must have trailing shape (3, 3).")
-        if getattr(self, "backend", "torch") == "cuda" and tensor.is_cuda:
+        if self.backend == "cuda" and tensor.is_cuda:
             from ..ops.cuda.co2 import projection as cuda_kernel
 
             return cuda_kernel.detrace(self, tensor, plane)

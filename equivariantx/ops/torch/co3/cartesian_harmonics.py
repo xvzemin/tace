@@ -173,11 +173,6 @@ def evaluate(module, vectors):
             config.TORCH_CARTESIAN_HARMONIC_POLYNOMIAL
             and vectors.device.type == "cpu"
             and module.lmax >= 4
-            and all(
-                hasattr(module, f"polynomial_{degree}")
-                for degree in set(degrees(module))
-                if degree >= 4
-            )
         ):
             return polynomial(module, vectors)
         return spherical(module, vectors)

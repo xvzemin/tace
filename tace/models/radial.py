@@ -141,33 +141,13 @@ class C2PolynomialCutoff(torch.nn.Module):
             polynomial = polynomial * x + (k + 1) * (k + 2) / 2
         return gap.pow(3) * polynomial
 
-    def legacy_forward(
-        self, x: torch.Tensor, cutoff: Union[torch.Tensor, None] = None
-    ) -> torch.Tensor:
-        if cutoff is None:
-            cutoff = self.cutoff
-        return self.legacy_calculate_envelope(x, cutoff, self.p.to(torch.int))
-
-    @staticmethod
-    def legacy_calculate_envelope(
-        r_ij: torch.Tensor, cutoff: torch.Tensor, p: torch.Tensor
-    ) -> torch.Tensor:
-        x = r_ij / cutoff
-        envelope = (
-            1.0
-            - ((p + 1.0) * (p + 2.0) / 2.0) * torch.pow(x, p)
-            + p * (p + 2.0) * torch.pow(x, p + 1)
-            - (p * (p + 1.0) / 2) * torch.pow(x, p + 2)
-        )
-        return envelope * (r_ij < cutoff)
-
     def __repr__(self):
         return f"{self.__class__.__name__}(p={self.p}, cutoff={self.cutoff})"
 
 
 class C3PolynomialCutoff(torch.nn.Module):
     """See https://arxiv.org/abs/2509.14961"""
-    
+
     def __init__(self, cutoff: float, p: int = 6):
         super().__init__()
         self.register_buffer("p", torch.tensor(p, dtype=torch.int))
@@ -192,34 +172,6 @@ class C3PolynomialCutoff(torch.nn.Module):
         for k in range(p - 1, -1, -1):
             polynomial = polynomial * x + (k + 1) * (k + 2) * (k + 3) / 6
         return gap.pow(4) * polynomial
-
-    def legacy_forward(
-        self, x: torch.Tensor, cutoff: Union[torch.Tensor, None] = None
-    ) -> torch.Tensor:
-        if cutoff is None:
-            cutoff = self.cutoff
-        return self.legacy_calculate_envelope(x, cutoff, self.p.to(torch.int))
-
-    @staticmethod
-    def legacy_calculate_envelope(
-        r_ij: torch.Tensor, cutoff: torch.Tensor, p: torch.Tensor
-    ) -> torch.Tensor:
-        x = r_ij / cutoff
-
-        a = -((p + 1.0) * (p + 2.0) * (p + 3.0) / 6.0)
-        b = p * (p + 2.0) * (p + 3.0) / 2.0
-        c = -(p * (p + 1.0) * (p + 3.0) / 2.0)
-        d = p * (p + 1.0) * (p + 2.0) / 6.0
-
-        envelope = (
-            1.0
-            + a * torch.pow(x, p)
-            + b * torch.pow(x, p + 1)
-            + c * torch.pow(x, p + 2)
-            + d * torch.pow(x, p + 3)
-        )
-
-        return envelope * (r_ij < cutoff)
 
     def __repr__(self):
         return f"{self.__class__.__name__}(p={self.p}, cutoff={self.cutoff})"
