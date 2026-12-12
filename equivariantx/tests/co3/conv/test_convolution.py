@@ -11,10 +11,10 @@ from equivariantx.tests.utils.convolution import assert_native_autograd
 
 
 @pytest.mark.parametrize("geometry", [False, True])
-@pytest.mark.parametrize("tiled", [False, True])
+@pytest.mark.parametrize("schedule", ["direct", "tiled", "partial"])
 @pytest.mark.parametrize("l2,degrees", [(2, (3, 4)), (1, (1, 2, 3))])
 def test_analytic_convolution_matches_edge_products(
-    geometry, tiled, l2, degrees, monkeypatch, double_precision
+    geometry, schedule, l2, degrees, monkeypatch, double_precision
 ):
     from equivariantx import co3
     from equivariantx.co3 import basis, cartesian_harmonics
@@ -84,7 +84,10 @@ def test_analytic_convolution_matches_edge_products(
         (polynomials, "symmetric_path_matrix"),
     ):
         monkeypatch.setattr(owner, name, forbidden)
-    if tiled:
+    if schedule == "partial":
+        monkeypatch.setattr(ictp, "EDGE_TERMS", 12)
+        monkeypatch.setattr(ictp, "TRACE_TERMS", 270)
+    elif schedule == "tiled":
         monkeypatch.setattr(ictp, "EDGE_TERMS", 0)
         monkeypatch.setattr(ictp, "EDGE_WORKSPACE_BYTES", 1)
     for backend, ordinary in [("torch", True), ("torch", False), ("cuda", False)]:
@@ -94,7 +97,12 @@ def test_analytic_convolution_matches_edge_products(
         tp = co3.ictp.TensorProduct(*args, **kwargs, backend=backend).to(device)
         layer = eqx.co3.CartesianTensorProductConv(tp, backend=backend).to(device)
         assert isinstance(layer.projector, torch.nn.Identity)
-        assert layer.analytic_literal == (not tiled)
+        assert layer.analytic_literal == (schedule == "direct")
+        if schedule == "partial" and backend == "cuda":
+            if l2 == 1:
+                assert layer.paths and layer.raw_residual
+            else:
+                assert layer.pack_harmonics is not None and layer.harmonic_residual
         per_edge = layer(
             x,
             None if geometry else attrs,
@@ -136,6 +144,45 @@ def test_analytic_convolution_matches_edge_products(
             result, (coords, vectors, weights), seed, retain_graph=True
         )
         torch.testing.assert_close(grad, expected_grad, atol=2e-10, rtol=2e-10)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+@pytest.mark.parametrize("symmetric", [False, True])
+def test_analytic_grouped_traces(symmetric, double_precision):
+    """Check mixed direct, epsilon and trace paths with independent input entries."""
+    args = (
+        "2x4e",
+        "1o+3o",
+        "2x3o+2x4o",
+        [(0, j, k, "uvu", True) for j in range(2) for k in range(2)],
+    )
+    layers = []
+    for backend in ("torch", "cuda"):
+        tp = eqx.co3.ictp.TensorProduct(
+            *args, backend=backend, internal_weights=False, shared_weights=False
+        )
+        layers.append(
+            eqx.co3.CartesianTensorProductConv(
+                tp, backend=backend, symmetric_inputs=symmetric, layout="ir_mul"
+            ).cuda()
+        )
+    assert layers[1].pack_harmonics is not None
+    idx = torch.tensor([[0, 1, 2, 2], [2, 0, 0, 1]], device="cuda")
+    x, v, r, p = inputs = tuple(
+        torch.randn(*s, device="cuda", requires_grad=True)
+        for s in ((3, 162), (4, 3), (4, 2), (2, tp.weight_numel))
+    )
+    values = [layer(x, None, r, p, idx, vectors=v) for layer in layers]
+    torch.testing.assert_close(*values, atol=1e-10, rtol=1e-10)
+    vec = torch.randn_like(values[0])
+    losses = [(a * vec).sum() for a in values]
+    for _ in range(3):
+        grads = [
+            torch.autograd.grad(loss, inputs, create_graph=True) for loss in losses
+        ]
+        torch.testing.assert_close(*grads, atol=1e-9, rtol=1e-9)
+        tangents = tuple(torch.randn_like(t) for t in inputs)
+        losses = [sum((a * b).sum() for a, b in zip(g, tangents)) for g in grads]
 
 
 @pytest.mark.parametrize("degree", [3, 4, 6])
@@ -568,11 +615,16 @@ def test_cartesian_reference_independent(
 
 
 @pytest.mark.parametrize(
-    "route,device,factored",
-    [("ictd", "cpu", False), ("ictp", "cuda", False), ("ictp", "cuda", True)],
+    "route,device,mode",
+    [
+        ("ictd", "cpu", "direct"),
+        ("ictp", "cuda", "direct"),
+        ("ictp", "cuda", "factored"),
+        ("ictp", "cuda", "grouped"),
+    ],
 )
 def test_cartesian_reference_dynamic_aoti(
-    route, device, factored, tmp_path, double_precision, monkeypatch
+    route, device, mode, tmp_path, double_precision, monkeypatch
 ):
     import subprocess
     import sys
@@ -591,8 +643,8 @@ def test_cartesian_reference_dynamic_aoti(
 
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
-    if factored:
-        monkeypatch.setattr(ictp, "EDGE_TERMS", 0)
+    if mode != "direct":
+        monkeypatch.setattr(ictp, "EDGE_TERMS", int(mode == "grouped"))
     tp = getattr(co3, route).TensorProduct(
         "2x1o",
         "1x1o",
@@ -612,7 +664,14 @@ def test_cartesian_reference_dynamic_aoti(
         if route == "ictp":
             source = torch.arange(x.size(0), device=x.device)
             index = torch.stack((source, source.flip(0)))
-        value = module(x, attrs, weight, x.new_empty(0, tp.weight_numel), index)
+        value = module(
+            x,
+            attrs,
+            weight,
+            x.new_empty(0, tp.weight_numel),
+            index,
+            vectors=attrs if mode == "grouped" else None,
+        )
         energy = 1 + value.square().mean()
         force = -torch.autograd.grad(energy, x, create_graph=True)[0]
         loss = energy.square() + (force - 0.01).square().sum()

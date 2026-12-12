@@ -31,7 +31,7 @@ def evaluate(module, features):
             *features.shape[:-1], ir.mul, ir.ir.dim
         )
         value = value[..., path.gated_start : path.gated_start + path.mul, :]
-        if path.ir_gate.is_odd_scalar() and path.ir_gated.m:
+        if path.ir_gate.is_reflection_odd_scalar() and path.ir_gated.m:
             value = quarter_turn(value)
         scalar = gates[path.i_gate][..., path.gate_start : path.gate_start + path.mul]
         outputs.append((value * scalar.unsqueeze(-1)).flatten(-2))

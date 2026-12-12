@@ -9,6 +9,7 @@ from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from ..ops import config, resolve_backend
 from ..ops.precision import validate_module_precision, validate_precision
 from ..ops.torch.o3 import symmetric_contraction as torch_kernel
+from ..utils.layout import TransposeIrrepsLayout, check_layout, feature_layout
 from .linear import ElementLinear
 
 
@@ -63,7 +64,7 @@ class UuuSymmetricContraction(torch.nn.Module):
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
         CPU tensors use PyTorch operations.
     layout : {"mul_ir", "ir_mul"}, optional
-        Output layout. Defaults to ``"mul_ir"``.
+        Layout of flat feature inputs and outputs. Defaults to ``"mul_ir"``.
 
     Examples
     --------
@@ -148,6 +149,13 @@ class UuuSymmetricContraction(torch.nn.Module):
         if backend not in ("cuda", "torch") or layout not in ("mul_ir", "ir_mul"):
             raise ValueError("Invalid contraction backend or output layout.")
         self.backend, self.layout = backend, layout
+        self.flat_input = TransposeIrrepsLayout(
+            self.irreps_in,
+            source=layout,
+            target="mul_ir",
+            flat_out=False,
+            backend=backend,
+        )
         self.num_channels = multiplicities.pop()
         self.input_dim = sum(ir.dim for _, ir in self.irreps_in)
         self.output_dims = tuple(ir.dim for _, ir in self.irreps_out)
@@ -202,7 +210,7 @@ class UuuSymmetricContraction(torch.nn.Module):
         Parameters
         ----------
         features : torch.Tensor
-            Shape ``(nodes, channels, input_dim)``.
+            Flat ``(nodes, irreps_in.dim)`` or explicit ``(nodes, channels, input_dim)``.
         weight : torch.Tensor
             Shape ``(elements, num_paths, channels)``.
         node_type : torch.Tensor
@@ -215,6 +223,8 @@ class UuuSymmetricContraction(torch.nn.Module):
         """
         validate_module_precision(self, (features, weight, node_type))
         validate_precision((features, weight))
+        if features.ndim == 2:
+            features = self.flat_input(features)
         if features.ndim != 3 or features.shape[1:] != (
             self.num_channels,
             self.input_dim,
@@ -258,9 +268,12 @@ class UuuFullyConnectedSymmetricContraction(torch.nn.Module):
         CUDA contracts sparse CG entries without expanded product tensors and
         fuses the final product with its coefficient map. CPU inputs use torch.
 
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
+
     Notes
     -----
-    Inputs use flattened ``mul_ir`` storage. The module owns no learned weights.
+    The module owns no learned weights.
     Linear maps mix channels of equivalent irreps at each correlation order.
     Tensor products remain channel-wise and retain the supplied coupling paths.
     For small angular bases, PyTorch combines compatible orders in one
@@ -288,7 +301,7 @@ class UuuFullyConnectedSymmetricContraction(torch.nn.Module):
 
     use_shared_powers = True
 
-    def __init__(self, tensor_products, linears, backend=None):
+    def __init__(self, tensor_products, linears, backend=None, *, layout="mul_ir"):
         backend = resolve_backend(backend)
         super().__init__()
         if not tensor_products or len(tensor_products) + 1 != len(linears):
@@ -299,6 +312,17 @@ class UuuFullyConnectedSymmetricContraction(torch.nn.Module):
             raise ValueError("The order-one map must match the input layout.")
         self.backend = backend
         # References do not register duplicate parameters or checkpoint keys.
+        self.layout = check_layout(layout)
+        self.input_layout = feature_layout(
+            tensor_products[0].irreps_in1, layout, "mul_ir", backend
+        )
+        self.output_layout = feature_layout(
+            linears[0].irreps_out, layout, "mul_ir", backend
+        )
+        self.prefix_layouts = torch.nn.ModuleList(
+            feature_layout(tp.irreps_out, layout, "mul_ir", backend)
+            for tp in tensor_products[:-1]
+        )
         self.tensor_products = tuple(tensor_products)
         self.linears = tuple(linears)
         self.input_dim = tensor_products[0].irreps_in1.dim
@@ -478,6 +502,25 @@ class UuuFullyConnectedSymmetricContraction(torch.nn.Module):
         prefix : sequence of torch.Tensor, optional
             Successive nonterminal CUDA products, starting at degree two.
         """
+        if self.input_layout is not None:
+            features = self.input_layout(features)
+        if prefix and self.layout == "ir_mul":
+            if len(prefix) > len(self.prefix_layouts):
+                raise ValueError(
+                    "Supply only nonterminal products for the CUDA backend."
+                )
+            prefix = tuple(
+                plan(x) if plan is not None else x
+                for plan, x in zip(self.prefix_layouts, prefix)
+            )
+        output = self.contract_native(features, weights, node_type, prefix)
+        return (
+            self.output_layout.inverse(output)
+            if self.output_layout is not None
+            else output
+        )
+
+    def contract_native(self, features, weights, node_type, prefix):
         validate_module_precision(self, (features, weights, node_type))
         if len(weights) != len(self.weight_numels):
             raise ValueError("Provide weights for every correlation order.")

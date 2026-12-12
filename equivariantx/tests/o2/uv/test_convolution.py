@@ -25,7 +25,8 @@ class RadialConvolution(torch.nn.Module):
             f"{channels}x1m",
         )
         self.up = o2.Linear(
-            (frame.irreps_out * (1 + use_target)).regroup(), gate.irreps_in
+            frame.irreps_out.scale_multiplicities(1 + use_target).regroup(),
+            gate.irreps_in,
         )
         self.down = o2.Linear(gate.irreps_out, frame.irreps_out)
         self.conv = eqx.o2.UvO2TensorProductConv(
@@ -516,24 +517,24 @@ def test_uv_o2_transverse(
     scalars = frame.irreps_out.filter(keep=lambda ir_mul: ir_mul.ir.m == 0)
     tensors = frame.irreps_out.filter(keep=lambda ir_mul: ir_mul.ir.m > 0)
     gates = (
-        o2.Irreps([(o2.Irrep("0o" if odd else "0e"), tensors.num_irreps)])
+        o2.Irreps([(tensors.num_irreps, o2.Irrep("0o" if odd else "0e"))])
         if tensors
         else o2.Irreps("")
     )
     nonlinearities = [
         o2.Gate(
-            scalars * width,
+            scalars.scale_multiplicities(width),
             [
-                torch.nn.Tanh() if ir.is_odd_scalar() else torch.nn.SiLU()
-                for ir, _ in scalars
+                torch.nn.Tanh() if ir.is_reflection_odd_scalar() else torch.nn.SiLU()
+                for _, ir in scalars
             ],
-            gates * width,
+            gates.scale_multiplicities(width),
             [torch.nn.Tanh() if odd else torch.nn.Sigmoid()] if tensors else [],
-            tensors * width,
+            tensors.scale_multiplicities(width),
         ).to(device)
         for width in range(1, depth + 1)
     ]
-    inputs = (frame.irreps_out * (1 + use_target + magnetic)).regroup()
+    inputs = frame.irreps_out.scale_multiplicities(1 + use_target + magnetic).regroup()
     linears, hidden = [], inputs
     for gate in nonlinearities:
         linears.append(o2.Linear(hidden, gate.irreps_in, biases=True).to(device))
@@ -599,12 +600,12 @@ def test_uv_o2_transverse(
         if magnetic:
             local.append((frame.irreps_out, frame.to_local(extra, wigner)))
         parts, offset = [], 0
-        for ir, mul in inputs:
+        for mul, ir in inputs:
             value = torch.cat(
                 [
                     value[:, s].reshape(edges, ir.dim, width)
                     for irreps, value in local
-                    for (ir_in, width), s in zip(irreps, irreps.slices())
+                    for (width, ir_in), s in zip(irreps, irreps.slices())
                     if ir == ir_in
                 ],
                 -1,
@@ -697,7 +698,9 @@ def test_uv_o2_transverse_compile(backend, geometry, double_precision):
         [torch.nn.Tanh()],
         "2x1m",
     ).cuda()
-    up = o2.Linear((frame.irreps_out * 2).regroup(), gate.irreps_in).cuda()
+    up = o2.Linear(
+        frame.irreps_out.scale_multiplicities(2).regroup(), gate.irreps_in
+    ).cuda()
     down = o2.Linear(gate.irreps_out, frame.irreps_out).cuda()
     module = eqx.o2.UvO2TensorProductConv(
         frame, [up, down], [gate], frame, backend=backend
@@ -858,7 +861,9 @@ def test_radial_projection(backend, radial_mode, width, monkeypatch, double_prec
         [torch.nn.Tanh()],
         "2x1m",
     ).to(device)
-    up = o2.Linear((frame.irreps_out * 2).regroup(), gate.irreps_in).to(device)
+    up = o2.Linear(
+        frame.irreps_out.scale_multiplicities(2).regroup(), gate.irreps_in
+    ).to(device)
     down = o2.Linear(gate.irreps_out, frame.irreps_out).to(device)
     module = eqx.o2.UvO2TensorProductConv(
         frame, [up, down], [gate], frame, backend=backend, radial_mode=radial_mode
@@ -1105,7 +1110,9 @@ def test_reference_mixed_children_dynamic_aoti(
             torch.nn.Module.__init__(self)
             frame = o2.LocalFrame("0e+1o", mmax=0)
             gate = o2.Gate(frame.irreps_out, [torch.nn.SiLU()], "", [], "")
-            self.up = o2.Linear((frame.irreps_out * 2).regroup(), gate.irreps_in)
+            self.up = o2.Linear(
+                frame.irreps_out.scale_multiplicities(2).regroup(), gate.irreps_in
+            )
             self.down = o2.Linear(gate.irreps_out, frame.irreps_out)
             self.conv = eqx.o2.UvO2TensorProductConv(
                 frame,

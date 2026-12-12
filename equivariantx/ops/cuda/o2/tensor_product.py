@@ -6,7 +6,9 @@ def evaluate(module, input1, input2, weight):
     from equivariantx.ops.common.channel_product import tensor_product as cuda_product
 
     if module.kernel_metadata is None:
-        return module.forward_paths(input1, input2, weight, native=True)
+        from equivariantx.ops.torch.o2.tensor_product import forward_paths
+
+        return forward_paths(module, input1, input2, weight, native=True)
     return cuda_product(
         module.kernel_metadata,
         input1,

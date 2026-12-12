@@ -43,7 +43,9 @@ def uv_convolution(
         wigner,
         wigner_inv,
         edge_cutoff,
-        tuple(value for linear in linears for value in (linear.weight, linear.bias)),
+        tuple(
+            value for linear in linears for value in (linear.get_weights(), linear.bias)
+        ),
         radial_network=radial_network,
         edge_pairs=edge_pairs,
         **({"num_nodes": num_nodes} if num_nodes is not None else {}),
@@ -131,7 +133,7 @@ class UvO2TensorProductConv(torch.nn.Module):
             backend=eqx_backend("conv"),
         )
         self.node_irreps = self.local_frame_in.irreps_out
-        self.local_irreps_in = 2 * self.node_irreps
+        self.local_irreps_in = self.node_irreps.scale_multiplicities(2)
         self.local_irreps_out = self.local_frame_out.irreps_out
         hidden_irreps = self.local_irreps_out.filter(
             keep=lambda ir_mul: self.local_irreps_in.count(ir_mul.ir) > 0
@@ -139,18 +141,18 @@ class UvO2TensorProductConv(torch.nn.Module):
         scalar_entries = []
         scalar_acts = []
         gated_entries = []
-        for ir, mul in hidden_irreps:
-            if ir.is_invariant_scalar():
-                scalar_entries.append((ir, mul))
+        for mul, ir in hidden_irreps:
+            if ir.is_scalar():
+                scalar_entries.append((mul, ir))
                 scalar_acts.append(even_scalar_act)
             elif ir.m == 0 and odd_scalar_act is not None:
-                scalar_entries.append((ir, mul))
+                scalar_entries.append((mul, ir))
                 scalar_acts.append(odd_scalar_act)
             else:
-                gated_entries.append((ir, mul))
+                gated_entries.append((mul, ir))
         irreps_gated = o2.Irreps(gated_entries)
         irreps_gates = (
-            o2.Irreps([(o2.Irrep("0ee"), irreps_gated.num_irreps)])
+            o2.Irreps([(irreps_gated.num_irreps, o2.Irrep("0ee"))])
             if irreps_gated.num_irreps
             else o2.Irreps()
         )
@@ -200,7 +202,7 @@ class UvO2TensorProductConv(torch.nn.Module):
     ) -> torch.Tensor:
         inputs = []
         offset = 0
-        for (ir, mul), ir_slice in zip(
+        for (mul, ir), ir_slice in zip(
             self.node_irreps,
             self.node_irreps.slices(),
         ):

@@ -3,7 +3,9 @@
 Spherical O(2)
 ==============
 
-Features use flattened ``ir_mul`` layout. ``Irreps`` entries are ``(ir, mul)``.
+``Irreps`` entries are ``(mul, ir)``. Features default to flattened ``ir_mul``
+layout. Pass ``layout="mul_ir"`` to place multiplicities before components.
+``Irrep.is_scalar()`` selects the reflection- and time-even scalar (``0ee``).
 
 Representations
 ---------------

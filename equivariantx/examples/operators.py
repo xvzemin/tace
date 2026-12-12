@@ -233,34 +233,51 @@ class BinaryProduct(nn.Module):
 
 
 class Interaction(nn.Module):
-    """Linear up, edge convolution and aggregation, followed by linear down."""
+    """Linear up, edge convolution and aggregation, followed by linear down.
 
-    def __init__(self, method, hidden, backend):
+    With a path specification, each path keeps its channels until linear down.
+    ICTP and ICTD then accept and return full Cartesian tensors.
+    """
+
+    def __init__(self, method, hidden, backend, *, path_spec=None):
         super().__init__()
         self.method = method
         edge = o3.Irreps.spherical_harmonics(hidden.lmax)
-        paths = instructions(hidden, edge, hidden, "uvu")
+        if path_spec is None:
+            paths, out = instructions(hidden, edge, hidden, "uvu"), hidden
+        else:
+            paths, out = path_spec
         options = dict(shared_weights=False, internal_weights=False, backend=backend)
-        self.up, self.down = (
-            spherical.Linear(hidden, hidden),
-            spherical.Linear(hidden, hidden),
-        )
+        self.cartesian = method in ("ictp", "ictd") and path_spec is not None
+        if self.cartesian:
+            self.up = co3.Linear(hidden, hidden, backend=backend)
+            self.down = co3.Linear(
+                out.simplify(), hidden, project=method == "ictd", backend=backend
+            )
+        else:
+            self.up = spherical.Linear(hidden, hidden, backend=backend)
+            self.down = spherical.Linear(out.simplify(), hidden, backend=backend)
         self.encode = self.decode = nn.Identity()
         self.harmonics = o3.SphericalHarmonics(
             edge, normalize=True, normalization="component"
         )
         if method in ("ictp", "ictd"):
             module = co3.ictp if method == "ictp" else co3.ictd
-            tp = module.TensorProduct(hidden, edge, hidden, paths, **options)
-            self.conv = co3.CartesianTensorProductConv(tp, backend=backend)
-            self.encode = co3.ChangeOfBasis(hidden, backend=backend)
-            self.decode = co3.ChangeOfBasis(hidden, inverse=True, backend=backend)
+            if self.cartesian and method == "ictd":
+                options["project"] = False
+            tp = module.TensorProduct(hidden, edge, out, paths, **options)
+            self.conv = co3.CartesianTensorProductConv(
+                tp, backend=backend, symmetric_inputs=self.cartesian
+            )
+            if not self.cartesian:
+                self.encode = co3.ChangeOfBasis(hidden, backend=backend)
+                self.decode = co3.ChangeOfBasis(hidden, inverse=True, backend=backend)
         elif method in ("cgtp", "o2_cgtp", "o2_linear"):
             self.encode = spherical.TransposeIrrepsLayout(
                 hidden, source="mul_ir", target="ir_mul", backend=backend
             )
             self.decode = spherical.TransposeIrrepsLayout(
-                hidden, source="ir_mul", target="mul_ir", backend=backend
+                out, source="ir_mul", target="mul_ir", backend=backend
             )
             if method == "o2_linear":
                 frame = o2.LocalFrame(hidden, backend=backend)
@@ -275,19 +292,19 @@ class Interaction(nn.Module):
                     backend=backend,
                 )
             elif method == "o2_cgtp":
-                tp = o2.O3TensorProduct(hidden, edge, hidden, paths, **options)
+                tp = o2.O3TensorProduct(hidden, edge, out, paths, **options)
                 self.conv = o2.O2O3TensorProductConv(
                     tp, backend=backend, method="wigner"
                 )
             else:
-                tp = spherical.TensorProduct(hidden, edge, hidden, paths, **options)
+                tp = spherical.TensorProduct(hidden, edge, out, paths, **options)
                 self.conv = spherical.O3TensorProductConv(tp, backend=backend)
         elif method == "w6j_cgtp":
             self.conv = recoupled(
                 spherical.Wigner6jTensorProductConv,
                 hidden,
                 edge,
-                hidden,
+                out,
                 paths,
                 backend,
             )

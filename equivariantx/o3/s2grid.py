@@ -8,6 +8,7 @@ from e3nn import o3
 from ..ops import resolve_backend
 from ..ops.precision import SUPPORTED_DTYPES, validate_module_precision
 from ..ops.torch.o3 import s2grid as torch_kernel
+from ..utils.layout import check_layout
 from .rotation import so3_generators
 
 __all__ = ["S2Grid", "s2_points"]
@@ -217,6 +218,8 @@ class S2Grid(torch.nn.Module):
         respectively. ``"integral"`` uses surface-orthonormal harmonics.
     quadrature : {"lebedev", "gauss_legendre", "equiangular"}, optional
         Sphere integration rule. Defaults to ``"lebedev"``.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Coefficient layout. Each spherical-harmonic degree has multiplicity one.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
         CPU tensors use Torch.
@@ -267,9 +270,11 @@ class S2Grid(torch.nn.Module):
         backend=None,
         dtype=None,
         device=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend, device)
         super().__init__()
+        self.layout = check_layout(layout)
         self.backend = backend
         if not isinstance(lmax, int) or lmax < 0:
             raise ValueError("lmax must be a non-negative integer.")

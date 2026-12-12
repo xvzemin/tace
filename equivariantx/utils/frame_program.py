@@ -9,7 +9,7 @@ def frame_description(frame):
     return (
         frame.mmax,
         frame.basis_change,
-        tuple((ir.dim, mul) for ir, mul in frame.irreps_out),
+        tuple((ir.dim, mul) for mul, ir in frame.irreps_out),
         tuple(
             (
                 entry.global_slice.start,

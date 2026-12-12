@@ -11,6 +11,7 @@ from ..ops import resolve_backend
 from ..ops.common.torch.linear import linear_layout
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o2 import linear as torch_kernel
+from ..utils.layout import check_layout, feature_layout
 from .irreps import Irreps, IrrepsLike
 
 
@@ -76,6 +77,7 @@ class Linear(LinearWeights, torch.nn.Module):
         biases: Union[bool, Sequence[bool]] = False,
         path_normalization: str = "element",
         weight_layout: str = "list",
+        layout: str = "ir_mul",
         backend: str | None = None,
     ) -> None:
         backend = resolve_backend(backend)
@@ -91,8 +93,8 @@ class Linear(LinearWeights, torch.nn.Module):
         if instructions is None:
             instructions = [
                 (i_in, i_out)
-                for i_in, (ir_in, _) in enumerate(self.irreps_in)
-                for i_out, (ir_out, _) in enumerate(self.irreps_out)
+                for i_in, (_, ir_in) in enumerate(self.irreps_in)
+                for i_out, (_, ir_out) in enumerate(self.irreps_out)
                 if ir_in == ir_out
             ]
         else:
@@ -135,22 +137,20 @@ class Linear(LinearWeights, torch.nn.Module):
             )
 
         if isinstance(biases, bool):
-            bias_list = [
-                biases and ir.is_invariant_scalar() for ir, _ in self.irreps_out
-            ]
+            bias_list = [biases and ir.is_scalar() for _, ir in self.irreps_out]
         else:
             bias_list = list(biases)
             if len(bias_list) != len(self.irreps_out):
                 raise ValueError("biases must have one value per output entry.")
-        for bias, (ir, _) in zip(bias_list, self.irreps_out):
-            if bias and not ir.is_invariant_scalar():
+        for bias, (_, ir) in zip(bias_list, self.irreps_out):
+            if bias and not ir.is_scalar():
                 raise ValueError(
                     "Only reflection- and time-reversal-even scalars can have biases."
                 )
 
         bias_instructions = [
             Instruction(-1, i_out, (mul,), 1.0)
-            for i_out, (bias, (_, mul)) in enumerate(zip(bias_list, self.irreps_out))
+            for i_out, (bias, (mul, _)) in enumerate(zip(bias_list, self.irreps_out))
             if bias
         ]
         self.instructions = tuple(weighted_instructions + bias_instructions)
@@ -198,12 +198,13 @@ class Linear(LinearWeights, torch.nn.Module):
             bias_offsets[instruction.i_out] = (offset, size)
             offset += size
         self._bias_offsets = bias_offsets
-        self.layout = linear_layout(
-            [(ir.dim, mul) for ir, mul in self.irreps_in],
-            [(ir.dim, mul) for ir, mul in self.irreps_out],
+        self.layout = check_layout(layout)
+        self.channel_layout = linear_layout(
+            [(ir.dim, mul) for mul, ir in self.irreps_in],
+            [(ir.dim, mul) for mul, ir in self.irreps_out],
             self.instructions,
         )
-        self.channel_metadata = repr(("ir_mul", self.layout))
+        self.channel_metadata = repr((self.layout, self.channel_layout))
 
         output_mask = []
         for i_out, ir_mul in enumerate(self.irreps_out):
@@ -230,7 +231,7 @@ class Linear(LinearWeights, torch.nn.Module):
         Parameters
         ----------
         features : torch.Tensor
-            Input with shape ``(..., irreps_in.dim)`` in flattened ``ir_mul`` order.
+            Input with shape ``(..., irreps_in.dim)`` in the selected layout.
         weight : torch.Tensor or sequence of torch.Tensor, optional
             Flat coefficients ending in ``weight_numel`` or one matrix per
             instruction. Leading dimensions broadcast with ``features``.
@@ -287,7 +288,7 @@ class Linear(LinearWeights, torch.nn.Module):
 
 
 class ElementLinear(ElementLinearBase):
-    """Apply element-dependent O(2) Linear paths in ``ir_mul`` layout.
+    """Apply element-dependent O(2) Linear paths.
 
     Parameters
     ----------
@@ -315,9 +316,14 @@ class ElementLinear(ElementLinearBase):
     torch.Size([4, 7])
     """
 
-    def __init__(self, linear, backend=None, *, element_mode="pair"):
+    def __init__(self, linear, backend=None, *, element_mode="pair", layout=None):
         backend = resolve_backend(backend)
-        super().__init__(linear, backend, element_mode, "ir_mul")
+        super().__init__(
+            linear,
+            backend,
+            element_mode,
+            (getattr(linear, "layout", None) or "ir_mul") if layout is None else layout,
+        )
 
 
 class UuLinear(torch.nn.Module):
@@ -325,10 +331,12 @@ class UuLinear(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in : Irreps, str, or sequence
-        Input representation in flattened ``ir_mul`` layout.
+        Input representation.
     irreps_out : Irreps, str, or sequence
-        Output representation in flattened ``ir_mul`` layout.
+        Output representation.
     num_channel : int
         Number of matching channels. Each multiplicity must be divisible by
         this value and is interpreted as ``(copies, num_channel)``.
@@ -364,6 +372,7 @@ class UuLinear(torch.nn.Module):
         *,
         path_mode: str = "sum",
         backend: str | None = None,
+        layout="ir_mul",
     ) -> None:
         backend = resolve_backend(backend)
         super().__init__()
@@ -376,7 +385,7 @@ class UuLinear(torch.nn.Module):
         self.path_mode = path_mode
         self.requested_irreps_out = self.irreps_out
         if num_channel < 1 or any(
-            mul % num_channel for _, mul in self.irreps_in + self.irreps_out
+            mul % num_channel for mul, _ in self.irreps_in + self.irreps_out
         ):
             raise ValueError("num_channel must divide every positive multiplicity.")
         self.instructions = tuple(
@@ -388,8 +397,8 @@ class UuLinear(torch.nn.Module):
                 if path_mode == "expand"
                 else (self.irreps_in.count(ir_in) // num_channel) ** -0.5,
             )
-            for i_in, (ir_in, mul_in) in enumerate(self.irreps_in)
-            for i_out, (ir_out, mul_out) in enumerate(self.irreps_out)
+            for i_in, (mul_in, ir_in) in enumerate(self.irreps_in)
+            for i_out, (mul_out, ir_out) in enumerate(self.irreps_out)
             if ir_in == ir_out and mul_in and mul_out
         )
         self.weight_numel = sum(
@@ -414,24 +423,31 @@ class UuLinear(torch.nn.Module):
         if path_mode == "expand":
             self.irreps_out = Irreps(
                 (
-                    ir,
                     sum(
                         math.prod(self.instructions[i].path_shape)
                         for i in self._instructions_by_output[j]
                     ),
+                    ir,
                 )
-                for j, (ir, _) in enumerate(self.requested_irreps_out)
+                for j, (_, ir) in enumerate(self.requested_irreps_out)
             )
 
-        from ..ops.common.torch.uu_linear import layout
+        from ..ops.common.torch.uu_linear import layout as uu_layout
 
-        self.uu_metadata = layout(
+        self.uu_metadata = uu_layout(
             "ir_mul",
-            [(ir.dim, mul) for ir, mul in self.irreps_in],
-            [(ir.dim, mul) for ir, mul in self.irreps_out],
+            [(ir.dim, mul) for mul, ir in self.irreps_in],
+            [(ir.dim, mul) for mul, ir in self.irreps_out],
             self.instructions,
             num_channel,
             path_mode,
+        )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
         )
 
     def forward(self, features: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
@@ -452,6 +468,8 @@ class UuLinear(torch.nn.Module):
             Output with shape ``(..., irreps_out.dim)`` over the broadcast
             leading dimensions.
         """
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         weight = flat_weights(weight, self.weight_shapes, features)
         validate_module_precision(self, (features, weight))
         if features.ndim < 1 or features.size(-1) != self.irreps_in.dim:
@@ -461,8 +479,14 @@ class UuLinear(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o2 import linear as cuda_kernel
 
-            return cuda_kernel.uu_linear(self, features, weight)
-        return torch_kernel.uu_linear(self, features, weight)
+            result = cuda_kernel.uu_linear(self, features, weight)
+        else:
+            result = torch_kernel.uu_linear(self, features, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def __repr__(self) -> str:
         return (

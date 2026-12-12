@@ -45,7 +45,7 @@ def gate_program(gate, transverse=False, *, cartesian=False, blocks=False):
         width = gate.irreps_gated[path.i_gated].mul
         scalar = program.slice(gates[path.i_gate], path.gate_start, path.mul)
         if cartesian:
-            odd = path.ir_gate.is_odd_scalar() and path.ir_gated.m > 0
+            odd = path.ir_gate.is_reflection_odd_scalar() and path.ir_gated.m > 0
             indices = tuple(
                 (c + path.gated_start) * dim + ((a + dim // 2) % dim if odd else a)
                 for c in range(path.mul)
@@ -69,7 +69,11 @@ def gate_program(gate, transverse=False, *, cartesian=False, blocks=False):
                 )
             )
             continue
-        if transverse and path.ir_gate.is_odd_scalar() and path.ir_gated.m > 0:
+        if (
+            transverse
+            and path.ir_gate.is_reflection_odd_scalar()
+            and path.ir_gated.m > 0
+        ):
             from ...o3.rotation import so3_generators
 
             value = program.concatenate(
@@ -99,7 +103,7 @@ def gate_program(gate, transverse=False, *, cartesian=False, blocks=False):
             continue
         components = []
         for a in range(dim):
-            odd = path.ir_gate.is_odd_scalar() and path.ir_gated.m > 0
+            odd = path.ir_gate.is_reflection_odd_scalar() and path.ir_gated.m > 0
             b = 1 - a if odd else a
             value = program.slice(features, b * width + path.gated_start, path.mul)
             value = program.scale(value, -1 if odd and a == 0 else 1)

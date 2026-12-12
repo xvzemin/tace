@@ -3,7 +3,8 @@
 Cartesian O(2)
 ==============
 
-Features use flattened ``mul_ir`` storage with ``2**m`` entries per channel.
+Features have ``2**m`` entries per channel. Flat operators accept ``mul_ir``
+or ``ir_mul`` without changing the Cartesian basis.
 Positive-order tensors lie in the symmetric traceless subspace.
 
 Cartesian restriction

@@ -1598,7 +1598,7 @@ def test_streaming_mixed_paths_and_empty_edges(device, backend, dtype):
         actual = module.forward_scatter(features, edges, frame.forward_packed(vectors))
         tolerance = 3e-5 if dtype == torch.float32 else 1e-10
         torch.testing.assert_close(actual, reference, atol=tolerance, rtol=tolerance)
-        inputs = features, vectors, module.weight
+        inputs = (features, vectors, *module.weight)
         a = torch.autograd.grad(actual.square().sum(), inputs, create_graph=True)
         b = torch.autograd.grad(reference.square().sum(), inputs, create_graph=True)
         for value, expected in zip(a, b):
@@ -1611,13 +1611,13 @@ def test_streaming_mixed_paths_and_empty_edges(device, backend, dtype):
         )
         assert empty.shape == (3, module.irreps_out.dim)
         assert torch.count_nonzero(empty) == 0
-        grads = torch.autograd.grad(empty.sum(), (features, module.weight))
+        grads = torch.autograd.grad(empty.sum(), (features, *module.weight))
         assert all(torch.count_nonzero(grad) == 0 for grad in grads)
         no_nodes = module.forward_scatter(
             features[:0], edges[:, :0], frame.forward_packed(vectors[:0])
         )
         assert no_nodes.shape == (0, module.irreps_out.dim)
-        grads = torch.autograd.grad(no_nodes.sum(), (features, module.weight))
+        grads = torch.autograd.grad(no_nodes.sum(), (features, *module.weight))
         assert all(torch.count_nonzero(grad) == 0 for grad in grads)
     finally:
         torch.set_default_dtype(previous_dtype)

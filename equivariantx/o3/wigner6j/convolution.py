@@ -15,7 +15,7 @@ class Wigner6jTensorProductConv(Wigner6jTensorProduct):
     Parameters
     ----------
     irreps_in1, irreps_in2, irreps_in3 : e3nn.o3.Irreps or str
-        First-node, edge, and third-node representations in ``mul_ir`` layout.
+        First-node, edge, and third-node representations.
     irreps_mid, irreps_out : e3nn.o3.Irreps or str
         Intermediate and output representations of the standard coupling tree.
     instructions1, instructions2 : list of tuple
@@ -85,8 +85,8 @@ class Wigner6jTensorProductConv(Wigner6jTensorProduct):
                 self.standard123 = O3TensorProductConv(
                     self.tp2, backend="cuda", batch_paths=True
                 )
-            self.standard12.to(self.weight1)
-            self.standard123.to(self.weight2)
+            self.standard12.to(self.tp1.output_mask)
+            self.standard123.to(self.tp2.output_mask)
             self.standard_metadata = standard_expression(self)
 
     def forward(
@@ -128,6 +128,42 @@ class Wigner6jTensorProductConv(Wigner6jTensorProduct):
         torch.Tensor
             Destination features of shape ``(num_nodes, irreps_out.dim)``.
         """
+        if self.x1_layout is not None:
+            x1 = self.x1_layout(x1)
+        if self.x2_layout is not None:
+            x2 = self.x2_layout(x2)
+        if self.x3_layout is not None:
+            x3 = self.x3_layout(x3)
+        result = self.forward_native(
+            x1,
+            x2,
+            x3,
+            edge_index,
+            weight1,
+            weight2,
+            num_nodes,
+            backend=backend,
+            edge_pairs=edge_pairs,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_native(
+        self,
+        x1,
+        x2,
+        x3,
+        edge_index,
+        weight1=None,
+        weight2=None,
+        num_nodes=None,
+        *,
+        backend=None,
+        edge_pairs=None,
+    ):
         validate_module_precision(
             self, (x1, x2, x3, edge_index, weight1, weight2, num_nodes, backend)
         )
@@ -196,7 +232,25 @@ class Wigner6jTensorProductConv(Wigner6jTensorProduct):
         self, x1, x2, x3, edge_index, weight1=None, weight2=None, num_nodes=None
     ):
         """Evaluate the standard edge-level tree and sum at destinations."""
-        message = super().forward_reference(
+        if self.x1_layout is not None:
+            x1 = self.x1_layout(x1)
+        if self.x2_layout is not None:
+            x2 = self.x2_layout(x2)
+        if self.x3_layout is not None:
+            x3 = self.x3_layout(x3)
+        result = self.forward_reference_native(
+            x1, x2, x3, edge_index, weight1, weight2, num_nodes
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_reference_native(
+        self, x1, x2, x3, edge_index, weight1=None, weight2=None, num_nodes=None
+    ):
+        message = super().forward_reference_native(
             x1[edge_index[0]], x2, x3[edge_index[0]], weight1, weight2
         )
         num_nodes = x1.shape[0] if num_nodes is None else num_nodes

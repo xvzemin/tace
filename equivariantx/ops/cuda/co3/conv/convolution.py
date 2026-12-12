@@ -87,7 +87,7 @@ def evaluate(
         features = permute(features, module.input_index, module.input_inverse)
     if vectors is None and (not module.attrs_identity):
         edge_attrs = permute(edge_attrs, module.attrs_index, module.attrs_inverse)
-    output = O3TensorProductConv.forward(
+    output = O3TensorProductConv.convolve(
         module,
         features,
         edge_attrs,

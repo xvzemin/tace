@@ -1,11 +1,11 @@
 """Exact harmonic tensor products through coordinate-free O(2) restriction."""
 
-import math
-
 import torch
 from e3nn import o3
 
 from equivariantx import co3
+from equivariantx.nn.linear import TensorProductWeights
+from equivariantx.utils.layout import check_layout, feature_layout
 
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
@@ -26,11 +26,13 @@ def execution(module, features):
     return torch_kernel
 
 
-class O3TensorProduct(torch.nn.Module):
+class O3TensorProduct(TensorProductWeights, torch.nn.Module):
     """Couple Cartesian features to implicit three-dimensional harmonics.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1, irreps_in2, irreps_out : Irreps or str
         O(3) representation labels. The second input consists of natural-
         parity, time-even unit-direction harmonics with one channel per entry.
@@ -48,7 +50,7 @@ class O3TensorProduct(torch.nn.Module):
     normalization : {"component", "norm", "integral"}, optional
         Spherical-harmonic normalization, folded into fixed coefficients.
     input_basis, output_basis : {"cartesian", "spherical"}, optional
-        Input/output storage, both in flattened mul_ir layout.
+        Input/output storage.
     project : bool, optional
         Project Cartesian output. Spherical output always includes projection.
 
@@ -90,6 +92,7 @@ class O3TensorProduct(torch.nn.Module):
         output_basis="cartesian",
         project=True,
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -220,6 +223,14 @@ class O3TensorProduct(torch.nn.Module):
             for index in sorted({ins.i_in1 for ins in self.instructions})
         )
         self.spherical_output_shapes = tuple((mul, ir.dim) for mul, ir in c.spherical())
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
+        self.init_instruction_weights()
 
     @classmethod
     def from_tensor_product(
@@ -231,6 +242,7 @@ class O3TensorProduct(torch.nn.Module):
         output_basis="cartesian",
         project=True,
         backend=None,
+        layout="mul_ir",
     ):
         """Copy paths, normalized coefficients, and weights from an O(3) tensor product.
 
@@ -261,33 +273,42 @@ class O3TensorProduct(torch.nn.Module):
             output_basis=output_basis,
             project=project,
             backend=backend,
-        ).to(tensor_product.weight)
+            layout=layout,
+        ).to(tensor_product.output_mask)
         # These path weights already include all variance and normalization factors.
         result.instructions = tuple(tensor_product.instructions)
         result.irrep_normalization = getattr(
             tensor_product, "irrep_normalization", None
         )
         result.path_normalization = getattr(tensor_product, "path_normalization", None)
-        with torch.no_grad():
-            result.weight.copy_(tensor_product.weight)
-        if isinstance(result.weight, torch.nn.Parameter):
-            result.weight.requires_grad_(tensor_product.weight.requires_grad)
+        if result.internal_weights and result.weight_numel:
+            with torch.no_grad():
+                for target, source in zip(result.weight, tensor_product.weight_views()):
+                    target.copy_(source.reshape_as(target))
+                    target.requires_grad_(source.requires_grad)
         return result.train(tensor_product.training)
 
     def forward(self, features, vectors, weight=None):
         """Return edge features for nonzero (..., 3) vectors and broadcast weights."""
+        if self.node_layout is not None:
+            features = self.node_layout(features)
         input_dim = (
             self.feature_dim if hasattr(self, "feature_dim") else self.irreps_in1.dim
         )
         weight = self.check_inputs(features, vectors, weight, input_dim)
-        return execution(self, features).forward(self, features, vectors, weight)
+        result = execution(self, features).forward(self, features, vectors, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def check_inputs(self, features, vectors, weight, input_dim):
         """Validate public tensor dimensions and resolve shared weights."""
         validate_module_precision(self, (features, vectors, weight))
         if features.shape[-1] != input_dim or vectors.shape[-1] != 3:
             raise ValueError("Input feature or vector dimension is incorrect.")
-        weight = self.weight if weight is None else weight
+        weight = self.get_weights(weight)
         if weight.ndim < 1 or weight.shape[-1] != self.weight_numel:
             raise ValueError("Weights must have trailing size weight_numel.")
         if self.shared_weights and weight.ndim != 1:
@@ -307,36 +328,21 @@ class O3TensorProduct(torch.nn.Module):
         Features have shape (nodes, irreps_in1.dim); vectors have shape
         (edges, 3). edge_index[0] and edge_index[1] are source and target.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
         input_dim = (
             self.feature_dim if hasattr(self, "feature_dim") else self.irreps_in1.dim
         )
         weight = self.check_inputs(features, vectors, weight, input_dim)
         num_nodes = features.shape[0] if num_nodes is None else num_nodes
-        return execution(self, features).scatter(
+        result = execution(self, features).scatter(
             self, features, vectors, edge_index, weight, num_nodes
         )
-
-    def weight_view_for_instruction(self, instruction, weight=None):
-        """Return an instruction-shaped view of the parameter storage."""
-        ins = self.instructions[instruction]
-        if not ins.has_weight:
-            raise ValueError("The instruction has no weights.")
-        weight = self.weight if weight is None else weight
-        offset = sum(
-            math.prod(p.path_shape)
-            for p in self.instructions[:instruction]
-            if p.has_weight
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
         )
-        return weight[..., offset : offset + math.prod(ins.path_shape)].reshape(
-            *weight.shape[:-1], *ins.path_shape
-        )
-
-    def weight_views(self, weight=None, yield_instruction=False):
-        """Iterate over weighted paths in their declared order."""
-        for i, ins in enumerate(self.instructions):
-            if ins.has_weight:
-                value = self.weight_view_for_instruction(i, weight)
-                yield (i, ins, value) if yield_instruction else value
 
     def extra_repr(self):
         return f"{self.irreps_in1} x Y({self.irreps_in2}) -> {self.irreps_out} | {self.weight_numel} weights"

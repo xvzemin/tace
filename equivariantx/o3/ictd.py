@@ -8,6 +8,7 @@ from ..ops import resolve_backend
 from ..ops.common.ictd import dense_basis, initialize, path_basis, restore
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o3 import ictd as torch_kernel
+from ..utils.layout import check_layout
 
 
 def w3j(
@@ -129,6 +130,8 @@ class ICTD(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Flat output layout. Each coupling path has multiplicity one.
     rank : int
         Non-negative Cartesian tensor rank.
     backend : {None, "torch", "cuda"}, optional
@@ -176,7 +179,7 @@ class ICTD(torch.nn.Module):
 
     dimension = 3
 
-    def __init__(self, rank, *, backend=None, dtype=None, device=None):
+    def __init__(self, rank, *, backend=None, dtype=None, device=None, layout="mul_ir"):
         backend = resolve_backend(backend, device)
         super().__init__()
         if not isinstance(rank, int) or rank < 0:
@@ -184,6 +187,7 @@ class ICTD(torch.nn.Module):
         if dtype is not None and not dtype.is_floating_point:
             raise TypeError("dtype must be a real floating-point dtype.")
         self.rank = rank
+        self.layout = check_layout(layout)
         self.dim = 3**rank
         self.backend = backend
         initialize(

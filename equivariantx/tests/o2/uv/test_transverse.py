@@ -73,7 +73,7 @@ def test_transverse_frame(degree, mmax, double_precision):
         module = TransverseFrame(frame, backend).cuda().double()
         torch.set_default_dtype(torch.float64)
         transverse = module(features, direction, index, index, 8)
-        for (dim, mul, start), (ir, _), section in zip(
+        for (dim, mul, start), (_, ir), section in zip(
             module.layout, frame.irreps_out, frame.irreps_out.slices()
         ):
             norm = (

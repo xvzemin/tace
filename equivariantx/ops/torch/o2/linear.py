@@ -2,6 +2,7 @@
 
 import torch
 
+from ....utils.layout import component_channels, flatten_channels
 from ... import config
 from ...common.torch import channel_linear
 from ...common.torch import uu_linear as channelwise
@@ -19,7 +20,7 @@ def linear(module, features, weight, bias, leading_shape):
         )
         and torch.is_grad_enabled()
         and hasattr(module, "channel_metadata")
-        and channel_linear.supported(features, weight, bias, module.layout)
+        and channel_linear.supported(features, weight, bias, module.channel_layout)
     ):
         output = channel_linear.evaluate(
             module.channel_metadata, features, weight, bias
@@ -27,14 +28,16 @@ def linear(module, features, weight, bias, leading_shape):
         return output
 
     inputs = [
-        value.reshape(*features.shape[:-1], ir.dim, mul)
-        for (ir, mul), value in zip(
+        component_channels(value, mul, ir.dim, module.layout)
+        for (mul, ir), value in zip(
             module.irreps_in, features.split(module._input_sizes, dim=-1)
         )
     ]
     outputs = [
-        value.flatten(-2)
-        for value in contract(inputs, weight, bias, module.layout, leading_shape)
+        flatten_channels(value, module.layout)
+        for value in contract(
+            inputs, weight, bias, module.channel_layout, leading_shape
+        )
     ]
     if not inputs:
         outputs = [value + features[..., :0].sum() for value in outputs]
@@ -62,14 +65,14 @@ def uu_reference(module, features, weight):
         values.reshape(
             *features.shape[:-1], ir.dim, mul // module.num_channel, module.num_channel
         )
-        for (ir, mul), values in zip(
+        for (mul, ir), values in zip(
             module.irreps_in, features.split(module._input_sizes, dim=-1)
         )
     ]
     weights = weight.split(module._weight_sizes, dim=-1)
     outputs = []
     zero = None
-    for i_out, (ir, mul) in enumerate(module.irreps_out):
+    for i_out, (mul, ir) in enumerate(module.irreps_out):
         contributions = []
         for index in module._instructions_by_output[i_out]:
             instruction = module.instructions[index]

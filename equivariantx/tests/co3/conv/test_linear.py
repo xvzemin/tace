@@ -712,7 +712,8 @@ assert 'equivariantx' not in sys.modules
 
 @pytest.mark.parametrize("backend", ["torch", "cuda"])
 @pytest.mark.parametrize("output_basis", ["spherical", "cartesian"])
-def test_cartesian_compact_linear(backend, output_basis, double_precision):
+@pytest.mark.parametrize("layout", [None, "mul_ir", "ir_mul"])
+def test_cartesian_compact_linear(backend, output_basis, layout, double_precision):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
     from equivariantx import co3
@@ -741,6 +742,7 @@ def test_cartesian_compact_linear(backend, output_basis, double_precision):
         symmetric_inputs=True,
         input_basis="spherical",
         compact_output=True,
+        layout=layout,
     )
     linear = Linear(
         tp.irreps_out.simplify(),
@@ -749,6 +751,7 @@ def test_cartesian_compact_linear(backend, output_basis, double_precision):
         internal_weights=False,
         backend=backend,
         output_basis=output_basis,
+        layout=layout or "mul_ir",
     )
     # Reconstruct constants when changing model precision.
     compact, linear = [m.float().cuda().double() for m in (compact, linear)]
@@ -775,12 +778,37 @@ def test_cartesian_compact_linear(backend, output_basis, double_precision):
     inputs = [x.requires_grad_() for x in inputs]
     x, vectors, radial, projection, weight = inputs
     full = reference(basis(x), None, radial, projection, edges, vectors=vectors)
-    packed = compact(x, None, radial, projection, edges, vectors=vectors)
+
+    def in_layout(value, irreps):
+        if layout != "ir_mul":
+            return value
+        return eqx.o3.TransposeIrrepsLayout(
+            irreps, source="mul_ir", target=layout, backend=backend
+        ).to(value.device)(value)
+
+    packed = compact(
+        in_layout(x, tp.irreps_in1.spherical()),
+        None,
+        radial,
+        projection,
+        edges,
+        vectors=vectors,
+    )
     assert packed.shape[-1] < full.shape[-1]
     torch.testing.assert_close(
         packed[:, compact.harmonic_output_index], full, atol=2e-12, rtol=2e-12
     )
-    outputs = [linear(packed, weight), reference_linear(full, weight)]
+    expected = reference_linear(full, weight)
+    if layout == "ir_mul":
+        layout_cls = (
+            eqx.o3.TransposeIrrepsLayout
+            if output_basis == "spherical"
+            else co3.TransposeIrrepsLayout
+        )
+        expected = layout_cls(
+            linear.irreps_out, source="mul_ir", target=layout, backend=backend
+        ).to(expected.device)(expected)
+    outputs = [linear(packed, weight), expected]
     torch.testing.assert_close(*outputs, atol=2e-12, rtol=2e-12)
     losses = [out.sin().sum() for out in outputs]
     for _ in range(3):

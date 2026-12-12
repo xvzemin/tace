@@ -33,7 +33,7 @@ def gate_layout(module):
             path.i_gate,
             path.gate_start,
             path.mul,
-            path.ir_gate.is_odd_scalar() and path.ir_gated.m > 0,
+            path.ir_gate.is_reflection_odd_scalar() and path.ir_gated.m > 0,
         )
         for path in module._paths
     )

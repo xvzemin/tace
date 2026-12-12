@@ -11,6 +11,7 @@ from equivariantx.utils.autograd import forward_ad_active
 from equivariantx.utils.metadata import parse_metadata, static_dimensions
 
 from .expressions import build, operand_specs
+from .program import program_parameters
 
 
 @lru_cache(maxsize=64)
@@ -106,7 +107,7 @@ def stream(
         wigner,
         wigner_inv,
         radial_basis,
-        *module.parameters(),
+        *program_parameters(module),
     ]
     metadata = module._eqx_metadata
     separate_target = num_nodes is not None and not statically_known_true(

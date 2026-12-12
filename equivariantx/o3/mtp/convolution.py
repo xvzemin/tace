@@ -5,7 +5,7 @@ from .tensor_product import MatrixTensorProduct
 
 
 class MatrixTensorProductConv(TensorProductConv):
-    """Gather spherical features in ``mul_ir`` layout and sum their matrix products.
+    """Gather spherical features and sum their matrix products.
 
     Parameters
     ----------
@@ -31,7 +31,11 @@ class MatrixTensorProductConv(TensorProductConv):
     torch.Size([3, 8])
     """
 
-    def __init__(self, tensor_product, *, backend=None, radial_mode="last"):
+    def __init__(
+        self, tensor_product, *, backend=None, radial_mode="last", layout="mul_ir"
+    ):
         if not isinstance(tensor_product, MatrixTensorProduct):
             raise TypeError("tensor_product must be a MatrixTensorProduct.")
-        super().__init__(tensor_product, backend=backend, radial_mode=radial_mode)
+        super().__init__(
+            tensor_product, backend=backend, radial_mode=radial_mode, layout=layout
+        )

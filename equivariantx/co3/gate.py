@@ -3,6 +3,8 @@
 import torch
 from e3nn.nn import Activation as ScalarActivation
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.co3 import gate as torch_kernel
@@ -16,6 +18,8 @@ class Activation(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in : Irreps or str
         Scalar input representations.
     acts : sequence of callable or None
@@ -33,7 +37,7 @@ class Activation(torch.nn.Module):
     torch.Size([4, 3])
     """
 
-    def __init__(self, irreps_in, acts, *, backend=None):
+    def __init__(self, irreps_in, acts, *, backend=None, layout="mul_ir"):
         super().__init__()
         self.backend = resolve_backend(backend)
         self.irreps_in = Irreps(irreps_in)
@@ -44,11 +48,25 @@ class Activation(torch.nn.Module):
         self.scalar_blocks = scalar_blocks(
             (mul for mul, _ in self.irreps_in), self.activation.acts
         )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, features):
         """Activate scalar features of shape (..., irreps_in.dim)."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
-        return scalars(self, features, torch_kernel.activate)
+        result = scalars(self, features, torch_kernel.activate)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return f"{self.irreps_in} -> {self.irreps_out}"
@@ -59,6 +77,8 @@ class Gate(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_scalars : Irreps or str
         Scalar outputs before activation.
     act_scalars : sequence of callable or None
@@ -90,6 +110,8 @@ class Gate(torch.nn.Module):
         act_gates,
         irreps_gated,
         backend=None,
+        *,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -129,6 +151,13 @@ class Gate(torch.nn.Module):
             self.input_indices.append(tuple(indices))
             offset += len(irreps)
         self.metadata = self.build_program()
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def build_program(self):
         """Describe scalar activations and channel-wise gate products."""
@@ -179,6 +208,8 @@ class Gate(torch.nn.Module):
 
     def forward(self, features):
         """Evaluate features of shape (..., irreps_in.dim)."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.shape[-1] != self.irreps_in.dim:
             raise ValueError("The feature dimension does not match irreps_in.")
@@ -190,8 +221,14 @@ class Gate(torch.nn.Module):
         ):
             from ..ops.cuda.co3.gate import evaluate
 
-            return evaluate(self, features)
-        return torch_kernel.evaluate(self, features)
+            result = evaluate(self, features)
+        else:
+            result = torch_kernel.evaluate(self, features)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return f"{self.irreps_in} -> {self.irreps_out}"

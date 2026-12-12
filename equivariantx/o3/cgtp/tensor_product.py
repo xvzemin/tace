@@ -3,6 +3,9 @@
 import torch
 from e3nn import o3
 
+from equivariantx.nn.linear import TensorProductWeights
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...ops import resolve_backend
 from ...ops.common.torch.spherical_product import SphericalProduct
 from ...ops.precision import validate_module_precision
@@ -16,13 +19,15 @@ __all__ = [
 ]
 
 
-class TensorProduct(o3.TensorProduct):
+class TensorProduct(TensorProductWeights, o3.TensorProduct):
     """Parametrized CG paths with e3nn weights and normalization.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1, irreps_in2, irreps_out : e3nn.o3.Irreps or str
-        Two inputs and the output in flattened ``mul_ir`` layout.
+        Ordered feature representations for the two inputs and the output.
     instructions : sequence of tuple
         ``(input1, input2, output, mode, train[, path_weight])`` paths.
         Supports all e3nn connection modes, including triangular pairs.
@@ -49,6 +54,7 @@ class TensorProduct(o3.TensorProduct):
         instructions,
         *args,
         backend=None,
+        layout="mul_ir",
         **kwargs,
     ):
         backend = resolve_backend(backend)
@@ -60,7 +66,14 @@ class TensorProduct(o3.TensorProduct):
             (self.irreps_in1, self.irreps_in2, self.irreps_out),
             self.instructions,
             backend,
+            layout=layout,
         ).to(self.weight)
+        self.direct_path_weights = (
+            bool(self.weight_numel)
+            and all(self.contraction.weight_sizes)
+            and len(self.contraction.weight_sizes)
+            == sum(ins.has_weight for ins in self.instructions)
+        )
         self.maximum_channels = max(
             (
                 mul
@@ -69,6 +82,17 @@ class TensorProduct(o3.TensorProduct):
             ),
             default=0,
         )
+        self.layout = check_layout(layout)
+        self.x_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.y_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
+        self.init_instruction_weights()
 
     def _codegen_register(self, funcs):
         """Keep e3nn's generated reference graphs traceable by torch.compile."""
@@ -80,6 +104,19 @@ class TensorProduct(o3.TensorProduct):
                 # FX stubs; leave their registration to e3nn.
                 super()._codegen_register({name: graph})
 
+    def right(self, y, weight=None):
+        """Partially evaluate the product as a map from input one to the output."""
+        if self.y_layout is not None:
+            y = self.y_layout(y)
+        matrix = super().right(y, self.get_weights(weight))
+        if self.x_layout is not None:
+            matrix = self.x_layout.inverse(matrix.transpose(-1, -2)).transpose(-1, -2)
+        return (
+            self.output_layout.inverse(matrix)
+            if self.output_layout is not None
+            else matrix
+        )
+
     def forward(self, x, y, weight=None):
         """Couple two spherical feature tensors.
 
@@ -87,27 +124,42 @@ class TensorProduct(o3.TensorProduct):
         ----------
         x, y : torch.Tensor
             Inputs of shape ``(..., irreps_in1.dim)`` and ``(..., irreps_in2.dim)``
-            in flattened ``mul_ir`` layout, with broadcastable batch dimensions.
+            in the selected layout, with broadcastable batch dimensions.
         weight : torch.Tensor, optional
             Path weights of shape ``(weight_numel,)`` when shared or
-            ``(..., weight_numel)`` otherwise. Omit when using internal weights.
+            ``(..., weight_numel)`` otherwise, or one matrix or vector per weighted
+            instruction. Omit when using internal weights.
 
         Returns
         -------
         torch.Tensor
             Coupled features of shape ``(..., irreps_out.dim)``.
         """
-        validate_module_precision(self, (x, y, weight))
         if x.shape[-1] != self._in1_dim or y.shape[-1] != self._in2_dim:
             raise ValueError("Input feature dimensions do not match the irreps.")
-        supplied_weight = weight is not None
-        weight = self._get_weights(weight)
-        validate_module_precision(self, (weight,))
+        if (
+            weight is None
+            and self.internal_weights
+            and self.direct_path_weights
+            and self.backend == "cuda"
+            and x.is_cuda
+        ):
+            weights = tuple(value.reshape(-1) for value in self.internal_path_weights())
+            if y.device != x.device or weights[0].device != x.device:
+                raise ValueError("CUDA inputs and weights must share a device.")
+            validate_module_precision(self, (x, y, weights))
+            return self.contraction(x, y, weights)
+        weight = self.get_weights(weight)
+        if (self.shared_weights and weight.ndim != 1) or (
+            self.weight_numel and not self.shared_weights and weight.ndim < 2
+        ):
+            raise ValueError("Weight batch axes must agree with shared_weights.")
+        validate_module_precision(self, (x, y, weight))
         if self.backend == "cuda" and x.is_cuda:
             from ...ops.cuda.o3.cgtp import tensor_product as cuda_kernel
 
-            return cuda_kernel.evaluate(self, x, y, weight, supplied_weight)
-        return torch_kernel.evaluate(self, x, y, weight, supplied_weight)
+            return cuda_kernel.evaluate(self, x, y, weight)
+        return torch_kernel.evaluate(self, x, y, weight)
 
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse)
@@ -131,7 +183,7 @@ class FullyConnectedTensorProduct(o3.FullyConnectedTensorProduct, TensorProduct)
     Parameters
     ----------
     irreps_in1, irreps_in2, irreps_out : Irreps or str
-        Two input representations and the requested output in ``mul_ir`` layout.
+        Two input representations and the requested output in the selected layout.
     irrep_normalization : {"component", "norm", "none"}, optional
         Normalization of representation components.
     path_normalization : {"element", "path", "none"}, optional
@@ -153,7 +205,7 @@ class FullTensorProduct(o3.FullTensorProduct, TensorProduct):
     Parameters
     ----------
     irreps_in1, irreps_in2 : Irreps or str
-        Input representations in flattened ``mul_ir`` layout.
+        Input representations.
     filter_ir_out : iterable of Irrep, optional
         Retain only these output representation types.
     irrep_normalization : {"component", "norm", "none"}, optional
@@ -175,7 +227,7 @@ class ElementwiseTensorProduct(o3.ElementwiseTensorProduct, TensorProduct):
     Parameters
     ----------
     irreps_in1, irreps_in2 : Irreps or str
-        Input representations with the same total multiplicity in ``mul_ir`` layout.
+        Input representations with the same total multiplicity.
     filter_ir_out : iterable of Irrep, optional
         Retain only these output representation types.
     irrep_normalization : {"component", "norm", "none"}, optional

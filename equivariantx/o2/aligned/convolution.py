@@ -5,6 +5,8 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...ops import config, resolve_backend
 from ...ops.common.convolution import edge_indices
 from ...ops.precision import validate_module_precision
@@ -15,10 +17,12 @@ from ...utils.metadata import parse_metadata
 
 
 class O2O3TensorProductConv(torch.nn.Module):
-    """Evaluate an O(3) convolution through O(2) restriction in ``ir_mul`` layout.
+    """Evaluate an O(3) convolution through O(2) restriction.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     tensor_product : equivariantx.o2.O3TensorProduct
         Tensor product defining paths, normalization and feature layouts.
     backend : {None, "torch", "cuda"}, optional
@@ -46,7 +50,7 @@ class O2O3TensorProductConv(torch.nn.Module):
 
     Notes
     -----
-    Features use flattened ``ir_mul`` storage. Instructions, weights and
+    Features use the selected layout. Instructions, weights and
     output multiplicities are preserved. Method selection applies to vector
     inputs. Without vectors, supplied Wigner matrices are used directly.
     CUDA supports float32, float64 and higher derivatives. Atomic reductions
@@ -72,7 +76,13 @@ class O2O3TensorProductConv(torch.nn.Module):
     """
 
     def __init__(
-        self, tensor_product, *, backend=None, method="auto", radial_mode="last"
+        self,
+        tensor_product,
+        *,
+        backend=None,
+        method="auto",
+        radial_mode="last",
+        layout="ir_mul",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -102,7 +112,7 @@ class O2O3TensorProductConv(torch.nn.Module):
 
         self.frame = WignerD(
             tensor_product.lmax, tensor_product.lmax, backend=backend
-        ).to(tensor_product.weight)
+        ).to(tensor_product.output_mask)
         self.irreps_in = tensor_product.irreps_in1
         self.irreps_out = tensor_product.irreps_out
         self.output_dim = self.irreps_out.dim
@@ -159,7 +169,7 @@ class O2O3TensorProductConv(torch.nn.Module):
             cg_name = f"cg_{len(self.path_data)}"
             self.coefficient_data[cg_name] = cg
             self.register_buffer(
-                cg_name, cg.to(tensor_product.weight, copy=True), persistent=False
+                cg_name, cg.to(tensor_product.output_mask, copy=True), persistent=False
             )
             path = (
                 input_slices[ins.i_in1].start,
@@ -181,10 +191,10 @@ class O2O3TensorProductConv(torch.nn.Module):
             if name not in self.transverse_couplings:
                 self.transverse_couplings[name] = SphericalCoupling(
                     ir.l, ir_sh.l, ir_out.l, tensor_product.normalization
-                ).to(tensor_product.weight)
+                ).to(tensor_product.output_mask)
                 self.register_buffer(
                     f"full_cg_{name}",
-                    coefficients.to(tensor_product.weight, copy=True),
+                    coefficients.to(tensor_product.output_mask, copy=True),
                     persistent=False,
                 )
                 self.coefficient_data[f"full_cg_{name}"] = coefficients
@@ -213,7 +223,7 @@ class O2O3TensorProductConv(torch.nn.Module):
 
         self.register_buffer(
             "unit_amplitudes",
-            tensor_product.weight.new_ones((1, len(tensor_product.irreps_in2))),
+            tensor_product.output_mask.new_ones((1, len(tensor_product.irreps_in2))),
             persistent=False,
         )
         # Compare repeated non-scalar channel work with one packed rotation.
@@ -278,6 +288,13 @@ class O2O3TensorProductConv(torch.nn.Module):
                 self.has_unweighted,
                 self.normalization,
             )
+        )
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
         )
 
     def _apply(self, fn, recurse=True):
@@ -352,8 +369,44 @@ class O2O3TensorProductConv(torch.nn.Module):
         -------
         torch.Tensor
             Target features of shape ``(num_nodes, irreps_out.dim)`` in the
-            declared, unsimplified ``ir_mul`` layout.
+            declared, unsimplified layout.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_native(
+            features,
+            radial,
+            projection,
+            wigner,
+            amplitudes,
+            edge_index,
+            num_nodes,
+            vectors=vectors,
+            method=method,
+            radial_network=radial_network,
+            edge_pairs=edge_pairs,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_native(
+        self,
+        features,
+        radial,
+        projection,
+        wigner,
+        amplitudes,
+        edge_index,
+        num_nodes,
+        *,
+        vectors=None,
+        method=None,
+        radial_network=None,
+        edge_pairs=None,
+    ):
         if edge_pairs is not None:
             from ...ops.common.edge_pairs import reciprocal_weights
 
@@ -487,7 +540,7 @@ class O2O3TensorProductConv(torch.nn.Module):
                     )
                 )
             elif method in ("baseline", "generator", "recurrence", "cg"):
-                return self.forward_transverse(
+                return self.forward_transverse_native(
                     features,
                     radial,
                     projection,
@@ -544,6 +597,38 @@ class O2O3TensorProductConv(torch.nn.Module):
         radial_network=None,
     ):
         """Contract transverse tensors in spherical storage without alignment."""
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_transverse_native(
+            features,
+            radial,
+            projection,
+            amplitudes,
+            edge_index,
+            num_nodes,
+            vectors,
+            method=method,
+            radial_network=radial_network,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_transverse_native(
+        self,
+        features,
+        radial,
+        projection,
+        amplitudes,
+        edge_index,
+        num_nodes,
+        vectors,
+        *,
+        method="baseline",
+        radial_network=None,
+    ):
         if self.backend == "cuda" and features.is_cuda and not forward_ad_active():
             from ...ops.cuda.o2.aligned import convolution as cuda_kernel
 

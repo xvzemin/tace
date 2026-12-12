@@ -1827,3 +1827,54 @@ def test_native_layout_quadratic_value_vjp_and_hvp():
         calls = {node.target for node in graph.nodes}
         assert torch.ops.eqx_oam_l_product.square.default in calls
         assert torch.ops.eqx_oam_l_product.square_vjp.default in calls
+
+
+@pytest.mark.parametrize("kind", ["order", "xl"])
+@pytest.mark.parametrize("before_lowering", [False, True])
+def test_live_spectral_linear_lowering(kind, before_lowering):
+    from copy import deepcopy
+
+    from atomfuse.models.tace.tace_oam_xl_v2.model import LinearMap, transplant
+    from atomfuse.models.tace.tece_oam_rra.model import OrderLinear
+    from atomfuse.models.tace.tece_oam_rra.program import program_parameters
+    from equivariantx import o2
+    from tace.models.linear import e3nnLinear
+    from tace.models.sigma_reparam import (
+        enable_sigma_reparam,
+        fold_sigma_reparam,
+        update_sigma_reparam,
+    )
+
+    if kind == "order":
+        source = o2.Linear(
+            "3x0e+3x1m", "4x0e+4x1m", biases=True, backend="torch"
+        ).double()
+    else:
+        source = e3nnLinear("3x0e+3x1o", "4x0e+4x1o").double()
+    reference = enable_sigma_reparam(deepcopy(source))
+    if before_lowering:
+        enable_sigma_reparam(source)
+    layer = OrderLinear(source) if kind == "order" else transplant(LinearMap, source)
+    if not before_lowering:
+        enable_sigma_reparam(layer)
+    layer.sigma_reparam.load_state_dict(reference.sigma_reparam.state_dict())
+    x = torch.randn(7, source.irreps_in.dim, dtype=torch.float64)
+    update_sigma_reparam(layer)
+    update_sigma_reparam(reference)
+    torch.testing.assert_close(layer(x), reference(x))
+    if kind == "order":
+        host = torch.nn.Module()
+        host.linear_up = layer
+        names = [
+            name for name, _ in host.named_parameters() if ".sigma_reparam." not in name
+        ]
+        operands = dict(zip(names, program_parameters(host), strict=True))
+        weight = operands["linear_up.weight.0"]
+        torch.testing.assert_close(weight, reference.sigma_reparam(reference.weight)[0])
+        assert (
+            torch.autograd.grad(
+                weight.square().sum(), layer.sigma_reparam.blocks[0].gamma
+            )[0].abs()
+            > 0
+        )
+    torch.testing.assert_close(fold_sigma_reparam(deepcopy(layer))(x), reference(x))

@@ -177,10 +177,16 @@ class TensorProduct(torch.nn.Module):
 
     def forward(self, x, y, weight, scales):
         """Return flattened features without merging independent path weights."""
-        shape = torch.broadcast_shapes(x.shape[:-1], y.shape[:-1], weight.shape[:-1])
+        separate = isinstance(weight, tuple)
+        weight_batch = () if separate else weight.shape[:-1]
+        shape = torch.broadcast_shapes(x.shape[:-1], y.shape[:-1], weight_batch)
         outputs = []
+        weights = (
+            weight
+            if separate
+            else (() if self.indexed else weight.split(self.weight_sizes, -1))
+        )
         if not self.indexed:
-            weights = weight.split(self.weight_sizes, -1)
             inputs = [
                 [
                     (
@@ -238,7 +244,7 @@ class TensorProduct(torch.nn.Module):
                 )
             scale = group.path_weights[0] if single else scales[group.scale_slice]
             if group.weight_slices:
-                if not self.indexed:
+                if separate or not self.indexed:
                     indices = self.weight_indices[p]
                     w = (
                         weights[indices[0]]
@@ -252,7 +258,7 @@ class TensorProduct(torch.nn.Module):
                         else weight.index_select(-1, getattr(self, f"weight_{p}"))
                     )
                 w = w.reshape(
-                    *weight.shape[:-1],
+                    *weight_batch,
                     *((() if single else (len(group.i_out),)) + group.path_shape),
                 )
                 if mode != "uvw":
@@ -287,7 +293,13 @@ class TensorProduct(torch.nn.Module):
                         block if outputs[dest] is None else outputs[dest] + block
                     )
         zero = (
-            x[..., :0].sum() + y[..., :0].sum() + weight[..., :0].sum()
+            x[..., :0].sum()
+            + y[..., :0].sum()
+            + (
+                sum(w[..., :0].sum() for w in weights)
+                if separate
+                else weight[..., :0].sum()
+            )
             if not self.complete or not outputs
             else None
         )

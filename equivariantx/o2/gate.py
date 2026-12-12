@@ -5,6 +5,8 @@ from typing import Callable, NamedTuple, Optional, Sequence
 import torch
 from e3nn.math import normalize2mom
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.nn.activation import scalar_blocks, scalars
@@ -17,6 +19,8 @@ class Activation(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in : Irreps, str, or sequence
         Input representation. Non-``None`` activations are valid only for
         order-zero entries.
@@ -42,6 +46,7 @@ class Activation(torch.nn.Module):
         acts: Sequence[Optional[Callable]],
         *,
         backend=None,
+        layout="ir_mul",
     ) -> None:
         super().__init__()
         self.backend = resolve_backend(backend)
@@ -56,14 +61,14 @@ class Activation(torch.nn.Module):
             normalize2mom(act) if act is not None else None for act in acts
         ]
         irreps_out = []
-        for (ir, mul), act in zip(self.irreps_in, normalized_acts):
+        for (mul, ir), act in zip(self.irreps_in, normalized_acts):
             if act is None:
-                irreps_out.append((ir, mul))
+                irreps_out.append((mul, ir))
                 continue
             if ir.m != 0:
                 raise ValueError("Activation functions can only act on scalars.")
-            if ir.is_invariant_scalar():
-                irreps_out.append((ir, mul))
+            if ir.is_scalar():
+                irreps_out.append((mul, ir))
                 continue
             reference = next(act.parameters(), None)
             if reference is None:
@@ -100,13 +105,20 @@ class Activation(torch.nn.Module):
             else:
                 output_parity = 1
                 output_time_parity = 1
-            irreps_out.append((Irrep(0, output_parity, output_time_parity), mul))
+            irreps_out.append((mul, Irrep(0, output_parity, output_time_parity)))
 
         self.irreps_out = Irreps(irreps_out)
         self.acts = torch.nn.ModuleList(normalized_acts)
         self._slices = self.irreps_in.slices()
         self._sizes = tuple(ir_mul.dim for ir_mul in self.irreps_in)
         self.scalar_blocks = scalar_blocks(self._sizes, self.acts)
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         """Apply the configured activations.
@@ -114,20 +126,27 @@ class Activation(torch.nn.Module):
         Parameters
         ----------
         features : torch.Tensor
-            Input with shape ``(..., irreps_in.dim)`` in flattened ``ir_mul`` order.
+            Input with shape ``(..., irreps_in.dim)`` in the selected layout.
 
         Returns
         -------
         torch.Tensor
             Activated features with shape ``(..., irreps_out.dim)``.
         """
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.ndim < 1 or features.size(-1) != self.irreps_in.dim:
             raise ValueError(
                 "Activation feature trailing dimension must be "
                 f"{self.irreps_in.dim}, got {tuple(features.shape)}."
             )
-        return scalars(self, features, torch_kernel.activate)
+        result = scalars(self, features, torch_kernel.activate)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def __repr__(self) -> str:
         acts = "".join("x" if act is not None else " " for act in self.acts)
@@ -150,6 +169,8 @@ class Gate(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_scalars : Irreps, str, or sequence
         Scalar entries transformed directly by ``act_scalars``.
     act_scalars : sequence of callable or None
@@ -190,6 +211,7 @@ class Gate(torch.nn.Module):
         irreps_gated: IrrepsLike,
         *,
         backend: str | None = None,
+        layout="ir_mul",
     ) -> None:
         backend = resolve_backend(backend)
         super().__init__()
@@ -197,9 +219,9 @@ class Gate(torch.nn.Module):
         irreps_scalars = Irreps(irreps_scalars)
         irreps_gates = Irreps(irreps_gates)
         irreps_gated = Irreps(irreps_gated)
-        if any(ir.m != 0 for ir, _ in irreps_scalars):
+        if any(ir.m != 0 for _, ir in irreps_scalars):
             raise ValueError("Gate scalars must be scalar O(2) irreps.")
-        if any(ir.m != 0 for ir, _ in irreps_gates):
+        if any(ir.m != 0 for _, ir in irreps_gates):
             raise ValueError("Gate inputs must be scalar O(2) irreps.")
         if irreps_gates.num_irreps != irreps_gated.num_irreps:
             raise ValueError(
@@ -227,8 +249,8 @@ class Gate(torch.nn.Module):
         i_gate = i_gated = 0
         gate_start = gated_start = 0
         while i_gate < len(self.act_gates.irreps_out):
-            ir_gate, mul_gate = self.act_gates.irreps_out[i_gate]
-            ir_gated, mul_gated = irreps_gated[i_gated]
+            mul_gate, ir_gate = self.act_gates.irreps_out[i_gate]
+            mul_gated, ir_gated = irreps_gated[i_gated]
             count = min(mul_gate - gate_start, mul_gated - gated_start)
             (ir_out,) = ir_gated * ir_gate
             paths.append(
@@ -243,7 +265,7 @@ class Gate(torch.nn.Module):
                     ir_out,
                 )
             )
-            output_irrep_list.append((ir_out, count))
+            output_irrep_list.append((count, ir_out))
             gate_start += count
             gated_start += count
             if gate_start == mul_gate:
@@ -297,7 +319,7 @@ class Gate(torch.nn.Module):
             for component in range(dim):
                 channel = 0
                 for i, path in selected:
-                    swapped = path.ir_gate.is_odd_scalar() and dim == 2
+                    swapped = path.ir_gate.is_reflection_odd_scalar() and dim == 2
                     row = 1 - component if swapped else component
                     start = (
                         gated_slices[path.i_gated].start
@@ -368,6 +390,13 @@ class Gate(torch.nn.Module):
             from ..ops.common.gate import gate_program
 
             self.cuda_program = gate_program(self)
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
 
     def _select_entries(
         self,
@@ -389,15 +418,17 @@ class Gate(torch.nn.Module):
         Parameters
         ----------
         features : torch.Tensor
-            Input with shape ``(..., irreps_in.dim)`` in flattened ``ir_mul`` order.
+            Input with shape ``(..., irreps_in.dim)`` in the selected layout.
             ``irreps_in`` sorts the scalar, gate, and gated entries together.
 
         Returns
         -------
         torch.Tensor
             Activated scalars followed by gated entries, with shape
-            ``(..., irreps_out.dim)`` in flattened ``ir_mul`` order.
+            ``(..., irreps_out.dim)`` in the selected layout.
         """
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.ndim < 1 or features.size(-1) != self.irreps_in.dim:
             raise ValueError(
@@ -405,12 +436,23 @@ class Gate(torch.nn.Module):
                 f"{self.irreps_in.dim}, got {tuple(features.shape)}."
             )
         if not self.irreps_in:
-            return features
+            result = features
+            return (
+                self.output_layout.inverse(result)
+                if self.output_layout is not None
+                else result
+            )
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o2.gate import evaluate
 
-            return evaluate(self, features)
-        return torch_kernel.evaluate(self, features)
+            result = evaluate(self, features)
+        else:
+            result = torch_kernel.evaluate(self, features)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__} ({self.irreps_in} -> {self.irreps_out})"

@@ -1,9 +1,12 @@
 """Tensor products of real O(2) representations."""
 
 import math
-from typing import Iterator, Optional, Sequence
+from typing import Optional, Sequence
 
 import torch
+
+from equivariantx.nn.linear import TensorProductWeights
+from equivariantx.utils.layout import check_layout, feature_layout
 
 from ..ops import resolve_backend
 from ..ops.common.torch.tensor_product import TensorProduct as GroupedTensorProduct
@@ -16,11 +19,13 @@ from .clebsch_gordan import coupling_entries, coupling_type
 from .irreps import Irreps, IrrepsLike
 
 
-class TensorProduct(torch.nn.Module):
+class TensorProduct(TensorProductWeights, torch.nn.Module):
     """Tensor product with parametrized O(2) coupling paths.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1 : Irreps, str, or sequence
         Representation of the first input.
     irreps_in2 : Irreps, str, or sequence
@@ -95,6 +100,8 @@ class TensorProduct(torch.nn.Module):
         internal_weights: Optional[bool] = None,
         shared_weights: Optional[bool] = None,
         backend: str | None = None,
+        *,
+        layout="ir_mul",
     ) -> None:
         backend = resolve_backend(backend)
         super().__init__()
@@ -216,7 +223,7 @@ class TensorProduct(torch.nn.Module):
         multiplicities = {
             mul
             for irreps in (self.irreps_in1, self.irreps_in2, self.irreps_out)
-            for _, mul in irreps
+            for mul, _ in irreps
         }
         if all(ins.connection_mode != "uvw" for ins in self.instructions):
             channels = next(iter(multiplicities)) if len(multiplicities) == 1 else 0
@@ -267,22 +274,17 @@ class TensorProduct(torch.nn.Module):
                     tuple(rows),
                 )
             )
-
-    def _get_weights(self, weight: Optional[torch.Tensor]) -> torch.Tensor:
-        if weight is None:
-            if self.weight_numel > 0 and not self.internal_weights:
-                raise RuntimeError(
-                    "Weights must be provided when internal_weights=False."
-                )
-            weight = self.weight
-        if weight.is_complex():
-            raise TypeError("O(2) TensorProduct supports real weights only.")
-        if weight.ndim < 1 or weight.size(-1) != self.weight_numel:
-            raise ValueError(
-                "TensorProduct weight trailing dimension must be "
-                f"{self.weight_numel}, got {tuple(weight.shape)}."
-            )
-        return weight
+        self.layout = check_layout(layout)
+        self.input1_layout = feature_layout(
+            self.irreps_in1, self.layout, "ir_mul", self.backend
+        )
+        self.input2_layout = feature_layout(
+            self.irreps_in2, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
+        self.init_instruction_weights()
 
     def forward(
         self,
@@ -310,6 +312,10 @@ class TensorProduct(torch.nn.Module):
             Coupled features with shape ``(..., irreps_out.dim)`` over the
             broadcast leading shape.
         """
+        if self.input1_layout is not None:
+            input1 = self.input1_layout(input1)
+        if self.input2_layout is not None:
+            input2 = self.input2_layout(input2)
         validate_module_precision(self, (input1, input2, weight))
         if input1.is_complex() or input2.is_complex():
             raise TypeError("O(2) TensorProduct supports real inputs only.")
@@ -323,7 +329,7 @@ class TensorProduct(torch.nn.Module):
                 "TensorProduct input2 trailing dimension must be "
                 f"{self.irreps_in2.dim}, got {tuple(input2.shape)}."
             )
-        weight = self._get_weights(weight)
+        weight = self.get_weights(weight)
         try:
             torch.broadcast_shapes(
                 input1.shape[:-1],
@@ -338,13 +344,13 @@ class TensorProduct(torch.nn.Module):
         if self.backend == "cuda" and input1.is_cuda:
             from ..ops.cuda.o2 import tensor_product as cuda_kernel
 
-            return cuda_kernel.evaluate(self, input1, input2, weight)
-        return torch_kernel.evaluate(self, input1, input2, weight)
-
-    def forward_paths(self, input1, input2, weight, *, reference=False, native=False):
-        """Reuse angular products when instruction batches are too small to pack."""
-        return torch_kernel.forward_paths(
-            self, input1, input2, weight, reference=reference, native=native
+            result = cuda_kernel.evaluate(self, input1, input2, weight)
+        else:
+            result = torch_kernel.evaluate(self, input1, input2, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
         )
 
     def _apply(self, fn, recurse=True):
@@ -355,60 +361,6 @@ class TensorProduct(torch.nn.Module):
             device="cpu",
         ).to(self.path_scales)
         return self
-
-    def weight_view_for_instruction(
-        self,
-        instruction: int,
-        weight: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
-        """Return an instruction-shaped view of the weight storage.
-
-        Parameters
-        ----------
-        instruction : int
-            Index into ``instructions``.
-        weight : torch.Tensor, optional
-            Weight storage to view. The module weight is used when omitted.
-
-        Returns
-        -------
-        torch.Tensor
-            View whose trailing dimensions equal the instruction path shape.
-        """
-        specification = self.instructions[instruction]
-        if not specification.has_weight:
-            raise ValueError("The selected instruction has no weights.")
-        weight = self._get_weights(weight)
-        offset, size = self._weight_offsets[instruction]
-        return weight.narrow(-1, offset, size).view(
-            *weight.shape[:-1],
-            *specification.path_shape,
-        )
-
-    def weight_views(
-        self,
-        weight: Optional[torch.Tensor] = None,
-        yield_instruction: bool = False,
-    ) -> Iterator:
-        """Iterate over the weighted instruction views.
-
-        Parameters
-        ----------
-        weight : torch.Tensor, optional
-            Weight storage to view. The module weight is used when omitted.
-        yield_instruction : bool, optional
-            If ``True``, also yield the instruction index and metadata.
-
-        Yields
-        ------
-        torch.Tensor or tuple
-            One weight view, optionally with its instruction metadata.
-        """
-        for index, instruction in enumerate(self.instructions):
-            if not instruction.has_weight:
-                continue
-            view = self.weight_view_for_instruction(index, weight)
-            yield (index, instruction, view) if yield_instruction else view
 
     def __repr__(self) -> str:
         num_paths = sum(math.prod(item.path_shape) for item in self.instructions)

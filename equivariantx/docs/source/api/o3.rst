@@ -3,7 +3,9 @@
 Spherical O(3)
 ==============
 
-Representations use ``e3nn.o3.Irreps``; features use flattened ``mul_ir`` layout.
+``Irrep`` and ``Irreps`` are the e3nn types. Set ``layout="mul_ir"`` or
+``layout="ir_mul"`` to order multiplicities and components within each flat
+feature block. This does not change the parameter axes.
 
 Linear maps
 -----------
@@ -37,7 +39,13 @@ Tensor products
 Available from ``equivariantx.o3`` and its ``cgtp``, ``gtp``, ``mtp``, and ``wigner6j``
 submodules. ``TensorProduct``, ``FullyConnectedTensorProduct``,
 ``FullTensorProduct``, and ``ElementwiseTensorProduct`` retain e3nn instructions,
-normalization and weight layouts, with ``torch``/``cuda`` providers.
+normalization and flat external weights, with ``torch``/``cuda`` providers.
+Each weighted instruction owns a separate parameter. In ``uvw`` its matrix
+maps the ordered input channel pairs to output channels, with shape
+``(mul1 * mul2, mul_out)``. ``weight_view_for_instruction`` exposes the same
+values with e3nn's three axes. ``uuw`` and ``u<vw`` also mix output channels.
+Channel-wise paths such as ``uuu`` and ``uvu`` store only coefficient vectors.
+Pass a flat tensor or a sequence of instruction weights to ``forward``.
 See :class:`equivariantx.o3.TensorProduct` for execution options.
 
 .. code-block:: python

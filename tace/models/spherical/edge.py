@@ -125,7 +125,7 @@ class ElementEdgeEmbedding(IdentityEdgeEmbedding):
         if hasattr(conv, "local_frame_in") and not hasattr(conv, "irreps_in2"):
 
             def restrictions(frame):
-                result = {ir: [] for ir, _ in frame.irreps_out}
+                result = {ir: [] for _, ir in frame.irreps_out}
                 copies = Counter()
                 for (_, ir), restriction in zip(frame.irreps_in, frame._entries):
                     label = (ir.l, ir.p, getattr(ir, "t", 1))
@@ -141,7 +141,7 @@ class ElementEdgeEmbedding(IdentityEdgeEmbedding):
                 # Target then source, both in the same order as the local frame.
                 return [
                     ((-1, ir.m, side), entry, u)
-                    for ir, _ in conv.local_irreps_in
+                    for _, ir in conv.local_irreps_in
                     for side in (0, 1)
                     for entry in inputs[ir]
                     for u in channels

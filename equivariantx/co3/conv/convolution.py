@@ -12,6 +12,7 @@ from ...ops import resolve_backend
 from ...ops.common.torch.cartesian import coupling_coefficients
 from ...ops.precision import validate_module_precision
 from ...ops.torch.co3.conv import convolution as torch_kernel
+from ...utils.layout import check_layout, feature_layout
 from ..basis import path_normalization
 from ..ictd.tensor_product import coupling_phase
 from .polynomials import (
@@ -47,7 +48,7 @@ class CartesianTensorProductConv(O3TensorProductConv):
         Convert spherical input coordinates before Cartesian coupling.
         Requires ``symmetric_inputs=True`` for spherical inputs.
     compact_output : bool, optional
-        Return partially symmetric raw tensors in ``ir_mul`` order. Requires
+        Return partially symmetric raw tensors (default: ``ir_mul`` order). Requires
         symmetric inputs and ``tensor_product.project=False``. The expansion
         map is available as ``harmonic_output_index`` for node-level Linear.
     radial_mode : {"last", "full"}, optional
@@ -56,8 +57,8 @@ class CartesianTensorProductConv(O3TensorProductConv):
 
     Notes
     -----
-    Cartesian inputs must be symmetric traceless and use flattened ``mul_ir``
-    storage. Every output path is retained. ``tensor_product.project`` selects
+    Cartesian inputs must be symmetric traceless. Every output path is
+    retained. ``tensor_product.project`` selects
     STF or raw outputs for ICTD. ICTP edge products are already STF. Both backends support
     higher derivatives.
 
@@ -89,6 +90,7 @@ class CartesianTensorProductConv(O3TensorProductConv):
         symmetric_inputs=False,
         input_basis="cartesian",
         compact_output=False,
+        layout=None,
         radial_mode="last",
     ):
         backend = resolve_backend(backend)
@@ -123,6 +125,24 @@ class CartesianTensorProductConv(O3TensorProductConv):
         self.irreps_in1 = tensor_product.irreps_in1
         self.irreps_in2 = tensor_product.irreps_in2
         self.irreps_out = tensor_product.irreps_out
+        self.layout = check_layout("mul_ir" if layout is None else layout)
+        self.node_layout = feature_layout(
+            self.irreps_in1.spherical()
+            if input_basis == "spherical"
+            else self.irreps_in1,
+            self.layout,
+            "mul_ir",
+            backend,
+        )
+        self.attrs_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", backend
+        )
+        self.result_layout = (
+            None
+            if compact_output
+            else feature_layout(self.irreps_out, self.layout, "mul_ir", backend)
+        )
+        self.register_buffer("compact_layout_index", None, persistent=False)
         self.input_dim, self.edge_dim, self.output_dim = (
             ir.dim for ir in (self.irreps_in1, self.irreps_in2, self.irreps_out)
         )
@@ -295,8 +315,23 @@ class CartesianTensorProductConv(O3TensorProductConv):
             persistent=False,
         )
         representatives = [0] * self.harmonic_output_dim
+        if compact_output and layout == "mul_ir":
+            blocks, begin = [], 0
+            for (mul, _), section in zip(self.irreps_out, self.irreps_out.slices()):
+                if mul:
+                    width = self.harmonic_output_index[section].unique().numel()
+                    blocks.append(
+                        torch.arange(begin, begin + width).view(-1, mul).T.flatten()
+                    )
+                    begin += width
+            if blocks:
+                self.compact_layout_index = torch.cat(blocks)
         for i, j in reversed(list(enumerate(self.harmonic_output_index.tolist()))):
             representatives[j] = i
+        if self.compact_layout_index is not None:
+            self.harmonic_output_index = self.compact_layout_index.argsort()[
+                self.harmonic_output_index
+            ]
         self.register_buffer(
             "output_pack_index",
             torch.tensor(representatives, dtype=torch.long),
@@ -341,8 +376,12 @@ class CartesianTensorProductConv(O3TensorProductConv):
         """Convolve node tensors with edge attributes or Cartesian harmonics.
 
         Parameters follow :meth:`equivariantx.o3.O3TensorProductConv.forward`, with all tensor
-        features in flattened ``mul_ir`` layout and Cartesian dimensions.
+        features in the selected layout and Cartesian dimensions.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        if self.attrs_layout is not None and edge_attrs is not None and vectors is None:
+            edge_attrs = self.attrs_layout(edge_attrs)
         native_pairs = self.backend == "cuda" and features.is_cuda and not self.analytic
         if edge_pairs is not None and not native_pairs:
             from ...ops.common.edge_pairs import reciprocal_weights
@@ -375,7 +414,7 @@ class CartesianTensorProductConv(O3TensorProductConv):
 
             if self.input_basis == "spherical":
                 features = self.to_cartesian(features)
-            return evaluate(
+            output = evaluate(
                 self,
                 features,
                 edge_attrs,
@@ -387,10 +426,10 @@ class CartesianTensorProductConv(O3TensorProductConv):
                 amplitudes,
                 radial_network,
             )
-        if self.backend == "cuda" and features.is_cuda:
+        elif self.backend == "cuda" and features.is_cuda:
             from ...ops.cuda.co3.conv import convolution as cuda_kernel
 
-            return cuda_kernel.evaluate(
+            output = cuda_kernel.evaluate(
                 self,
                 features,
                 edge_attrs,
@@ -403,17 +442,25 @@ class CartesianTensorProductConv(O3TensorProductConv):
                 radial_network,
                 edge_pairs=edge_pairs,
             )
-        return torch_kernel.evaluate(
-            self,
-            features,
-            edge_attrs,
-            radial,
-            projection,
-            edge_index,
-            num_nodes,
-            vectors,
-            amplitudes,
-            radial_network,
+        else:
+            output = torch_kernel.evaluate(
+                self,
+                features,
+                edge_attrs,
+                radial,
+                projection,
+                edge_index,
+                num_nodes,
+                vectors,
+                amplitudes,
+                radial_network,
+            )
+        if self.compact_layout_index is not None:
+            return output.index_select(-1, self.compact_layout_index)
+        return (
+            self.result_layout.inverse(output)
+            if self.result_layout is not None
+            else output
         )
 
     def _apply(self, fn, recurse=True):

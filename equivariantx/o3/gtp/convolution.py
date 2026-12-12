@@ -5,7 +5,7 @@ from .tensor_product import GauntTensorProduct
 
 
 class GauntTensorProductConv(TensorProductConv):
-    """Gather spherical signals in ``mul_ir`` layout and sum their Gaunt products.
+    """Gather spherical signals and sum their Gaunt products.
 
     Parameters
     ----------
@@ -31,7 +31,11 @@ class GauntTensorProductConv(TensorProductConv):
     torch.Size([3, 8])
     """
 
-    def __init__(self, tensor_product, *, backend=None, radial_mode="last"):
+    def __init__(
+        self, tensor_product, *, backend=None, radial_mode="last", layout="mul_ir"
+    ):
         if not isinstance(tensor_product, GauntTensorProduct):
             raise TypeError("tensor_product must be a GauntTensorProduct.")
-        super().__init__(tensor_product, backend=backend, radial_mode=radial_mode)
+        super().__init__(
+            tensor_product, backend=backend, radial_mode=radial_mode, layout=layout
+        )

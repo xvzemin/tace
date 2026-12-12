@@ -18,7 +18,6 @@ from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_conf
 from tace.models.spherical.edge import EDGE_UPDATE
 from tace.models.spherical.fused import (
     O3TensorProductConv,
-    UuuTensorProduct,
     UvuTensorProduct,
 )
 from tace.models.spherical.mtace import MagneticBasis
@@ -578,7 +577,7 @@ def test_o2_model_selects_time_reversal(monkeypatch, time_reversal):
     assert model.representation.use_time_reversal is time_reversal
     assert all(
         ir.t == 1
-        for ir, _ in model.representation.interactions[0].rejector.local_irreps_out
+        for _, ir in model.representation.interactions[0].rejector.local_irreps_out
     )
 
 

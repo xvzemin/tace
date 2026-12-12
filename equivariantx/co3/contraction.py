@@ -39,7 +39,7 @@ class SymmetricContraction(AsymmetricContraction):
     Parameters
     ----------
     irreps_in, irreps_out : Irreps or str
-        Cartesian input and requested output blocks in flat ``mul_ir`` layout.
+        Cartesian input and requested output blocks in the selected layout.
         All blocks must have the same multiplicity.
     correlation : int
         Highest product order, including order one.

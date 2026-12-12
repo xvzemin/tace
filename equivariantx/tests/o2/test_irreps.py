@@ -19,7 +19,7 @@ def test_o2_irrep_and_irreps_metadata():
     assert str(o2.Irrep("0eo")) == "0eo"
     assert str(o2.Irrep("2mo")) == "2mo"
     assert o2.Irrep("3m").dim == 2
-    assert o2.Irrep("0e").is_invariant_scalar()
+    assert o2.Irrep("0e").is_scalar()
 
     angle = torch.tensor(0.37, dtype=DTYPE)
     time_odd = o2.Irrep("1mo")
@@ -105,7 +105,7 @@ def test_o2_irreps_randn_uses_flattened_ir_mul(normalization):
     )
     assert sample.shape == (5, irreps.dim, 4)
     if normalization == "norm":
-        for (ir, mul), ir_slice in zip(irreps, irreps.slices()):
+        for (mul, ir), ir_slice in zip(irreps, irreps.slices()):
             values = sample[:, ir_slice].reshape(5, ir.dim, mul, 4)
             torch.testing.assert_close(
                 values.norm(dim=1),

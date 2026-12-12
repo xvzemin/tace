@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import torch
 
+from equivariantx.utils.layout import check_layout
+
 from ..nn.element_linear import ElementLinear as ElementLinearBase
 from ..nn.linear import LinearWeights
 from ..o3.linear import MoEElementLinear as MoEElementLinearBase
@@ -20,7 +22,9 @@ def configure_element_projection(layer, linear):
     if not isinstance(linear, Linear) or linear.output_basis != "cartesian":
         raise ValueError("Expected a co3.Linear with Cartesian output.")
     if isinstance(linear.projection, Projector):
-        layer.projection = Projector(layer.irreps_out, backend=layer.backend)
+        layer.projection = Projector(
+            layer.irreps_out, backend=layer.backend, layout=layer.layout
+        )
 
 
 class ElementLinear(ElementLinearBase):
@@ -44,8 +48,13 @@ class ElementLinear(ElementLinearBase):
     torch.Size([3, 9])
     """
 
-    def __init__(self, linear, backend=None, *, element_mode="single"):
-        super().__init__(linear, resolve_backend(backend), element_mode, "mul_ir")
+    def __init__(self, linear, backend=None, *, element_mode="single", layout=None):
+        super().__init__(
+            linear,
+            resolve_backend(backend),
+            element_mode,
+            (getattr(linear, "layout", None) or "mul_ir") if layout is None else layout,
+        )
         configure_element_projection(self, linear)
 
 
@@ -72,8 +81,12 @@ class MoEElementLinear(MoEElementLinearBase):
     torch.Size([3, 18])
     """
 
-    def __init__(self, linear, num_experts, backend=None, *, element_mode="single"):
-        super().__init__(linear, num_experts, backend, element_mode=element_mode)
+    def __init__(
+        self, linear, num_experts, backend=None, *, element_mode="single", layout=None
+    ):
+        super().__init__(
+            linear, num_experts, backend, element_mode=element_mode, layout=layout
+        )
         configure_element_projection(self, linear)
 
 
@@ -89,6 +102,8 @@ class Linear(LinearWeights, torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in, irreps_out : Irreps or str
         Input and output representations. Entry partitions are retained.
     internal_weights : bool, optional
@@ -138,6 +153,7 @@ class Linear(LinearWeights, torch.nn.Module):
         project=False,
         output_basis="cartesian",
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -236,13 +252,14 @@ class Linear(LinearWeights, torch.nn.Module):
             [(ir.dim, mul) for mul, ir in cartesian_out],
             self.instructions,
         )
-        self.channel_metadata = repr(("mul_ir", self.channel_layout))
+        self.layout = check_layout(layout)
+        self.channel_metadata = repr((self.layout, self.channel_layout))
         if output_basis == "spherical":
             self.projection = ChangeOfBasis(
-                cartesian_out, inverse=True, backend=backend
+                cartesian_out, inverse=True, backend=backend, layout=layout
             )
         elif project:
-            self.projection = Projector(cartesian_out, backend=backend)
+            self.projection = Projector(cartesian_out, backend=backend, layout=layout)
         else:
             self.projection = torch.nn.Identity()
         connected = {ins.i_out for ins in self.instructions if all(ins.path_shape)}

@@ -4,6 +4,7 @@ import torch
 
 from ..ops.precision import validate_module_precision
 from ..ops.torch.nn import element_linear as torch_kernel
+from ..utils.layout import check_layout
 from .linear import flat_weights
 
 
@@ -20,7 +21,7 @@ class ElementLinear(torch.nn.Module):
         self.backend = backend
         self.projection = None
         self.element_mode = element_mode
-        self.layout = layout
+        self.layout = check_layout(layout)
         self.num_experts = 1
         self.irreps_in = linear.irreps_in
         self.irreps_out = linear.irreps_out

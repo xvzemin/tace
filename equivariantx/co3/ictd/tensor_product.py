@@ -5,6 +5,8 @@ from functools import lru_cache
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...ops import config, get_kernel
 from ...ops.common.torch.cartesian import (
     cartesian_product,
@@ -36,8 +38,10 @@ class TensorProduct(TensorProductBase):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1, irreps_in2, irreps_out : Irreps or str
-        Input and output representations in flattened ``mul_ir`` layout.
+        Input and output representations.
     instructions : sequence of tuple
         ``(i_in1, i_in2, i_out, mode, has_weight[, path_weight])`` entries.
         Modes are ``uvu``, ``uvv``, ``uuu``, ``uuw``, ``uvw``, and ``uvuv``.
@@ -94,6 +98,7 @@ class TensorProduct(TensorProductBase):
         shared_weights=None,
         project=True,
         backend=None,
+        layout="mul_ir",
     ):
         super().__init__(
             irreps_in1,
@@ -154,6 +159,16 @@ class TensorProduct(TensorProductBase):
             )
             else None
         )
+        self.layout = check_layout(layout)
+        self.x_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.y_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, x, y, weight=None):
         """Evaluate the Cartesian tensor product.
@@ -173,10 +188,14 @@ class TensorProduct(TensorProductBase):
             Features of shape (..., irreps_out.dim). Outputs are STF only
             when project=True.
         """
+        if self.x_layout is not None:
+            x = self.x_layout(x)
+        if self.y_layout is not None:
+            y = self.y_layout(y)
         validate_module_precision(self, (x, y, weight))
         if x.shape[-1] != self.input_dims[0] or y.shape[-1] != self.input_dims[1]:
             raise ValueError("Input feature dimensions do not match the irreps.")
-        weight = self.weight if weight is None else weight
+        weight = self.get_weights(weight)
         if weight.shape[-1] != self.weight_numel:
             raise ValueError("Weight size does not match the instructions.")
         if self.shared_weights and weight.ndim != 1:
@@ -185,8 +204,14 @@ class TensorProduct(TensorProductBase):
         if self.backend == "cuda" and x.is_cuda:
             from ...ops.cuda.co3.ictd import tensor_product as cuda_kernel
 
-            return cuda_kernel.evaluate(self, x, y, weight)
-        return torch_kernel.evaluate(self, x, y, weight)
+            result = cuda_kernel.evaluate(self, x, y, weight)
+        else:
+            result = torch_kernel.evaluate(self, x, y, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def couple(self, x, y, l1, l2, l3):
         """Contract one angular path before output projection."""

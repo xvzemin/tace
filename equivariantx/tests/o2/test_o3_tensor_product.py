@@ -237,7 +237,7 @@ def test_o3_tensor_product_internal_weights_axes_and_truncated_frames(
         inverse=True,
     )
     harmonics = o3.SphericalHarmonics(vector, True, "component", irreps_in=vector)
-    expected = reference(x, harmonics(r)[:, None], module.weight)
+    expected = reference(x, harmonics(r)[:, None], module.get_weights())
     torch.testing.assert_close(actual, expected, atol=2e-10, rtol=2e-10)
     d, di = o2.WignerD(1, 2)(r)
     with pytest.raises(ValueError, match="orders"):

@@ -465,14 +465,18 @@ def test_uv_convolution_geometry_precision(backend):
         o2.Gate(
             scalars,
             [torch.nn.SiLU() for _ in scalars],
-            o2.Irreps([(o2.Irrep("0e"), tensors.num_irreps)]),
+            o2.Irreps([(tensors.num_irreps, o2.Irrep("0e"))]),
             [torch.nn.Sigmoid()],
             tensors,
         )
         .float()
         .to(device)
     )
-    up = o2.Linear((frame.irreps_out * 2).regroup(), gate.irreps_in).float().to(device)
+    up = (
+        o2.Linear(frame.irreps_out.scale_multiplicities(2).regroup(), gate.irreps_in)
+        .float()
+        .to(device)
+    )
     down = o2.Linear(gate.irreps_out, frame.irreps_out).float().to(device)
     layer = (
         eqx.o2.UvO2TensorProductConv(

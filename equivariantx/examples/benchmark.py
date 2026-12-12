@@ -6,7 +6,8 @@ angular-sum couplings; matrix factors tie paths; O(2)-Linear applies a single
 source-only local map without a gate and is not an arbitrary binary TP.
 Aligned CGTP uses one axis per edge but multiple axes for an arbitrary tensor.
 Wigner 6j uses a fixed unit third input here, not a magnetic convolution.
-Raw TPs use native coordinates; interactions include layout/basis conversions.
+ICTP and ICTD start and finish in full irreducible Cartesian coordinates.
+Each exact interaction keeps one channel block per path through scatter.
 A binary product does not measure gather/scatter or radial/graph fusion. Even a
 complete interaction is not an end-to-end benchmark: fix the architecture,
 weights, requested derivatives and hardware to compare deployed MLIPs.
@@ -20,6 +21,7 @@ from pathlib import Path
 import torch
 from e3nn import o3
 
+from equivariantx import co3
 from equivariantx.examples.operators import (
     EXACT,
     INTERACTIONS,
@@ -39,6 +41,7 @@ from equivariantx.examples.plotting import (
     save_table,
     style,
 )
+from equivariantx.o3.paths import generate_paths
 
 SUITES = {
     "exact": {"conv": EXACT, "tp": EXACT},
@@ -105,15 +108,19 @@ def sweep(args, device, dtype, backend):
             internal_weights=False,
             shared_weights=False,
         ).to(device, dtype)
+        path_spec = generate_paths(hidden, hidden, angular)
+        paths, path_irreps = path_spec
         reference_edge = o3.TensorProduct(
             hidden,
             angular,
-            hidden,
-            instructions(hidden, angular, hidden, "uvu"),
+            path_irreps,
+            paths,
             internal_weights=False,
             shared_weights=False,
         ).to(device, dtype)
-        linears = Interaction("cgtp", hidden, backend).to(device, dtype)
+        linears = Interaction("cgtp", hidden, backend, path_spec=path_spec).to(
+            device, dtype
+        )
         index, vectors = graph(args, device)
         radial = radial_basis(vectors, 2.0)
         nodes = torch.randn(args.nodes, hidden.dim, device=device)
@@ -123,14 +130,19 @@ def sweep(args, device, dtype, backend):
         ]
         with torch.no_grad():
             target_tp = reference(x, y, w)
-            message = reference_edge(
-                linears.up(nodes)[index[0]],
-                linears.harmonics(vectors),
-                linears.radial(radial),
-            )
-            target_conv = linears.down(
-                torch.zeros_like(nodes).index_add_(0, index[1], message)
-            )
+            features = linears.up(nodes)
+            aggregated = nodes.new_zeros(args.nodes, path_irreps.dim)
+            for start in range(0, len(vectors), 256):
+                section = slice(start, start + 256)
+                source, target = index[:, section]
+                message = reference_edge(
+                    features[source],
+                    linears.harmonics(vectors[section]),
+                    linears.radial(radial[section]),
+                )
+                aggregated.index_add_(0, target, message)
+            target_conv = linears.down(aggregated)
+            del aggregated, message
         for workload in args.workloads:
             methods = dict.fromkeys(
                 m
@@ -168,22 +180,34 @@ def sweep(args, device, dtype, backend):
                     fn, decode, expected = op, op.output, target_tp
                     input_dim, rhs_dim = inputs[0].shape[1], inputs[1].shape[1]
                 else:
-                    op = Interaction(method, hidden, backend).to(device, dtype)
-                    for name in (
-                        "up",
-                        "down",
-                        *(("radial",) if method in EXACT else ()),
-                    ):
-                        getattr(op, name).load_state_dict(
-                            getattr(linears, name).state_dict()
-                        )
+                    op = Interaction(
+                        method,
+                        hidden,
+                        backend,
+                        path_spec=path_spec if method in EXACT else None,
+                    ).to(device, dtype)
+                    shared = ("up", "down", "radial") if method in EXACT else ("up",)
+                    with torch.no_grad():
+                        for name in shared:
+                            for param, ref in zip(
+                                getattr(op, name).parameters(),
+                                getattr(linears, name).parameters(),
+                                strict=True,
+                            ):
+                                param.copy_(ref)
 
                     def fn(x, v, r):
                         return op(x, v, index, r)
 
-                    inputs = (nodes, vectors, radial)
-                    decode, expected = torch.nn.Identity(), target_conv
-                    input_dim, rhs_dim = hidden.dim, 3
+                    features, expected = nodes, target_conv
+                    if op.cartesian:
+                        encode = co3.ChangeOfBasis(hidden, backend=backend).to(
+                            device, dtype
+                        )
+                        features, expected = encode(nodes), encode(target_conv)
+                    inputs = (features, vectors, radial)
+                    decode = torch.nn.Identity()
+                    input_dim, rhs_dim = features.shape[-1], 3
                 with torch.no_grad():
                     observed = decode(fn(*inputs))
                     if not observed.isfinite().all():
@@ -225,6 +249,13 @@ def sweep(args, device, dtype, backend):
                                     batch=args.batch,
                                     input_dim=input_dim,
                                     rhs_dim=rhs_dim,
+                                    output_dim=observed.shape[-1],
+                                    paths=len(paths)
+                                    if workload == "conv" and method in EXACT
+                                    else None,
+                                    down_weights=op.down.weight_numel
+                                    if workload == "conv"
+                                    else None,
                                     weights=op.weight_numel,
                                     max_abs_error=error,
                                     median_ms=ms,

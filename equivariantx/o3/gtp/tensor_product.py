@@ -40,7 +40,7 @@ class GauntTensorProduct(FactorizedTensorProduct):
 
     Notes
     -----
-    Features use e3nn's real basis and ``mul_ir`` layout. Weight factors act
+    Features use e3nn's real basis and the selected layout. Weight factors act
     on each input irrep/channel and each output irrep/channel/sector pair,
     in that order. They do not parameterize independent CG paths. Pass ones
     for the unweighted product. Output components without a coupling are zero.
@@ -68,6 +68,7 @@ class GauntTensorProduct(FactorizedTensorProduct):
         internal_weights=None,
         shared_weights=None,
         method="quadrature",
+        layout="mul_ir",
         backend=None,
     ):
         backend = resolve_backend(backend)
@@ -79,6 +80,7 @@ class GauntTensorProduct(FactorizedTensorProduct):
             internal_weights,
             shared_weights,
             backend,
+            layout=layout,
         )
         if method not in ("quadrature", "coefficients"):
             raise ValueError("method must be quadrature or coefficients.")

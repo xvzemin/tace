@@ -98,21 +98,21 @@ class Convolution(torch.nn.Module):
         n = lmax + 1
         hidden = self.EDGE_CHANNELS
         orders = [o2.Irrep(m, 1 if m == 0 else 0) for m in range(mmax + 1)]
-        node_irreps = o2.Irreps([(ir, (n - ir.m) * num_channel) for ir in orders])
+        node_irreps = o2.Irreps([((n - ir.m) * num_channel, ir) for ir in orders])
         self.irreps_out = node_irreps
-        self.irreps_in = o2.Irreps([(ir, 2 * mul) for ir, mul in node_irreps])
-        self.irreps_hidden = o2.Irreps([(ir, n * hidden) for ir in orders])
+        self.irreps_in = o2.Irreps([(2 * mul, ir) for mul, ir in node_irreps])
+        self.irreps_hidden = o2.Irreps([(n * hidden, ir) for ir in orders])
         self.num_components = sum(n - m for m in range(mmax + 1))
         self.weight_numel = self.num_components * 2 * num_channel
         self.radial_product = o2.TensorProduct(
             self.irreps_in,
-            [(o2.Irrep(0, 1), mul) for _, mul in self.irreps_in],
+            [(mul, o2.Irrep(0, 1)) for mul, _ in self.irreps_in],
             self.irreps_in,
             [(i, i, i, "uuu", False) for i in range(len(orders))],
             backend=eqx_backend("product"),
         )
         self.num_gates = (
-            sum(mul for ir, mul in self.irreps_hidden if gate_m0 or ir.m) // hidden
+            sum(mul for mul, ir in self.irreps_hidden if gate_m0 or ir.m) // hidden
         )
         scalar_irreps = [] if gate_m0 else [self.irreps_hidden[0]]
         gated_irreps = self.irreps_hidden if gate_m0 else self.irreps_hidden[1:]
@@ -121,16 +121,16 @@ class Convolution(torch.nn.Module):
         self.nonlinearity = o2.Gate(
             scalar_irreps,
             [None] * len(scalar_irreps),
-            [(o2.Irrep(0, 1), self.num_gates * hidden)] if self.num_gates else [],
+            [(self.num_gates * hidden, o2.Irrep(0, 1))] if self.num_gates else [],
             [None] if self.num_gates else [],
             gated_irreps,
             backend=eqx_backend("linear"),
         )
-        widths = [2 * mul for _, mul in self.irreps_hidden]
+        widths = [2 * mul for mul, _ in self.irreps_hidden]
         widths[0] += self.num_gates * hidden
         self.linear_up = o2.Linear(
             self.irreps_in,
-            list(zip(orders, widths)),
+            list(zip(widths, orders)),
             biases=use_bias,
             backend=eqx_backend("linear"),
         )
@@ -188,7 +188,7 @@ class Convolution(torch.nn.Module):
         )
         self.linear_coefs = o2.Linear(
             [self.irreps_in[0]],
-            [(o2.Irrep(0, 1), self.ece.weight_numel)],
+            [(self.ece.weight_numel, o2.Irrep(0, 1))],
             biases=use_bias,
             backend=eqx_backend("linear"),
         )
@@ -206,8 +206,8 @@ class Convolution(torch.nn.Module):
                 backend=eqx_backend("linear"),
             )
             self.radial_proj = o2.Linear(
-                [(o2.Irrep(0, 1), num_radial_basis)],
-                [(o2.Irrep(0, 1), 2 * num_head)],
+                [(num_radial_basis, o2.Irrep(0, 1))],
+                [(2 * num_head, o2.Irrep(0, 1))],
                 biases=use_bias,
                 backend=eqx_backend("linear"),
             )
@@ -233,7 +233,7 @@ class Convolution(torch.nn.Module):
         num_channel, gate_m0 = self.num_channel, self.gate_m0
         hidden = self.EDGE_CHANNELS
         offset = self.linear_up.irreps_out.dim // hidden
-        orders = [ir for ir, _ in self.irreps_hidden]
+        orders = [ir for _, ir in self.irreps_hidden]
         reshape_in, reshape_out = self.reshape_in, self.reshape_out
         expand = [
             j
@@ -362,7 +362,7 @@ class Convolution(torch.nn.Module):
             module = getattr(self, name)
             weights, biases = [], []
             names = (name, "linear_glu") if name == "linear_up" else (name,)
-            for ir, _ in module.irreps_in:
+            for _, ir in module.irreps_in:
                 suffix = "m0_rlinear" if ir.m == 0 else f"ms_clinear.{ir.m - 1}.fc"
                 matrices = [
                     state_dict.pop(prefix + layer + "." + suffix + ".weight")

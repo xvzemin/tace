@@ -5,6 +5,8 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...ops import config, resolve_backend
 from ...ops.common.convolution import edge_indices
 from ...ops.common.o3 import validate_projection_workspace
@@ -17,10 +19,12 @@ from ...ops.torch.o3.cgtp import convolution as torch_kernel
 
 
 class O3TensorProductConv(torch.nn.Module):
-    """Gather, couple and sum O(3) features in flattened ``ir_mul`` layout.
+    """Gather, couple and sum O(3) features.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     tensor_product : e3nn.o3.TensorProduct
         Defines the irreps, instructions and normalization. Only ``uvu``
         instructions are supported. Weights are supplied to :meth:`forward`.
@@ -79,6 +83,7 @@ class O3TensorProductConv(torch.nn.Module):
         batch_paths=False,
         radial_mode="last",
         projection_workspace_bytes=None,
+        layout="ir_mul",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -217,6 +222,16 @@ class O3TensorProductConv(torch.nn.Module):
                 normalization,
             )
         )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in1, self.layout, "ir_mul", self.backend
+        )
+        self.edge_attrs_layout = feature_layout(
+            self.irreps_in2, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
 
     def forward(
         self,
@@ -286,6 +301,48 @@ class O3TensorProductConv(torch.nn.Module):
         torch.Tensor
             Target features, shape ``(num_nodes, irreps_out.dim)``.
         """
+        if self.features_layout is not None:
+            features = self.features_layout(features)
+        if (
+            self.edge_attrs_layout is not None
+            and edge_attrs is not None
+            and vectors is None
+        ):
+            edge_attrs = self.edge_attrs_layout(edge_attrs)
+        result = self.convolve(
+            features,
+            edge_attrs,
+            radial,
+            projection,
+            edge_index,
+            num_nodes,
+            vectors=vectors,
+            amplitudes=amplitudes,
+            radial_network=radial_network,
+            edge_pairs=edge_pairs,
+            projection_workspace_bytes=projection_workspace_bytes,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def convolve(
+        self,
+        features,
+        edge_attrs,
+        radial,
+        projection,
+        edge_index,
+        num_nodes=None,
+        *,
+        vectors=None,
+        amplitudes=None,
+        radial_network=None,
+        edge_pairs=None,
+        projection_workspace_bytes=None,
+    ):
         budget = validate_projection_workspace(
             self.projection_workspace_bytes
             if projection_workspace_bytes is None

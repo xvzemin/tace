@@ -7,6 +7,8 @@ from typing import NamedTuple, Sequence
 
 import torch
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from .clebsch_gordan import clebsch_gordan_product, coupling_entries
@@ -100,13 +102,13 @@ class ContractionPaths:
         if shared:
             self.path_normalizations = {}
         self.irreps_in = Irreps(irreps_in)
-        muls = {mul for _, mul in self.irreps_in}
+        muls = {mul for mul, _ in self.irreps_in}
         if len(muls) != 1:
             raise ValueError("Input irreps must have one common multiplicity.")
         self.num_channels = muls.pop()
-        self._input_irreps = tuple(ir for ir, _ in self.irreps_in)
+        self._input_irreps = tuple(ir for _, ir in self.irreps_in)
         requested_irreps_out = Irreps(irreps_out)
-        if any(mul != self.num_channels for _, mul in requested_irreps_out):
+        if any(mul != self.num_channels for mul, _ in requested_irreps_out):
             raise ValueError(
                 "AsymmetricContraction input and requested output entries must "
                 "use the same multiplicity."
@@ -121,10 +123,10 @@ class ContractionPaths:
         self.path_mode = path_mode
 
         output_types = []
-        for ir, _ in requested_irreps_out:
+        for _, ir in requested_irreps_out:
             if ir not in output_types:
                 output_types.append(ir)
-        self.irreps_out_types = Irreps([(ir, self.num_channels) for ir in output_types])
+        self.irreps_out_types = Irreps([(self.num_channels, ir) for ir in output_types])
         allowed_outputs = set(output_types)
         filtered_states = tuple(
             tuple(
@@ -151,11 +153,11 @@ class ContractionPaths:
                 for _, intermediates in states:
                     output_counts[intermediates[-1]] += 1
             base_irreps_out = Irreps(
-                [(ir, output_counts[ir]) for ir in output_types if output_counts[ir]]
+                [(output_counts[ir], ir) for ir in output_types if output_counts[ir]]
             )
             next_output_index = {}
             offset = 0
-            for ir, mul in base_irreps_out:
+            for mul, ir in base_irreps_out:
                 next_output_index[ir] = offset
                 offset += mul
             paths_by_order = []
@@ -171,10 +173,10 @@ class ContractionPaths:
 
         self._base_irreps_out = base_irreps_out
         self.output_is_contiguous = all(
-            ir.dim == 1 or mul == 1 for ir, mul in base_irreps_out
+            ir.dim == 1 or mul == 1 for mul, ir in base_irreps_out
         )
         self.irreps_out = Irreps(
-            [(ir, mul * self.num_channels) for ir, mul in base_irreps_out]
+            [(mul * self.num_channels, ir) for mul, ir in base_irreps_out]
         )
         self._paths_by_order = tuple(paths_by_order)
         self.order_num_paths = tuple(len(paths) for paths in self._paths_by_order)
@@ -325,6 +327,8 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in : Irreps, str, or sequence
         Representation of every independent input. All entries must have one
         common multiplicity, which is interpreted as the channel count.
@@ -348,7 +352,7 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
 
     Notes
     -----
-    Inputs and outputs use flattened ``ir_mul`` layout. Weights are always
+    Inputs and outputs use the selected layout. Weights are always
     supplied externally and are applied directly to the enumerated paths.
     ``weight_numel`` gives the required trailing weight dimension. Every path
     multiplies the time parities of its leaves; external weights are invariant.
@@ -375,6 +379,7 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
         algorithm: str = "recursive",
         path_mode: str = "sum",
         backend: str | None = None,
+        layout="ir_mul",
     ) -> None:
         torch.nn.Module.__init__(self)
         super().__init__(
@@ -389,6 +394,13 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
             "_basis_reference", torch.empty(0, dtype=torch.float64), persistent=False
         )
         self.set_algorithm(algorithm)
+        self.layout = check_layout(layout)
+        self.factors_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
 
     def build_contraction(self):
         """Build the selected execution plan without changing the path basis."""
@@ -467,7 +479,7 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
             return features.flatten(-2)
         outputs = []
         offset = 0
-        for ir, mul in self._base_irreps_out:
+        for mul, ir in self._base_irreps_out:
             width = ir.dim * mul
             values = features[..., offset : offset + width, :].reshape(
                 *features.shape[:-2], mul, ir.dim, self.num_channels
@@ -508,6 +520,8 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
         torch.Tensor
             Contracted features with shape ``(..., irreps_out.dim)``.
         """
+        if self.factors_layout is not None:
+            inputs = tuple(self.factors_layout(x) for x in inputs)
         if isinstance(inputs, torch.Tensor) or len(inputs) != self.correlation:
             raise ValueError(
                 f"Expected a sequence of {self.correlation} independent inputs."
@@ -530,7 +544,12 @@ class AsymmetricContraction(ContractionPaths, torch.nn.Module):
             from ..ops.cuda.o2.contraction import evaluate
         else:
             from ..ops.torch.o2.contraction import evaluate
-        return evaluate(self, inputs, weight, leading_shape)
+        result = evaluate(self, inputs, weight, leading_shape)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self) -> str:
         return (
@@ -581,7 +600,7 @@ class SymmetricContraction(AsymmetricContraction):
         Parameters
         ----------
         features : torch.Tensor
-            Features of shape ``(..., irreps_in.dim)`` in ``ir_mul`` layout.
+            Features of shape ``(..., irreps_in.dim)`` in the selected layout.
         weight : torch.Tensor
             Weights of shape ``(..., weight_numel)``. Leading dimensions
             broadcast with the features.
@@ -589,6 +608,6 @@ class SymmetricContraction(AsymmetricContraction):
         Returns
         -------
         torch.Tensor
-            Features of shape ``(..., irreps_out.dim)`` in ``ir_mul`` layout.
+            Features of shape ``(..., irreps_out.dim)`` in the selected layout.
         """
         return super().forward((features,) * self.correlation, weight)

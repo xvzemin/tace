@@ -26,6 +26,19 @@ def pack(values, storage):
     return torch.cat([value.flatten(-2) for value in values], -1)
 
 
+def broadcast_linear(module, features, weight, bias):
+    """Mix broadcast channel weights in the declared feature layout."""
+    shape = torch.broadcast_shapes(
+        features.shape[:-1], weight.shape[:-1], bias.shape[:-1]
+    )
+    inputs = unpack(features, module.channel_layout[0], module.layout)
+    outputs = linear(inputs, weight, bias, module.channel_layout, shape)
+    zero = features[..., :0].sum() + weight[..., :0].sum() + bias[..., :0].sum()
+    return (
+        pack(outputs, module.layout) if outputs else features.new_empty((*shape, 0))
+    ) + zero
+
+
 def primal(metadata, features, weight, bias, *, ordinary=False):
     """Use grouped GEMMs or the independent path-wise Torch reference."""
     storage, layout = parse_metadata(metadata)

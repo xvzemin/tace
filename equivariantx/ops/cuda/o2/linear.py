@@ -14,7 +14,7 @@ def linear(module, features, weight, bias, leading_shape):
     """Fuse shared path contractions, scaling, output layout and scalar bias."""
     if (
         hasattr(module, "channel_metadata")
-        and supported(features, weight, bias, module.layout)
+        and supported(features, weight, bias, module.channel_layout)
         and (not forward_ad_active())
     ):
         output = evaluate(module.channel_metadata, features, weight, bias)

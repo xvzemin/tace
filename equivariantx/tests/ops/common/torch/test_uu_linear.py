@@ -213,12 +213,6 @@ def test_broadcast_and_empty(monkeypatch, space, mode, device):
     gradients = [torch.autograd.grad(y.sin().sum(), inputs) for y in (actual, expected)]
     torch.testing.assert_close(*gradients, atol=3e-10, rtol=3e-10)
     for irreps_in, irreps_out in [("", "2x0e"), ("2x1m", "2x0e"), ("2x0e", "")]:
-        if mode == "expand" and irreps_out:
-            with pytest.raises(ValueError, match="multiplicities must be positive"):
-                {"o2": o2, "co2": co2}[space].UuLinear(
-                    irreps_in, irreps_out, 2, path_mode=mode, backend="cuda"
-                )
-            continue
         empty = {"o2": o2, "co2": co2}[space].UuLinear(
             irreps_in, irreps_out, 2, path_mode=mode, backend="cuda"
         )

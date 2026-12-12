@@ -220,8 +220,14 @@ def test_merge_rms_norm_training_round_trip(monkeypatch):
         for n, x, y in zip(original, dg, grads, strict=True):
             assert (x is None) == (y is None), n
             if x is not None:
+                # Use the same scale as the EQX mixed-derivative test.
+                scale = y.abs().amax().clamp_min(1) if y.numel() else 1
                 torch.testing.assert_close(
-                    x, y, atol=6e-5, rtol=3e-4, msg=lambda s: f"{n}: {s}"
+                    x / scale,
+                    y / scale,
+                    atol=2e-5,
+                    rtol=2e-5,
+                    msg=lambda s: f"{n}: {s}",
                 )
 
 

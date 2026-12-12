@@ -444,13 +444,16 @@ def contract(
         if projected:
             if source is None:
                 source = target = torch.arange(operands[0].shape[0], device=device)
+            # Trace branches and angular tiles can share one radial column.
+            columns = [p[8] for p in paths if p[8] >= 0]
             project(
                 weight_numel,
                 source,
                 target,
                 projected,
                 partial(contract_direct, metadata, batch_paths=batch_paths),
-                complete=sum(p[3] * p[4] for p in paths if p[8] >= 0) == weight_numel,
+                complete=len(set(columns)) == len(columns)
+                and sum(p[3] * p[4] for p in paths if p[8] >= 0) == weight_numel,
                 output_role=4,
                 chunk_size=CHUNK_SIZE,
                 workspace_bytes=min(

@@ -5,6 +5,7 @@ import torch
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision, validate_precision
 from ..ops.torch.o2 import circular_harmonics as torch_kernel
+from ..utils.layout import check_layout
 from .irreps import Irrep, Irreps
 
 
@@ -14,6 +15,7 @@ def circular_harmonics(
     *,
     normalize: bool = True,
     backend: str | None = None,
+    layout: str = "ir_mul",
 ) -> torch.Tensor:
     """Evaluate real circular harmonics through order ``mmax``.
 
@@ -23,6 +25,8 @@ def circular_harmonics(
         Two-dimensional vectors with shape ``(..., 2)``.
     mmax : int
         Largest circular order to return.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Output feature layout. Each circular order has multiplicity one.
     normalize : bool, optional
         Normalize each nonzero vector before constructing the harmonics. If
         ``False``, order ``m`` is homogeneous of degree ``m`` in the input.
@@ -44,6 +48,7 @@ def circular_harmonics(
     >>> o2.circular_harmonics(torch.tensor([1.0, 0.0]), 2).tolist()
     [1.0, 1.0, 0.0, 1.0, 0.0]
     """
+    check_layout(layout)
     backend = resolve_backend(backend, input.device)
     if not isinstance(mmax, int):
         raise TypeError("mmax must be an integer.")
@@ -70,6 +75,8 @@ class CircularHarmonics(torch.nn.Module):
     ----------
     mmax : int
         Largest circular order in the output.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Output feature layout. Each circular order has multiplicity one.
     normalize : bool, optional
         If ``True``, normalize each input vector so the output depends only on
         direction. If ``False``, return homogeneous circular solid harmonics.
@@ -82,7 +89,7 @@ class CircularHarmonics(torch.nn.Module):
 
     Notes
     -----
-    The output follows flattened ``ir_mul`` order from ``0ee`` through
+    The output follows the selected layout from ``0ee`` through
     ``mmax`` and has representation metadata in ``irreps_out``.
 
     Examples
@@ -101,10 +108,12 @@ class CircularHarmonics(torch.nn.Module):
         normalize: bool = True,
         time_reversal: bool = False,
         backend: str | None = None,
+        layout: str = "ir_mul",
     ) -> None:
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
+        self.layout = check_layout(layout)
         if not isinstance(mmax, int):
             raise TypeError("mmax must be an integer.")
         if mmax < 0:
@@ -113,11 +122,11 @@ class CircularHarmonics(torch.nn.Module):
         self.normalize = bool(normalize)
         self.time_reversal = bool(time_reversal)
         input_time_parity = -1 if self.time_reversal else 1
-        self.irreps_in = Irreps([(Irrep(1, 0, input_time_parity), 1)])
+        self.irreps_in = Irreps([(1, Irrep(1, 0, input_time_parity))])
         self.irreps_out = Irreps(
-            [(Irrep("0ee"), 1)]
+            [(1, Irrep("0ee"))]
             + [
-                (Irrep(order, 0, input_time_parity**order), 1)
+                (1, Irrep(order, 0, input_time_parity**order))
                 for order in range(1, mmax + 1)
             ]
         )

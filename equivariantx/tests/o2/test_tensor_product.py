@@ -211,7 +211,7 @@ def test_o2_tensor_product_coupling_normalization(
 def test_o2_uuu_matches_diagonal_uvw(double_precision, batch_size, ir1, ir2):
     channels = 16
     ir1, ir2 = o2.Irrep(ir1), o2.Irrep(ir2)
-    irreps_out = o2.Irreps([(ir, channels) for ir in ir1 * ir2])
+    irreps_out = o2.Irreps([(channels, ir) for ir in ir1 * ir2])
     kwargs = dict(
         internal_weights=False, shared_weights=False, path_normalization="none"
     )
@@ -259,9 +259,9 @@ def test_o2_tensor_product_preserves_time_parity(backend):
         irreps_out,
         [
             (i, j, k, "uuu", True)
-            for i, (a, _) in enumerate(irreps_in)
-            for j, (b, _) in enumerate(irreps_in)
-            for k, (c, _) in enumerate(irreps_out)
+            for i, (_, a) in enumerate(irreps_in)
+            for j, (_, b) in enumerate(irreps_in)
+            for k, (_, c) in enumerate(irreps_out)
             if c in a * b
         ],
         backend=backend,
@@ -286,9 +286,9 @@ def test_o2_tensor_product_cuda_derivatives(shared, dtype):
     irreps = o2.Irreps("3x0e+3x0o+3x1m+3x2m")
     instructions = [
         (i, j, k, "uuu", (i + j + k) % 3 != 0)
-        for i, (a, _) in enumerate(irreps)
-        for j, (b, _) in enumerate(irreps)
-        for k, (c, _) in enumerate(irreps)
+        for i, (_, a) in enumerate(irreps)
+        for j, (_, b) in enumerate(irreps)
+        for k, (_, c) in enumerate(irreps)
         if c in a * b
     ]
     reference = o2.TensorProduct(
@@ -351,7 +351,7 @@ def test_o2_tensor_product_cuda_compile_and_empty():
             actual, expected = function(x, x), reference(x, x)
             torch.testing.assert_close(actual, expected)
             gradients = [
-                torch.autograd.grad(y.square().sum(), (x, f.weight))
+                torch.autograd.grad(y.square().sum(), (x, *f.weight))
                 for y, f in ((actual, module), (expected, reference))
             ]
             for a, b in zip(*gradients):

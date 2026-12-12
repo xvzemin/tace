@@ -6,6 +6,42 @@ from ..ops import config
 from .autograd import nested_forward_ad
 
 
+def check_layout(layout):
+    if layout not in ("mul_ir", "ir_mul"):
+        raise ValueError("layout must be 'mul_ir' or 'ir_mul'.")
+    return layout
+
+
+def component_channels(value, mul, dim, layout):
+    """View a flat block as (..., components, channels)."""
+    if layout == "ir_mul":
+        return value.unflatten(-1, (dim, mul))
+    return value.unflatten(-1, (mul, dim)).transpose(-1, -2)
+
+
+def flatten_channels(value, layout):
+    """Flatten a component-by-channel block in representation order."""
+    return (value if layout == "ir_mul" else value.transpose(-1, -2)).flatten(-2)
+
+
+def repeated_matrix(matrix, mul, layout):
+    """Repeat an irrep matrix on the multiplicity axis."""
+    identity = torch.eye(mul, dtype=matrix.dtype, device=matrix.device)
+    if layout == "ir_mul":
+        block = matrix[..., :, None, :, None] * identity[:, None, :]
+    else:
+        block = matrix[..., None, :, None, :] * identity[:, None, :, None]
+    size = mul * matrix.shape[-1]
+    return block.reshape(*matrix.shape[:-2], size, size)
+
+
+def feature_layout(irreps, source, target, backend=None):
+    """Build a flat block permutation only when feature storage differs."""
+    if source == target or not any(mul > 1 and ir.dim > 1 for mul, ir in irreps):
+        return None
+    return TransposeIrrepsLayout(irreps, source=source, target=target, backend=backend)
+
+
 def channel_permutation(irreps):
     """Return the flat indices mapping blockwise mul_ir to ir_mul."""
     chunks = [
@@ -53,7 +89,9 @@ class TransposeIrrepsLayout(torch.nn.Module):
         from ..ops import resolve_backend
 
         super().__init__()
-        self.irreps = self.irreps_type(irreps)
+        self.irreps = (
+            self.irreps_type(irreps) if hasattr(self, "irreps_type") else irreps
+        )
         if source not in ("ir_mul", "mul_ir") or target not in ("ir_mul", "mul_ir"):
             raise ValueError("source and target must be 'mul_ir' or 'ir_mul'.")
         self.source, self.target = source, target
@@ -89,9 +127,11 @@ class TransposeIrrepsLayout(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.common.layout import grouped_permute
 
+            if features.ndim == 2:
+                return grouped_permute(features, index, reverse, self.widths)
             return grouped_permute(
                 features.reshape(-1, self.dim), index, reverse, self.widths
-            ).reshape(features.shape)
+            ).view_as(features)
         return permute(features, index, reverse)
 
     def transform(self, features, source, target, flat_in, flat_out):

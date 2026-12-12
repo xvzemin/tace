@@ -54,7 +54,7 @@ def reference(
         imaginary = real1 * imag2 + imag1 * real2
         return torch.stack((real, imaginary), dim=dim) * scale
 
-    if ir_out.is_even_scalar():
+    if ir_out.is_reflection_even_scalar():
         return (real1 * real2 + imag1 * imag2).unsqueeze(dim) * scale
     imaginary = imag1 * real2 - real1 * imag2
     if ir2.m > ir1.m:
@@ -84,7 +84,7 @@ def shared_reference(input1, ir1, input2, ir2, irreps_out, *, elementwise):
     for ir in irreps_out:
         if ir.m == ir1.m + ir2.m:
             value = torch.stack((ac - bd, ad + bc), dim=dim)
-        elif ir.is_even_scalar():
+        elif ir.is_reflection_even_scalar():
             value = (ac + bd).unsqueeze(dim)
         else:
             imaginary = bc - ad if ir1.m >= ir2.m else ad - bc

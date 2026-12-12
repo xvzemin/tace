@@ -1,5 +1,7 @@
 """Spherical O(3) operators and Cartesian tensor decomposition."""
 
+from e3nn.o3 import Irrep, Irreps
+
 from . import cgtp, gtp, mtp, wigner6j
 from .cgtp import (
     ElementwiseTensorProduct,
@@ -31,6 +33,8 @@ from .wigner6j.convolution import Wigner6jTensorProductConv
 from .wigner6j.tensor_product import Wigner6jTensorProduct
 
 __all__ = [
+    "Irrep",
+    "Irreps",
     "TransposeIrrepsLayout",
     "SymmetricContraction",
     "AsymmetricContraction",

@@ -8,6 +8,7 @@ from e3nn import o3
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.co3 import cartesian_harmonics as torch_kernel
+from ..utils.layout import check_layout, feature_layout
 from .basis import path_matrix
 from .irreps import Irrep, Irreps
 
@@ -27,6 +28,8 @@ class CartesianHarmonics(torch.nn.Module):
     irreps_in : Irreps or str, optional
         A single vector or axial-vector representation. Defaults to 1o.
 
+    layout : {"mul_ir", "ir_mul"}, optional
+        Output feature layout.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
         Exact Torch formulas or native low-order CUDA harmonics. Both expose
@@ -51,6 +54,7 @@ class CartesianHarmonics(torch.nn.Module):
         irreps_in=None,
         *,
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -90,6 +94,8 @@ class CartesianHarmonics(torch.nn.Module):
                     "Output parities must be the corresponding powers of input parities."
                 )
             self.irreps_out = labels
+        self.layout = check_layout(layout)
+        self.output_layout = feature_layout(self.irreps_out, layout, "mul_ir", backend)
         self.normalize = normalize
         self.normalization = normalization
         self.lmax = max(degrees, default=0)
@@ -126,8 +132,14 @@ class CartesianHarmonics(torch.nn.Module):
         if self.backend == "cuda" and vectors.is_cuda:
             from ..ops.cuda.co3 import cartesian_harmonics as cuda_kernel
 
-            return cuda_kernel.evaluate(self, vectors)
-        return torch_kernel.evaluate(self, vectors)
+            output = cuda_kernel.evaluate(self, vectors)
+        else:
+            output = torch_kernel.evaluate(self, vectors)
+        return (
+            self.output_layout.inverse(output)
+            if self.output_layout is not None
+            else output
+        )
 
     def extra_repr(self):
         return f"{self.irreps_out}, normalize={self.normalize}, normalization={self.normalization}"

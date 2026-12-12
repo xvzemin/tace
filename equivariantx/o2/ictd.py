@@ -6,6 +6,7 @@ from ..ops import resolve_backend
 from ..ops.common.ictd import dense_basis, initialize, restore
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o2 import ictd as torch_kernel
+from ..utils.layout import check_layout
 from .clebsch_gordan import clebsch_gordan_product
 from .irreps import Irrep, Irreps
 
@@ -85,6 +86,8 @@ class ICTD(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Flat output layout. Each coupling path has multiplicity one.
     rank : int
         Non-negative Cartesian tensor rank.
     backend : {None, "torch", "cuda"}, optional
@@ -131,7 +134,7 @@ class ICTD(torch.nn.Module):
 
     dimension = 2
 
-    def __init__(self, rank, *, backend=None, dtype=None, device=None):
+    def __init__(self, rank, *, backend=None, dtype=None, device=None, layout="ir_mul"):
         backend = resolve_backend(backend, device)
         super().__init__()
         if not isinstance(rank, int) or rank < 0:
@@ -139,10 +142,11 @@ class ICTD(torch.nn.Module):
         if dtype is not None and not dtype.is_floating_point:
             raise TypeError("dtype must be a real floating-point dtype.")
         self.rank = rank
+        self.layout = check_layout(layout)
         self.dim = 2**rank
         self.backend = backend
         initialize(self, rank, Irrep(0, 1), Irrep(1, 0), coupling_matrix, dtype, device)
-        self.irreps_out = Irreps([(path[-1], 1) for path in self.paths])
+        self.irreps_out = Irreps([(1, path[-1]) for path in self.paths])
 
     def __getattr__(self, name):
         value = super().__getattr__(name)

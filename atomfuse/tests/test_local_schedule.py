@@ -422,7 +422,7 @@ def test_full_order_magnetic_frames_and_spin_gradients(
         gate = layers[-1].rejector.nonlinearity.act_gates
         odd = next(
             a
-            for (ir, _), a in zip(gate.irreps_in, gate.acts, strict=True)
+            for (_, ir), a in zip(gate.irreps_in, gate.acts, strict=True)
             if ir.t == -1
         )
         with monkeypatch.context() as mp:

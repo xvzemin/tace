@@ -5,6 +5,8 @@ from functools import lru_cache
 
 import torch
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.co2 import basis as torch_kernel
@@ -114,6 +116,8 @@ class ChangeOfBasis(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps : Irreps or str
         Representation labels and channel multiplicities.
     inverse : bool, optional
@@ -126,8 +130,8 @@ class ChangeOfBasis(torch.nn.Module):
 
     Notes
     -----
-    Spherical O(2) features use ``ir_mul`` layout; Cartesian tensors use
-    ``mul_ir`` layout.
+    By default, compact O(2) features use ``ir_mul`` and Cartesian tensors
+    use ``mul_ir``. An explicit layout applies to both.
 
     Examples
     --------
@@ -142,7 +146,7 @@ class ChangeOfBasis(torch.nn.Module):
     >>> torch.testing.assert_close(to_spherical(tensor), x)
     """
 
-    def __init__(self, irreps, inverse=False, *, backend=None):
+    def __init__(self, irreps, inverse=False, *, backend=None, layout=None):
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
@@ -163,17 +167,38 @@ class ChangeOfBasis(torch.nn.Module):
                 path_matrix(m).to(torch.get_default_dtype()).clone(),
                 persistent=False,
             )
+        self.layout = None if layout is None else check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in,
+            self.layout or ("mul_ir" if inverse else "ir_mul"),
+            ("mul_ir" if inverse else "ir_mul"),
+            self.backend,
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out,
+            self.layout or ("ir_mul" if inverse else "mul_ir"),
+            ("ir_mul" if inverse else "mul_ir"),
+            self.backend,
+        )
 
     def forward(self, features):
         """Transform features with trailing size irreps_in.dim."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.shape[-1] != self.input_dim:
             raise ValueError("The feature dimension does not match irreps_in.")
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co2 import basis as cuda_kernel
 
-            return cuda_kernel.change_basis(self, features)
-        return torch_kernel.change_basis(self, features)
+            result = cuda_kernel.change_basis(self, features)
+        else:
+            result = torch_kernel.change_basis(self, features)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return f"{self.irreps_in} -> {self.irreps_out}, inverse={self.inverse}"
@@ -191,6 +216,8 @@ class Projector(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps : Irreps or str
         Cartesian representation layout.
     method : {"matrix", "factorized"}, optional
@@ -211,7 +238,7 @@ class Projector(torch.nn.Module):
     >>> torch.testing.assert_close(result, expected)
     """
 
-    def __init__(self, irreps, *, method="matrix", backend=None):
+    def __init__(self, irreps, *, method="matrix", backend=None, layout="mul_ir"):
         backend = resolve_backend(backend)
         super().__init__()
         if method not in ("matrix", "factorized"):
@@ -237,6 +264,13 @@ class Projector(torch.nn.Module):
                 self.projection_matrix(m).to(torch.get_default_dtype()).clone(),
                 persistent=False,
             )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def projection_matrix(self, m):
         """Return fixed coefficients for the selected projection method."""
@@ -244,14 +278,22 @@ class Projector(torch.nn.Module):
 
     def forward(self, features):
         """Project equal-order Cartesian blocks together."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.shape[-1] != self.input_dim:
             raise ValueError("The feature dimension does not match irreps_in.")
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co2 import basis as cuda_kernel
 
-            return cuda_kernel.project(self, features)
-        return torch_kernel.project(self, features)
+            result = cuda_kernel.project(self, features)
+        else:
+            result = torch_kernel.project(self, features)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return f"{self.irreps_in}, method={self.method}"

@@ -7,6 +7,7 @@ import torch
 from ...ops import resolve_backend
 from ...ops.precision import validate_module_precision
 from ...ops.torch.co3.conv import linear as torch_kernel
+from ...utils.layout import feature_layout
 from ..basis import path_matrix
 from ..linear import Linear as CartesianLinear
 
@@ -25,7 +26,9 @@ class Linear(CartesianLinear):
         CUDA packs contiguous group matrices in one permutation. CPU inputs
         use ordinary PyTorch operations.
     output_basis : {"spherical", "cartesian"}, optional
-        Angular storage after projection, in flattened ``mul_ir`` layout.
+        Angular storage after projection.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Output feature layout. The input layout is encoded by ``input_indices``.
     **kwargs
         Weight, bias and normalization arguments of :class:`equivariantx.co3.Linear`.
 
@@ -47,11 +50,17 @@ class Linear(CartesianLinear):
         *,
         backend=None,
         output_basis="spherical",
+        layout="mul_ir",
         **kwargs,
     ):
         backend = resolve_backend(backend)
         super().__init__(
-            irreps_in, irreps_out, output_basis=output_basis, backend=backend, **kwargs
+            irreps_in,
+            irreps_out,
+            output_basis=output_basis,
+            backend=backend,
+            layout=layout,
+            **kwargs,
         )
         self.backend = backend
         indices = torch.as_tensor(input_indices, dtype=torch.long, device="cpu")
@@ -143,6 +152,9 @@ class Linear(CartesianLinear):
         self.register_buffer(
             "input_expansion", indices.to(index).clone(), persistent=False
         )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", backend
+        )
         self.set_reference_bases()
 
     def set_reference_bases(self):
@@ -172,8 +184,14 @@ class Linear(CartesianLinear):
         if self.backend == "cuda" and features.is_cuda:
             from ...ops.cuda.co3.conv import linear as cuda_kernel
 
-            return cuda_kernel.evaluate(self, features, weight, bias)
-        return torch_kernel.evaluate(self, features, weight, bias)
+            value = cuda_kernel.evaluate(self, features, weight, bias)
+        else:
+            value = torch_kernel.evaluate(self, features, weight, bias)
+        return (
+            self.output_layout.inverse(value)
+            if self.output_layout is not None
+            else value
+        )
 
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse)

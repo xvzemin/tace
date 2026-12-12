@@ -2,6 +2,8 @@
 
 import torch
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import config, resolve_backend
 from ..ops.common.cartesian_frame import analysis, build_plan, uu_paths
 from ..ops.common.gate import gate_program
@@ -59,6 +61,8 @@ class CartesianConvolution(torch.nn.Module):
         torch.Tensor
             Cartesian node features of shape ``(nodes, frame_out.input_dim)``.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
         if edge_pairs is not None:
             from ..ops.common.edge_pairs import reciprocal_weights
 
@@ -94,18 +98,24 @@ class CartesianConvolution(torch.nn.Module):
                     w = w + projection[-1]
             x = self.reference_local(features, w, edge_index, rotation)
             msg = torch_frame.to_global(self.frame_out, x, rotation) * cutoff
-            return features.new_zeros(
+            result = features.new_zeros(
                 (features.shape[0], self.frame_out.input_dim)
             ).index_add(0, edge_index[1], msg)
-        return self.plan(
-            features,
-            weights,
-            edge_index,
-            rotation,
-            cutoff,
-            self.operands(),
-            radial_network=radial_network,
-            projection=projection,
+        else:
+            result = self.plan(
+                features,
+                weights,
+                edge_index,
+                rotation,
+                cutoff,
+                self.operands(),
+                radial_network=radial_network,
+                projection=projection,
+            )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
         )
 
 
@@ -114,6 +124,8 @@ class UuTensorProductConv(CartesianConvolution):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     frame_in, frame_out : co2.LocalFrame
         Direct Cartesian restriction and synthesis.
     linear : co2.UuLinear
@@ -133,7 +145,14 @@ class UuTensorProductConv(CartesianConvolution):
     """
 
     def __init__(
-        self, frame_in, linear, frame_out, *, backend=None, radial_mode="full"
+        self,
+        frame_in,
+        linear,
+        frame_out,
+        *,
+        backend=None,
+        radial_mode="full",
+        layout="mul_ir",
     ):
         super().__init__()
         if (
@@ -151,6 +170,13 @@ class UuTensorProductConv(CartesianConvolution):
         self.weight_numel = linear.weight_numel
         self.radial_mode = radial_mode
         self.plan = build_plan(self)
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            frame_in.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            frame_out.irreps_in, self.layout, "mul_ir", self.backend
+        )
 
     def local_program(self, p, source, maps, weights, slot):
         return uu_paths(p, self.linear, source, weights)
@@ -165,6 +191,8 @@ class UvTensorProductConv(CartesianConvolution):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     frame_in, frame_out : co2.LocalFrame
         Direct Cartesian restriction and synthesis.
     up, down : co2.Linear
@@ -201,6 +229,7 @@ class UvTensorProductConv(CartesianConvolution):
         hidden=(),
         backend=None,
         radial_mode="full",
+        layout="mul_ir",
     ):
         super().__init__()
         blocks = ((up, gate), *hidden)
@@ -234,6 +263,13 @@ class UvTensorProductConv(CartesianConvolution):
         self.weight_numel = sum(mul for mul, ir in up.irreps_in)
         self.radial_mode = radial_mode
         self.plan = build_plan(self)
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            frame_in.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            frame_out.irreps_in, self.layout, "mul_ir", self.backend
+        )
 
     def operands(self):
         return tuple(
@@ -260,7 +296,7 @@ class UvTensorProductConv(CartesianConvolution):
         def channel_map(layer, parts, slot):
             weight = p.input(slot, "shared", layer.weight_numel)
             bias = p.input(slot + 1, "shared", layer.bias_numel)
-            values = linear_program(p, parts, weight, bias, layer.layout)
+            values = linear_program(p, parts, weight, bias, layer.channel_layout)
             return [
                 p.transpose(v, ir.dim, mul)
                 for v, (mul, ir) in zip(values, layer.irreps_out)

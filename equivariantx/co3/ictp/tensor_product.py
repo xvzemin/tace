@@ -6,6 +6,8 @@ from functools import lru_cache
 
 import torch
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...ops import config, resolve_backend
 from ...ops.common.irreducible_product import coefficients as sparse_coefficients
 from ...ops.common.sparse_coefficients import bilinear_tables
@@ -299,8 +301,10 @@ class TensorProduct(TensorProductBase):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1, irreps_in2, irreps_out : Irreps or str
-        Input and output representations in flattened ``mul_ir`` layout.
+        Input and output representations.
     instructions : sequence of tuple
         ``(i_in1, i_in2, i_out, mode, has_weight[, path_weight])`` entries.
         Modes are ``uvu``, ``uvv``, ``uuu``, ``uuw``, ``uvw``, and ``uvuv``.
@@ -358,6 +362,7 @@ class TensorProduct(TensorProductBase):
         internal_weights=None,
         shared_weights=None,
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__(
@@ -415,6 +420,16 @@ class TensorProduct(TensorProductBase):
             torch.tensor(permutation, dtype=torch.long) if permutation else None,
             persistent=False,
         )
+        self.layout = check_layout(layout)
+        self.x_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.y_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def channel_entries(self, degrees, budget, compact):
         product = self.products["_".join(map(str, degrees))]
@@ -441,15 +456,24 @@ class TensorProduct(TensorProductBase):
 
     def forward(self, x, y, weight=None):
         """Couple STF inputs with optional shared or batched channel weights."""
+        if self.x_layout is not None:
+            x = self.x_layout(x)
+        if self.y_layout is not None:
+            y = self.y_layout(y)
         validate_module_precision(self, (x, y, weight))
         if x.shape[-1] != self.input_dims[0] or y.shape[-1] != self.input_dims[1]:
             raise ValueError("Input feature dimensions do not match the irreps.")
-        weight = self.weight if weight is None else weight
+        weight = self.get_weights(weight)
         if weight.shape[-1] != self.weight_numel:
             raise ValueError("Weight size does not match the instructions.")
         if self.shared_weights and weight.ndim != 1:
             raise ValueError("Shared weights must be one-dimensional.")
-        return execution(self, x).evaluate(self, x, y, weight)
+        result = execution(self, x).evaluate(self, x, y, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def couple(self, x, y, l1, l2, l3):
         """Evaluate one irreducible angular coupling."""

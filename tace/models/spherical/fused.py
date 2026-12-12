@@ -222,15 +222,15 @@ class UvO2TensorProduct(torch.nn.Module):
         irreps_scalars = hidden_irreps.filter(keep=lambda entry: entry.ir.m == 0)
         irreps_gated = hidden_irreps.filter(keep=lambda entry: entry.ir.m > 0)
         irreps_gates = (
-            o2.Irreps([(o2.Irrep("0ee"), irreps_gated.num_irreps)])
+            o2.Irreps([(irreps_gated.num_irreps, o2.Irrep("0ee"))])
             if irreps_gated.num_irreps
             else o2.Irreps()
         )
         gate = o2.Gate(
             irreps_scalars,
             [
-                torch.nn.SiLU() if ir.is_invariant_scalar() else torch.nn.Tanh()
-                for ir, _ in irreps_scalars
+                torch.nn.SiLU() if ir.is_scalar() else torch.nn.Tanh()
+                for _, ir in irreps_scalars
             ],
             irreps_gates,
             [torch.nn.Sigmoid()] if len(irreps_gates) else [],
@@ -250,7 +250,7 @@ class UvO2TensorProduct(torch.nn.Module):
         )
         indices = []
         offset = 0
-        for ir, mul in local_irreps_in:
+        for mul, ir in local_irreps_in:
             indices.append(torch.arange(offset, offset + mul).repeat(ir.dim))
             offset += mul
         self.weight_numel = offset

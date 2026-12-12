@@ -436,15 +436,15 @@ def test_tensor_product_projection(double_precision):
         co3.ChangeOfBasis(ir, inverse=inverse).to(DEVICE)
         for ir, inverse in ((a, False), (b, False), (c, True))
     ]
-    expected = reference(x, y, module.weight)
+    expected = reference(x, y, module.get_weights())
     compiled = torch.compile(module, backend="aot_eager", fullgraph=True)
     for evaluate in (module, compiled):
         cx, cy = transforms[0](x), transforms[1](y)
         actual = transforms[2](evaluate(cx, cy))
         torch.testing.assert_close(actual, expected, atol=1e-12, rtol=1e-12)
-        actual_grad = torch.autograd.grad(actual.square().sum(), (x, y, module.weight))
+        actual_grad = torch.autograd.grad(actual.square().sum(), (x, y, *module.weight))
         expected_grad = torch.autograd.grad(
-            expected.square().sum(), (x, y, module.weight), retain_graph=True
+            expected.square().sum(), (x, y, *module.weight), retain_graph=True
         )
         for actual, expected_value in zip(actual_grad, expected_grad):
             torch.testing.assert_close(actual, expected_value, atol=1e-11, rtol=1e-11)

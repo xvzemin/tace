@@ -3,14 +3,13 @@
 import math
 
 import torch
-from e3nn import o3
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from .... import config
 
 
-def evaluate(module, x, y, weight, supplied_weight):
+def evaluate(module, x, y, weight):
     """Select the ordinary reference or optimized channel schedule."""
     if (
         not config.TORCH_REFERENCE
@@ -21,4 +20,13 @@ def evaluate(module, x, y, weight, supplied_weight):
         and (torch.compiler.is_compiling() or get_proxy_mode() is not None)
     ):
         return module.contraction(x, y, weight)
-    return o3.TensorProduct.forward(module, x, y, weight if supplied_weight else None)
+    if module.x_layout is not None:
+        x = module.x_layout(x)
+    if module.y_layout is not None:
+        y = module.y_layout(y)
+    output = module._compiled_main_left_right(x, y, weight)
+    return (
+        module.output_layout.inverse(output)
+        if module.output_layout is not None
+        else output
+    )

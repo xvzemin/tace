@@ -37,7 +37,7 @@ class MatrixTensorProduct(FactorizedTensorProduct):
 
     Notes
     -----
-    Features use e3nn's real basis and ``mul_ir`` layout. Factors act on each
+    Features use e3nn's real basis and the selected layout. Factors act on each
     input irrep/channel and each output irrep/channel/parity pair, in that
     order. Pass ones for unweighted matrix multiplication. Relative CG path
     coefficients are fixed by matrix_degree; individual paths can vanish.
@@ -65,6 +65,7 @@ class MatrixTensorProduct(FactorizedTensorProduct):
         internal_weights=None,
         shared_weights=None,
         matrix_degree=None,
+        layout="mul_ir",
         backend=None,
     ):
         backend = resolve_backend(backend)
@@ -76,6 +77,7 @@ class MatrixTensorProduct(FactorizedTensorProduct):
             internal_weights,
             shared_weights,
             backend,
+            layout=layout,
         )
         lmax = max(
             irreps.lmax

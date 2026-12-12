@@ -69,7 +69,7 @@ def evaluate(
         features = features.index_select(-1, module.input_index)
     if vectors is None and (not module.attrs_identity):
         edge_attrs = edge_attrs.index_select(-1, module.attrs_index)
-    output = O3TensorProductConv.forward(
+    output = O3TensorProductConv.convolve(
         module,
         features,
         edge_attrs,

@@ -5,6 +5,9 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
+from ..nn.linear import flat_weights, weight_matrices
 from ..ops import resolve_backend
 from ..ops.common.sparse_coefficients import bilinear_tables
 from ..ops.precision import validate_module_precision
@@ -50,6 +53,8 @@ class FactorizedTensorProduct(torch.nn.Module):
         internal_weights,
         shared_weights,
         backend=None,
+        *,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -80,6 +85,16 @@ class FactorizedTensorProduct(torch.nn.Module):
         ):
             raise ValueError("Input multiplicities must match the output or equal one.")
         self.constants = {}
+        self.layout = check_layout(layout)
+        self.x_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.y_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def add_constant(self, name, value):
         """Register a constant while retaining its construction precision."""
@@ -105,6 +120,7 @@ class FactorizedTensorProduct(torch.nn.Module):
     def build(self):
         """Prepare sector transforms, factor indices and output normalization."""
         self.inputs = []
+        shapes = []
         offset = 0
         for number, (mul, layout) in enumerate(self.layouts[:2]):
             weights = {
@@ -112,6 +128,7 @@ class FactorizedTensorProduct(torch.nn.Module):
                 for i, ir in enumerate(layout)
             }
             offset += len(layout) * mul
+            shapes.extend((mul,) for _ in layout)
             sectors = {}
             for ir in layout:
                 sectors.setdefault((self.sector(ir), getattr(ir, "t", 1)), []).append(
@@ -189,6 +206,7 @@ class FactorizedTensorProduct(torch.nn.Module):
                 dim=-1,
             )
             offset += len(irreps) * mul
+            shapes.extend((mul,) for _ in irreps)
             scales = []
             for ir in irreps:
                 scale = 1.0
@@ -253,10 +271,27 @@ class FactorizedTensorProduct(torch.nn.Module):
         )
         del self.layouts
         self.weight_numel = offset
+        self.weight_shapes = tuple(shapes)
         if self.internal_weights:
-            self.weight = torch.nn.Parameter(torch.randn(self.weight_numel))
+            self.weight = torch.nn.ParameterList(
+                [
+                    torch.nn.Parameter(w.clone())
+                    for w in weight_matrices(
+                        torch.randn(self.weight_numel), self.weight_shapes
+                    )
+                ]
+            )
         else:
             self.register_buffer("weight", torch.empty(0), persistent=False)
+
+    def get_weights(self, weight=None):
+        if weight is None and not self.internal_weights:
+            raise ValueError("External weights are required.")
+        return flat_weights(
+            self.weight if weight is None else weight,
+            self.weight_shapes,
+            self.output_mask,
+        )
 
     def coupling_entries(self, irreps1, irreps2, irreps_out):
         """Exact nonzero spherical coefficients, before normalization."""
@@ -294,7 +329,7 @@ class FactorizedTensorProduct(torch.nn.Module):
         ----------
         x, y : torch.Tensor
             Features of shape ``(..., irreps_in1.dim)`` and
-            ``(..., irreps_in2.dim)`` in ``mul_ir`` layout. Leading dimensions
+            ``(..., irreps_in2.dim)`` in the selected layout. Leading dimensions
             are broadcast.
         weight : torch.Tensor, optional
             Factor weights of shape ``(weight_numel,)`` when shared, otherwise
@@ -303,17 +338,18 @@ class FactorizedTensorProduct(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            Features of shape ``(..., irreps_out.dim)`` in ``mul_ir`` layout.
+            Features of shape ``(..., irreps_out.dim)`` in the selected layout.
         """
+        if self.x_layout is not None:
+            x = self.x_layout(x)
+        if self.y_layout is not None:
+            y = self.y_layout(y)
         validate_module_precision(self, (x, y, weight))
         if x.ndim < 1 or x.shape[-1] != self.input_dim1:
             raise ValueError("The first input must end with irreps_in1.dim.")
         if y.ndim < 1 or y.shape[-1] != self.input_dim2:
             raise ValueError("The second input must end with irreps_in2.dim.")
-        if weight is None:
-            if not self.internal_weights:
-                raise ValueError("External weights are required.")
-            weight = self.weight
+        weight = self.get_weights(weight)
         if weight.ndim < 1 or weight.shape[-1] != self.weight_numel:
             raise ValueError("Weights must end with weight_numel.")
         if self.shared_weights and weight.ndim != 1:
@@ -321,8 +357,14 @@ class FactorizedTensorProduct(torch.nn.Module):
         if getattr(self, "backend", "torch") == "cuda" and x.is_cuda:
             from ..ops.cuda.o3 import tensor_product as cuda_kernel
 
-            return cuda_kernel.evaluate(self, x, y, weight)
-        return torch_kernel.evaluate(self, x, y, weight)
+            result = cuda_kernel.evaluate(self, x, y, weight)
+        else:
+            result = torch_kernel.evaluate(self, x, y, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return (
@@ -334,7 +376,9 @@ class FactorizedTensorProduct(torch.nn.Module):
 class TensorProductConv(torch.nn.Module):
     """Gather source features, couple edge attributes and sum at destinations."""
 
-    def __init__(self, tensor_product, *, backend=None, radial_mode="last"):
+    def __init__(
+        self, tensor_product, *, backend=None, radial_mode="last", layout="mul_ir"
+    ):
         super().__init__()
         backend = resolve_backend(backend)
         if radial_mode not in ("last", "full"):
@@ -349,6 +393,16 @@ class TensorProductConv(torch.nn.Module):
         self.edge_dim = self.irreps_in2.dim
         self.output_dim = self.irreps_out.dim
         self.program_metadata = torch_kernel.convolution_program(tensor_product)
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.edge_attrs_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(
         self,
@@ -392,6 +446,12 @@ class TensorProductConv(torch.nn.Module):
         torch.Tensor
             Destination features of shape ``(num_nodes, irreps_out.dim)``.
         """
+        if weight is not None and not isinstance(weight, torch.Tensor):
+            weight = self.tensor_product.get_weights(weight)
+        if self.features_layout is not None:
+            features = self.features_layout(features)
+        if self.edge_attrs_layout is not None and edge_attrs is not None:
+            edge_attrs = self.edge_attrs_layout(edge_attrs)
         validate_module_precision(
             self,
             (
@@ -469,7 +529,7 @@ class TensorProductConv(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o3 import tensor_product as kernel
 
-        return kernel.convolve(
+        result = kernel.convolve(
             self,
             features,
             edge_attrs,
@@ -478,6 +538,11 @@ class TensorProductConv(torch.nn.Module):
             num_nodes,
             radial,
             radial_network,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
         )
 
     def extra_repr(self):

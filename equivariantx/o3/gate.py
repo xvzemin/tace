@@ -5,6 +5,8 @@ import math
 import torch
 from e3nn.nn import Gate as E3nnGate
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o3 import gate as torch_kernel
@@ -15,6 +17,8 @@ class Gate(E3nnGate):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_scalars : o3.Irreps
         Scalar representations passed through activations.
     act_scalars : list of callable or None
@@ -47,6 +51,8 @@ class Gate(E3nnGate):
         act_gates,
         irreps_gated,
         backend=None,
+        *,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__(
@@ -56,6 +62,13 @@ class Gate(E3nnGate):
         self.input_dim = self.irreps_in.dim
         self.output_dim = self.irreps_out.dim
         self.metadata = self.expression(self)
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     @staticmethod
     def expression(gate: E3nnGate) -> str | None:
@@ -108,6 +121,8 @@ class Gate(E3nnGate):
 
     def forward(self, features):
         """Return gated features with shape ``(..., irreps_out.dim)``."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if (
             self.backend == "torch"
@@ -115,9 +130,19 @@ class Gate(E3nnGate):
             or not features.is_cuda
             or features.dtype not in (torch.float32, torch.float64)
         ):
-            return torch_kernel.evaluate(self, features)
+            result = torch_kernel.evaluate(self, features)
+            return (
+                self.output_layout.inverse(result)
+                if self.output_layout is not None
+                else result
+            )
         from ..ops.cuda.o3.gate import evaluate
 
         if features.shape[-1] != self.input_dim:
             raise ValueError("The last feature dimension must equal irreps_in.dim.")
-        return evaluate(self, features)
+        result = evaluate(self, features)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )

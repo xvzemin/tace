@@ -19,7 +19,7 @@ class SphericalProduct(TensorProduct):
         Angular execution provider. Channel reductions use matrix products.
     """
 
-    def __init__(self, irreps, instructions, backend="torch"):
+    def __init__(self, irreps, instructions, backend="torch", layout="mul_ir"):
         couplings = tuple(
             tuple(
                 irs[index].ir.l
@@ -32,6 +32,7 @@ class SphericalProduct(TensorProduct):
             [tuple((mul, ir.dim) for mul, ir in irs) for irs in irreps],
             groups,
             self.angular,
+            layout=layout,
         )
         self.backend = backend
         self.degrees = tuple(sorted(set(couplings)))

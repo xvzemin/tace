@@ -117,8 +117,18 @@ def test_directed_pair_product_eqx(monkeypatch, device):
             dynamic_shapes=({0: rows},) * 3,
             strict=False,
         )
+        # At this boundary the e3nn CG tables are still mutable graph inputs.
+        # The exported row program itself, with fixed tables, must stay native.
+        row = (
+            rejector.to_channels_last(three),
+            sh,
+            weights,
+            weights.new_empty(0, rejector.weight_numel),
+            None,
+        )
+        native = torch.export.export(rejector.contraction, row, strict=False)
         assert torch.ops.eqx.o3_contraction.default in {
-            node.target for node in captured.graph.nodes
+            node.target for node in native.graph.nodes
         }
         other = tuple(v.repeat(2, 1) for v in (three, sh, weights))
         torch.testing.assert_close(
@@ -636,11 +646,13 @@ def test_glu_readout_formula_and_equivariance(cls, irrep, hidden, num_heads, sto
             torch.testing.assert_close(
                 (gradient, hessian), reference, atol=1e-10, rtol=1e-10
             )
-    for matrix in (o3.rand_matrix().to(x), -torch.eye(3, device=DEVICE)):
-        rotated = head(x @ head.irreps_in.D_from_matrix(matrix).T, fidelity, types)
+    for matrix in (o3.rand_matrix(), -torch.eye(3)):
+        rotated = head(
+            x @ head.irreps_in.D_from_matrix(matrix).to(x).T, fidelity, types
+        )
         torch.testing.assert_close(
             rotated,
-            actual @ head.irreps_out.D_from_matrix(matrix).T,
+            actual @ head.irreps_out.D_from_matrix(matrix).to(x).T,
             atol=1e-8,
             rtol=1e-8,
         )
@@ -1917,3 +1929,119 @@ def test_linear_layout_loads_legacy_state(kind):
     restored.load_state_dict(original.state_dict(), strict=True)
     for name, value in restored.state_dict().items():
         torch.testing.assert_close(value, original.state_dict()[name], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_instruction_matrices_muon_and_sigma(device):
+    from copy import deepcopy
+
+    from equivariantx import o3 as eqo3
+    from tace.lightning.optimizer import get_optimizer_param_groups, get_parameter_roles
+    from tace.models.sigma_reparam import (
+        enable_sigma_reparam,
+        fold_sigma_reparam,
+        update_sigma_reparam,
+    )
+    from tace.utils.optimizer import HybridMuonOptimizer
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    tp = eqo3.TensorProduct(
+        "2x0e+3x1o",
+        "4x0e+3x0e",
+        "5x0e+3x1o",
+        [(0, 0, 0, "uvw", True), (1, 1, 1, "uuu", True)],
+        backend="cuda" if device == "cuda" else "torch",
+        layout="ir_mul",
+    ).to(device=device, dtype=torch.float64)
+    enable_sigma_reparam(tp)
+    roles = get_parameter_roles(tp)
+    assert roles["weight.0"] == "matrix" and roles["weight.1"] == "adam"
+    assert roles["sigma_reparam.0.gamma"] == "adam"
+    assert tp.weight[0].shape == (8, 5) and tp.weight[1].shape == (3,)
+    groups = get_optimizer_param_groups(tp, 0.0, use_muon=True)
+    optim = HybridMuonOptimizer(
+        groups, lr=0.01, muon_mode="slice", flash_muon=False, magma_muon=False
+    )
+    x, y = [
+        torch.randn(6, r.dim, device=device, dtype=torch.float64)
+        for r in (tp.irreps_in1, tp.irreps_in2)
+    ]
+    tp(x, y).square().mean().backward()
+    assert all(
+        p.grad is not None and torch.isfinite(p.grad).all() for p in tp.parameters()
+    )
+    optim.step()
+    assert "momentum_buffer" in optim.state[tp.weight[0]]
+    assert "momentum_buffer" not in optim.state[tp.weight[1]]
+    update_sigma_reparam(tp)
+    frozen = fold_sigma_reparam(deepcopy(tp))
+    torch.testing.assert_close(frozen(x, y), tp(x, y))
+
+
+@pytest.mark.parametrize("kind", ["features", "elements", "experts"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_effective_matrix_axes(kind, device):
+    from copy import deepcopy
+
+    from equivariantx import o3 as eqo3
+    from tace.lightning.optimizer import get_optimizer_param_groups
+    from tace.models.sigma_reparam import (
+        enable_sigma_reparam,
+        fold_sigma_reparam,
+        update_sigma_reparam,
+    )
+    from tace.utils.optimizer import HybridMuonOptimizer
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    a, b = "4x0e+4x1o", "6x0e+6x1o"
+    kw = dict(device=device, dtype=torch.float64)
+    if kind == "features":
+        layer = eqo3.Linear(
+            a, b, f_in=2, f_out=3, backend=device if device == "cuda" else "torch"
+        ).to(**kw)
+        args = (torch.randn(5, 2, 16, **kw),)
+        shape = (8, 18)
+        torch.testing.assert_close(
+            layer(*args), layer(*args, weight=list(layer.weight_views()))
+        )
+        torch.testing.assert_close(
+            layer(*args), layer(*args, weight=layer.get_weights())
+        )
+    else:
+        cls = e3nnElementLinear if kind == "elements" else e3nnMoEElementLinear
+        layer = cls(
+            a, b, num_elements=3, **({"num_experts": 2} if kind == "experts" else {})
+        ).to(**kw)
+        args = (torch.randn(5, 16, **kw), torch.arange(5, device=device) % 3)
+        shape = (3, 4, 6) if kind == "elements" else (3, 2, 2, 3)
+    assert tuple(layer.weight[0].shape) == shape
+    enable_sigma_reparam(layer)
+    assert layer.sigma_reparam.blocks[0].gamma.shape == shape[:-2]
+    opt = HybridMuonOptimizer(
+        get_optimizer_param_groups(layer, 0.0, use_muon=True),
+        lr=0.01,
+        flash_muon=False,
+        magma_muon=False,
+    )
+    layer(*args).square().mean().backward()
+    if kind != "features":
+        index = (1,) if kind == "elements" else (1, 0)
+        matrix = layer.weight[0]
+        initial = matrix[index].detach().clone()
+        single = torch.nn.Parameter(initial.clone())
+        single.grad = matrix.grad[index].clone()
+        reference = HybridMuonOptimizer(
+            [{"params": [single], "use_muon": True, "weight_decay": 0.0}],
+            lr=0.01,
+            flash_muon=False,
+            magma_muon=False,
+        )
+        reference.step()
+    opt.step()
+    assert opt.state[layer.weight[0]]["momentum_buffer"].shape == shape
+    if kind != "features":
+        torch.testing.assert_close(matrix[index] - initial, single - initial)
+    update_sigma_reparam(layer)
+    torch.testing.assert_close(fold_sigma_reparam(deepcopy(layer))(*args), layer(*args))

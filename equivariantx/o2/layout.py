@@ -39,7 +39,7 @@ def irrep_layout(irreps, transverse=False):
     one- or two-dimensional O(2) coefficients. Entries retain their order.
     """
     entries, offset = [], 0
-    for ir, mul in irreps:
+    for mul, ir in irreps:
         dim = 2 * ir.m + 1 if transverse else ir.dim
         entries.append((dim, mul, offset))
         offset += dim * mul

@@ -52,7 +52,7 @@ def test_o2_shared_couplings(mode, order, backend, double_precision):
     module = o2.TensorProduct(
         mul1 * ir1,
         mul2 * ir2,
-        [(ir, mul_out) for ir in outputs],
+        [(mul_out, ir) for ir in outputs],
         [(0, 0, i, mode, True) for i in range(len(outputs))],
         internal_weights=False,
         shared_weights=False,

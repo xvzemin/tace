@@ -23,7 +23,7 @@ def coupling_entries(ir1, ir2, ir_out):
     if ir_out.m == ir1.m + ir2.m:
         return ((0, 0, 0, scale), (1, 1, 0, -scale), (0, 1, 1, scale), (1, 0, 1, scale))
     real = ((0, 0, 0, scale), (1, 1, 0, scale))
-    if ir_out.is_even_scalar():
+    if ir_out.is_reflection_even_scalar():
         return real
     sign = 1 if ir1.m >= ir2.m else -1
     imaginary = (

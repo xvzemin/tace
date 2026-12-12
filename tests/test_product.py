@@ -1981,6 +1981,7 @@ def test_wigner6j_oeq_matches_reference(parity, monkeypatch):
     pytest.importorskip("openequivariance")
     torch.manual_seed(2)
     torch.set_default_dtype(torch.float64)
+    monkeypatch.setenv("TACE_USE_EQX", "0")
     monkeypatch.setenv("TACE_USE_CUE", "0")
     monkeypatch.setenv("TACE_USE_OEQ", "0")
     native = _build_tensor_product(parity=parity)

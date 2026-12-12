@@ -4,12 +4,57 @@ import pytest
 import torch
 from e3nn import o3
 
+from equivariantx import co3
 from equivariantx.examples.operators import (
     BinaryProduct,
     Interaction,
     hidden_irreps,
     instructions,
 )
+from equivariantx.o3.paths import generate_paths
+
+
+@pytest.mark.parametrize("method", ["ictp", "ictd"])
+def test_cartesian_interaction_keeps_paths_until_linear_down(method, double_precision):
+    hidden = hidden_irreps(2, 2)
+    edge = o3.Irreps.spherical_harmonics(2)
+    paths, out = generate_paths(hidden, hidden, edge)
+    layer = Interaction(method, hidden, "torch", path_spec=(paths, out))
+    assert len(paths) == len(out) == 30
+    assert layer.down.weight_numel == 30 * 2 * 2
+    assert layer.conv.tp.project == (method == "ictp")
+    assert isinstance(layer.down.projection, co3.Projector) == (method == "ictd")
+
+    encode = co3.ChangeOfBasis(hidden, backend="torch")
+    x = torch.randn(4, hidden.dim, requires_grad=True)
+    vectors = torch.randn(5, 3, requires_grad=True)
+    radial = torch.randn(5, 8, requires_grad=True)
+    index = torch.tensor([[0, 1, 1, 3, 0], [2, 2, 0, 1, 3]])
+    actual = layer(encode(x), vectors, index, radial)
+
+    up = o3.Linear(hidden, hidden, internal_weights=False, shared_weights=True)
+    down = o3.Linear(
+        out.simplify(), hidden, internal_weights=False, shared_weights=True
+    )
+    tp = o3.TensorProduct(
+        hidden, edge, out, paths, internal_weights=False, shared_weights=False
+    )
+    messages = tp(
+        up(x, layer.up.get_weights())[index[0]],
+        layer.harmonics(vectors),
+        layer.radial(radial),
+    )
+    aggregated = x.new_zeros(4, out.dim).index_add(0, index[1], messages)
+    expected = encode(down(aggregated, layer.down.get_weights()))
+    torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
+    seed = torch.randn_like(expected)
+    inputs = (x, vectors, radial)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, inputs, seed),
+        torch.autograd.grad(expected, inputs, seed),
+        atol=1e-10,
+        rtol=1e-10,
+    )
 
 
 @pytest.mark.parametrize("channels_right", [1, 2])

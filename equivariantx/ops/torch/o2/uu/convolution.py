@@ -81,7 +81,7 @@ def wigner(
             if module.backend == "torch" and config.TORCH_REFERENCE
             else module.frame.forward_packed(vectors, method="recursive")
         )
-    result = O2O3TensorProductConv.forward(
+    result = O2O3TensorProductConv.forward_native(
         module,
         features,
         radial,

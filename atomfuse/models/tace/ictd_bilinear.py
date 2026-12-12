@@ -86,7 +86,7 @@ class IctdBilinearContraction(BilinearContraction):
         )
         if self.output_transform is None:
             return output
-        return self.output_transform(output)
+        return self.output_transform.change_basis(output, self.backend)
 
     def project_output(self, features):
         if self.backend == "cuda" and features.is_cuda:

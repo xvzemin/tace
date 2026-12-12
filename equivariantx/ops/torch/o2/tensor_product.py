@@ -11,12 +11,12 @@ from ...common.torch import channel_product
 def evaluate(module, input1, input2, weight):
     """Select the ordinary reference or optimized channel schedule."""
     if config.TORCH_REFERENCE:
-        return module.forward_paths(input1, input2, weight, reference=True)
+        return forward_paths(module, input1, input2, weight, reference=True)
     if channel_product.use_slices(module, input1, input2, weight):
         return channel_product.tensor_product(module, input1, input2, weight)
     if module.contraction.indexed:
         return module.contraction(input1, input2, weight, module.path_scales.to(input1))
-    return module.forward_paths(input1, input2, weight)
+    return forward_paths(module, input1, input2, weight)
 
 
 def forward_paths(module, input1, input2, weight, *, reference=False, native=False):
@@ -27,7 +27,7 @@ def forward_paths(module, input1, input2, weight, *, reference=False, native=Fal
     inputs = [
         [
             block.reshape(*value.shape[:-1], ir.dim, mul)
-            for block, (ir, mul) in zip(
+            for block, (mul, ir) in zip(
                 value.split([entry.dim for entry in irreps], -1), irreps
             )
         ]
@@ -98,7 +98,7 @@ def forward_paths(module, input1, input2, weight, *, reference=False, native=Fal
                 if value is None
                 else value.expand(*shape, ir.dim, mul)
             ).flatten(-2)
-            for value, (ir, mul) in zip(outputs, module.irreps_out)
+            for value, (mul, ir) in zip(outputs, module.irreps_out)
         ],
         -1,
     )

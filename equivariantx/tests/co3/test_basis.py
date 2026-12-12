@@ -109,8 +109,10 @@ def test_conversion_and_deferred_projection(double_precision, cartesian):
         )
     finally:
         torch.set_default_dtype(torch.float64)
-    assert not module.training and not module.weight.requires_grad
-    torch.testing.assert_close(module.weight, ref.weight)
+    assert not module.training and not any(p.requires_grad for p in module.weight)
+    torch.testing.assert_close(
+        module.get_weights(), ref.get_weights() if cartesian else ref.weight
+    )
     x = torch.randn(4, o3.Irreps(a).dim, device=DEVICE)
     r = torch.randn(4, 3, device=DEVICE)
     if cartesian:

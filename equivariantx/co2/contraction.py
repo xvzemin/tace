@@ -5,6 +5,8 @@ from functools import lru_cache
 
 import torch
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..o2.contraction import ContractionPaths, contraction_metadata
 from ..ops import resolve_backend
 from ..ops.common.torch.o2_contraction import Contraction
@@ -35,8 +37,10 @@ class AsymmetricContraction(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in, irreps_out : co2.Irreps or str
-        Cartesian representations with a common multiplicity in ``mul_ir`` layout.
+        Cartesian representations with a common multiplicity.
     correlation : int
         Maximum polynomial degree.
     path_mode : {"sum", "expand"}, optional
@@ -56,7 +60,14 @@ class AsymmetricContraction(torch.nn.Module):
     shared_inputs = False
 
     def __init__(
-        self, irreps_in, irreps_out, correlation, *, path_mode="sum", backend=None
+        self,
+        irreps_in,
+        irreps_out,
+        correlation,
+        *,
+        path_mode="sum",
+        backend=None,
+        layout="mul_ir",
     ):
         super().__init__()
         self.backend = resolve_backend(backend)
@@ -68,7 +79,7 @@ class AsymmetricContraction(torch.nn.Module):
             path_mode=path_mode,
             shared=self.shared_inputs,
         )
-        self.irreps_out = Irreps([(n, Irrep(ir)) for ir, n in labels.irreps_out])
+        self.irreps_out = Irreps([(n, Irrep(ir)) for n, ir in labels.irreps_out])
         self.correlation = correlation
         self.weight_numel = labels.weight_numel
         self.num_paths = labels.num_paths
@@ -107,7 +118,7 @@ class AsymmetricContraction(torch.nn.Module):
             and labels.num_paths <= 64
         ):
 
-            def layout(irreps):
+            def angular_components(irreps):
                 offset, coordinates = 0, []
                 for ir in irreps:
                     coordinates.extend((offset + k, ir.dim) for k in range(ir.dim))
@@ -125,7 +136,10 @@ class AsymmetricContraction(torch.nn.Module):
                 self.num_channels,
                 shared=self.shared_inputs,
                 coupling=projected_entries,
-                component_layout=(layout(inputs), layout(outputs)),
+                component_layout=(
+                    angular_components(inputs),
+                    angular_components(outputs),
+                ),
             )
         self.register_buffer(
             "input_order", channel_permutation(self.irreps_in), persistent=False
@@ -134,9 +148,18 @@ class AsymmetricContraction(torch.nn.Module):
         self.register_buffer(
             "output_order", channel_permutation(expanded).argsort(), persistent=False
         )
+        self.layout = check_layout(layout)
+        self.factors_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, inputs, weight):
         """Evaluate the contraction with broadcastable leading dimensions."""
+        if self.factors_layout is not None:
+            inputs = tuple(self.factors_layout(x) for x in inputs)
         if isinstance(inputs, torch.Tensor) or len(inputs) != self.correlation:
             raise ValueError(f"Expected a sequence of {self.correlation} factors.")
         features = inputs[0]
@@ -155,13 +178,18 @@ class AsymmetricContraction(torch.nn.Module):
         if self.kernel_metadata is not None and features.is_cuda:
             from ..ops.common.channel_product import polynomial_contraction
 
-            return polynomial_contraction(
+            result = polynomial_contraction(
                 self.kernel_metadata,
                 inputs,
                 weight,
                 leading,
                 self.output_dim,
                 shared=self.shared_inputs,
+            )
+            return (
+                self.output_layout.inverse(result)
+                if self.output_layout is not None
+                else result
             )
         packed = tuple(
             x.index_select(-1, self.input_order)
@@ -184,7 +212,12 @@ class AsymmetricContraction(torch.nn.Module):
             if self.contraction.joint is not None
             else None,
         )
-        return values.flatten(-2).index_select(-1, self.output_order)
+        result = values.flatten(-2).index_select(-1, self.output_order)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
 
 class SymmetricContraction(AsymmetricContraction):
@@ -193,7 +226,7 @@ class SymmetricContraction(AsymmetricContraction):
     Parameters
     ----------
     irreps_in, irreps_out : Irreps or str
-        Planar Cartesian input and requested output blocks in flat ``mul_ir`` layout.
+        Planar Cartesian input and requested output blocks in the selected layout.
         All blocks must have the same multiplicity.
     correlation : int
         Highest product order, including order one.

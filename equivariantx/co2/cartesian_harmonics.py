@@ -7,6 +7,7 @@ from equivariantx import o2
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.co2 import cartesian_harmonics as torch_kernel
+from ..utils.layout import check_layout
 from .basis import ChangeOfBasis
 from .irreps import Irrep, Irreps
 
@@ -25,6 +26,8 @@ class CartesianHarmonics(torch.nn.Module):
     time_reversal : bool, optional
         Assign odd time parity to the input vector.
 
+    layout : {"mul_ir", "ir_mul"}, optional
+        Output feature layout. Each angular block has multiplicity one.
     backend : {None, "torch", "cuda"}, optional
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
         CPU tensors use Torch.
@@ -46,10 +49,12 @@ class CartesianHarmonics(torch.nn.Module):
         time_reversal=False,
         *,
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
+        self.layout = check_layout(layout)
         orders = [m] if isinstance(m, int) else list(m)
         if any(not isinstance(order, int) or order < 0 for order in orders):
             raise ValueError("Harmonic orders must be non-negative integers.")

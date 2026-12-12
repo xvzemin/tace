@@ -6,6 +6,8 @@ from typing import NamedTuple
 
 import torch
 
+from equivariantx.nn.linear import TensorProductWeights
+
 from ..ops import config, resolve_backend
 from ..ops.common.torch.tensor_product import TensorProduct as GroupedTensorProduct
 from ..ops.common.torch.tensor_product import instruction_groups
@@ -34,7 +36,7 @@ class InstructionGroup(NamedTuple):
     scale_slice: slice
 
 
-class TensorProductBase(torch.nn.Module):
+class TensorProductBase(TensorProductWeights, torch.nn.Module):
     """Build channel instructions independently of the angular coupling rule."""
 
     def __init__(
@@ -261,6 +263,7 @@ class TensorProductBase(torch.nn.Module):
             ),
             persistent=False,
         )
+        self.init_instruction_weights()
 
     def mix_channels(self, weight, features):
         """Apply channel weights without changing any angular index."""
@@ -331,28 +334,6 @@ class TensorProductBase(torch.nn.Module):
             device="cpu",
         ).to(self.path_scales)
         return self
-
-    def weight_view_for_instruction(self, instruction, weight=None):
-        """Return a view of the weights for one instruction."""
-        ins = self.instructions[instruction]
-        if not ins.has_weight:
-            raise ValueError("The instruction has no weights.")
-        weight = self.weight if weight is None else weight
-        offset = sum(
-            math.prod(p.path_shape)
-            for p in self.instructions[:instruction]
-            if p.has_weight
-        )
-        return weight[..., offset : offset + math.prod(ins.path_shape)].reshape(
-            *weight.shape[:-1], *ins.path_shape
-        )
-
-    def weight_views(self, weight=None, yield_instruction=False):
-        """Iterate over weighted paths in instruction order."""
-        for i, ins in enumerate(self.instructions):
-            if ins.has_weight:
-                view = self.weight_view_for_instruction(i, weight)
-                yield (i, ins, view) if yield_instruction else view
 
     def extra_repr(self):
         return f"{self.irreps_in1} x {self.irreps_in2} -> {self.irreps_out} | {self.weight_numel} weights, project={self.project}"

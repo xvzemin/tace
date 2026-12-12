@@ -172,8 +172,14 @@ class IrrepSigmaReparam(torch.nn.Module):
             )
             plans.append(
                 (
-                    tuple(linear.irreps_in[i].mul for i in inputs),
-                    tuple(linear.irreps_out[i].mul for i in outputs),
+                    tuple(
+                        linear.irreps_in[i].mul * (getattr(linear, "f_in", None) or 1)
+                        for i in inputs
+                    ),
+                    tuple(
+                        linear.irreps_out[i].mul * (getattr(linear, "f_out", None) or 1)
+                        for i in outputs
+                    ),
                     cells,
                     indices[0],
                 )

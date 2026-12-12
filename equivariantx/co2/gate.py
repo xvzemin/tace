@@ -3,6 +3,7 @@
 import torch
 
 from equivariantx import o2
+from equivariantx.utils.layout import check_layout, feature_layout
 
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
@@ -16,6 +17,8 @@ class Activation(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in : Irreps or str
         Input representations. Non-scalars require a None activation.
     acts : sequence of callable or None
@@ -32,7 +35,7 @@ class Activation(torch.nn.Module):
     torch.Size([4, 4])
     """
 
-    def __init__(self, irreps_in, acts, *, backend=None):
+    def __init__(self, irreps_in, acts, *, backend=None, layout="mul_ir"):
         super().__init__()
         self.backend = resolve_backend(backend)
         self.irreps_in = Irreps(irreps_in)
@@ -42,11 +45,25 @@ class Activation(torch.nn.Module):
         self.irreps_out = Irreps(self.activation.irreps_out)
         self.sizes = tuple(entry.dim for entry in self.irreps_in)
         self.scalar_blocks = scalar_blocks(self.sizes, self.activation.acts)
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, features):
         """Activate STF features with trailing size irreps_in.dim."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
-        return scalars(self, features, torch_kernel.activate)
+        result = scalars(self, features, torch_kernel.activate)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return f"{self.irreps_in} -> {self.irreps_out}"
@@ -57,6 +74,8 @@ class Gate(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_scalars, irreps_gates : Irreps or str
         Scalar features and scalar gates before activation.
     act_scalars, act_gates : sequence of callable or None
@@ -86,6 +105,7 @@ class Gate(torch.nn.Module):
         irreps_gated,
         *,
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -115,6 +135,13 @@ class Gate(torch.nn.Module):
             from ..ops.common.gate import gate_program
 
             self.cuda_program = gate_program(self, cartesian=True)
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, features):
         """Apply scalar activations and gate STF tensors.
@@ -122,21 +149,29 @@ class Gate(torch.nn.Module):
         Parameters
         ----------
         features : torch.Tensor
-            STF features of shape ``(..., irreps_in.dim)`` in ``mul_ir`` layout.
+            STF features of shape ``(..., irreps_in.dim)`` in the selected layout.
 
         Returns
         -------
         torch.Tensor
             STF features of shape ``(..., irreps_out.dim)``.
         """
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.shape[-1] != self.irreps_in.dim:
             raise ValueError("The feature dimension does not match irreps_in.")
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co2.gate import evaluate
 
-            return evaluate(self, features)
-        return torch_kernel.evaluate(self, features)
+            result = evaluate(self, features)
+        else:
+            result = torch_kernel.evaluate(self, features)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def extra_repr(self):
         return f"{self.irreps_in} -> {self.irreps_out}"

@@ -9,6 +9,42 @@ from equivariantx.o2.o2grid import O2Grid
 from equivariantx.tests.o2.testing import _time_reverse, _transform
 
 
+@pytest.mark.parametrize("backend", ["torch", "cuda"])
+def test_grid_feature_layouts(backend):
+    from equivariantx import o2
+
+    if backend == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    device = "cuda" if backend == "cuda" else "cpu"
+    args = dict(dtype=torch.float64, backend=backend, device=device)
+    a, b = (
+        o2.O2Grid("2x0e+2x0o+4x1m+4x2m", layout=l, **args) for l in ("ir_mul", "mul_ir")
+    )
+
+    def transpose(irreps, x):
+        return o2.TransposeIrrepsLayout(
+            irreps, source="ir_mul", target="mul_ir", backend=backend
+        ).to(device)(x)
+
+    x = torch.randn(3, a.dim, dtype=torch.float64, device=device, requires_grad=True)
+    z = transpose(a.irreps, x)
+    torch.testing.assert_close(a(x), b(z))
+    torch.testing.assert_close(b.from_grid(a(x)), z)
+    u, v = a.from_grid(a(x), split=True)
+    p, q = transpose(a.irreps_in1, u), transpose(a.irreps_in2, v)
+    torch.testing.assert_close(b(p, q), a(u, v))
+    torch.testing.assert_close(b.from_grid(a(x), split=True), (p, q))
+    ref, actual = (
+        transpose(a.irreps, a.activate(x, torch.tanh)),
+        b.activate(z, torch.tanh),
+    )
+    torch.testing.assert_close(actual, ref)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.square().sum(), x),
+        torch.autograd.grad(ref.square().sum(), x),
+    )
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_reference_preserves_cuda_provider(device, monkeypatch, double_precision):
     from unittest.mock import patch
@@ -94,8 +130,8 @@ def test_o2_grid_round_trip(irreps, normalization, device):
 def test_o2_grid_fourier_transform(mmax, normalization, double_precision, device):
     channels = 3
     irreps = Irreps(
-        [(Irrep(0, 1), channels), (Irrep(0, -1), channels)]
-        + [(Irrep(m, 0), 2 * channels) for m in range(1, mmax + 1)]
+        [(channels, Irrep(0, 1)), (channels, Irrep(0, -1))]
+        + [(2 * channels, Irrep(m, 0)) for m in range(1, mmax + 1)]
     )
     grid = O2Grid(irreps, normalization=normalization, device=device)
     x1 = grid.irreps_in1.randn(2, -1, device=device)
@@ -375,8 +411,8 @@ def test_o2_grid_invalid_inputs(device):
 @pytest.mark.parametrize("normalization", ["component", "norm", "integral"])
 def test_o2_grid_split_inputs(mmax, channels, normalization, double_precision, device):
     irreps = Irreps(
-        [(Irrep(0, 1), channels), (Irrep(0, -1), channels)]
-        + [(Irrep(m, 0), 2 * channels) for m in range(1, mmax + 1)]
+        [(channels, Irrep(0, 1)), (channels, Irrep(0, -1))]
+        + [(2 * channels, Irrep(m, 0)) for m in range(1, mmax + 1)]
     )
     grid = O2Grid(irreps, normalization=normalization, device=device)
     separate = O2Grid(

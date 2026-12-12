@@ -11,6 +11,7 @@ import torch
 from e3nn.nn import BatchNorm
 
 from equivariantx.nn import EquivariantLayerNorm, SigmaReparam, SphericalBesselBasis
+from equivariantx.nn.linear import TensorProductWeights
 from equivariantx.utils.autograd import clip_gradient_norm as clip_gradient_norm
 from tace.models.blocks import ScaleShift
 from tace.models.linear import (
@@ -172,7 +173,7 @@ def linear_parameter_roles(module: torch.nn.Module) -> dict[str, str]:
         prefix += (module.num_experts,)
     shapes = module.weight_shapes
     if getattr(module, "f_in", None) is not None:
-        prefix = (module.f_in, module.f_out)
+        shapes = module.channel_matrix_shapes
     if len(weight) != len(shapes):
         raise ValueError("Linear weights must match their instruction paths.")
     for index, (param, shape) in enumerate(zip(weight, shapes)):
@@ -187,6 +188,13 @@ def readout_parameter_roles(module: ReadOut) -> dict[str, str]:
     if module.last_layer:
         return {f"linear2.{len(module.linear2) - 1}.*": "adam"}
     return {"linear1.*": "adam"}
+
+
+def tensor_product_roles(module):
+    return {
+        f"weight.{i}": "matrix" if coupled else "adam"
+        for i, coupled in enumerate(module.channel_maps)
+    }
 
 
 # Select by parameter role; dimensions only validate the declared matrix axes.
@@ -215,15 +223,11 @@ PARAMETER_RULES = {
     "equivariantx.co2.linear.Linear": linear_parameter_roles,
     "equivariantx.co3.linear.Linear": linear_parameter_roles,
     "equivariantx.o3.linear.Linear": linear_parameter_roles,
-    "equivariantx.o2.tensor_product.TensorProduct": {"weight": "packed"},
-    "equivariantx.co2.tensor_product.TensorProduct": {"weight": "packed"},
-    "equivariantx.co3.ictd.tensor_product.TensorProduct": {"weight": "packed"},
-    "equivariantx.o2.o3_tensor_product.O3TensorProduct": {"weight": "packed"},
-    "equivariantx.co2.o3_tensor_product.O3TensorProduct": {"weight": "packed"},
-    "equivariantx.o3.tensor_product.FactorizedTensorProduct": {"weight": "adam"},
+    TensorProductWeights: tensor_product_roles,
+    "equivariantx.o3.tensor_product.FactorizedTensorProduct": {"weight.*": "adam"},
     "equivariantx.o3.wigner6j.tensor_product.Wigner6jTensorProduct": {
-        "weight1": "packed",
-        "weight2": "packed",
+        "weight1.*": "adam",
+        "weight2.*": "adam",
     },
     "atomfuse.adapters.mace.symmetric_contraction.UuuSymmetricContraction": {
         "weight": "batched_matrix",

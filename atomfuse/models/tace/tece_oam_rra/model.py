@@ -3,6 +3,7 @@
 import torch
 
 from equivariantx.nn import graph_softmax
+from equivariantx.nn.linear import LinearWeights
 from equivariantx.ops.common.channel_product import local_product
 from equivariantx.ops.common.frame import contract_cuda
 from equivariantx.ops.common.polynomial import polynomial_adjoint
@@ -97,13 +98,19 @@ def rotation_layout(order, lmax, channels):
     return repr((width, width, offset, tuple(blocks)))
 
 
-class OrderLinear(torch.nn.Module):
+class OrderLinear(LinearWeights, torch.nn.Module):
     """Apply one shared channel matrix to the real components of each order."""
 
     def __init__(self, linear):
         super().__init__()
         self.weight = linear.weight
         self.weight_shapes = linear.weight_shapes
+        self.weight_numel = linear.weight_numel
+        self.internal_weights = linear.internal_weights
+        self.instructions = linear.instructions
+        self.irreps_in = linear.irreps_in
+        if hasattr(linear, "sigma_reparam"):
+            self.sigma_reparam = linear.sigma_reparam
         self.bias = linear.bias
         self.irreps_out = linear.irreps_out
         self.paths = []
@@ -119,7 +126,12 @@ class OrderLinear(torch.nn.Module):
 
     def forward(self, x):
         outputs = []
-        for (start, dim, ni, no, offset, scale), weight in zip(self.paths, self.weight):
+        weights = (
+            self.sigma_reparam(self.weight)
+            if hasattr(self, "sigma_reparam")
+            else self.weight
+        )
+        for (start, dim, ni, no, offset, scale), weight in zip(self.paths, weights):
             source = x[:, start : start + dim * ni].reshape(-1, ni)
             bias = self.bias if dim == 1 and self.bias.numel() else None
             product = torch.nn.functional.linear(source, (weight * scale).T, bias)

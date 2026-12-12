@@ -198,7 +198,7 @@ def convolution_reference(
 
     if network is not None:
         weight = radial_reference(network, materialize(radial, edge_index))
-    weight = module.tensor_product.weight if weight is None else weight
+    weight = module.tensor_product.get_weights(weight)
     messages = reference(
         module.tensor_product, features[edge_index[0]], attributes, weight
     )
@@ -289,7 +289,7 @@ def convolve(
             module.tensor_product,
             features,
             attributes,
-            module.tensor_product.weight if weight is None else weight,
+            module.tensor_product.get_weights(weight),
             num_nodes,
             edge_index,
         )
@@ -325,7 +325,7 @@ def convolve(
             optimized=True,
         )[0]
     if network is None:
-        weight = module.tensor_product.weight if weight is None else weight
+        weight = module.tensor_product.get_weights(weight)
         inputs = [features, attributes, weight.reshape(-1, module.weight_numel)]
         metadata = module.program_metadata
         if weight.ndim == 1 and not module.tensor_product.shared_weights:

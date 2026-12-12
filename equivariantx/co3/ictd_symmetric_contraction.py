@@ -6,6 +6,7 @@ from ..o3.symmetric_contraction import UuuFullyConnectedSymmetricContraction
 from ..ops import resolve_backend
 from ..ops.common.torch.cartesian import coupling_coefficients
 from ..ops.torch.co3 import ictd_symmetric_contraction as torch_kernel
+from ..utils.layout import feature_layout
 from .basis import ChangeOfBasis, Projector
 from .linear import Linear
 
@@ -57,9 +58,12 @@ class IctdUuuFullyConnectedSymmetricContraction(UuuFullyConnectedSymmetricContra
         ``None`` selects CUDA when available, otherwise optimized PyTorch.
         CPU inputs use PyTorch.
 
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components in flat input and output features.
+
     Notes
     -----
-    Features use flattened ``mul_ir`` storage with STF Cartesian inputs.
+    Input features are STF Cartesian tensors.
     The caller supplies the element-dependent weights for every order.
     For small angular bases, the PyTorch polynomial coefficients include
     the intermediate Cartesian projections.
@@ -85,7 +89,7 @@ class IctdUuuFullyConnectedSymmetricContraction(UuuFullyConnectedSymmetricContra
 
     coupling_entries = staticmethod(coupling_entries)
 
-    def __init__(self, tensor_products, linears, backend=None):
+    def __init__(self, tensor_products, linears, backend=None, *, layout="mul_ir"):
         backend = resolve_backend(backend)
         linears = tuple(linears)
         if len({linear.output_basis for linear in linears}) > 1:
@@ -94,6 +98,7 @@ class IctdUuuFullyConnectedSymmetricContraction(UuuFullyConnectedSymmetricContra
             tensor_products,
             [cartesian_coefficient(linear) for linear in linears],
             backend,
+            layout=layout,
         )
         self.projection = Projector(self.linears[0].irreps_out, backend=backend)
         self.output_transform = (
@@ -102,13 +107,16 @@ class IctdUuuFullyConnectedSymmetricContraction(UuuFullyConnectedSymmetricContra
             else None
         )
         self.output_dim = linears[0].irreps_out.dim
+        self.output_layout = feature_layout(
+            linears[0].irreps_out, layout, "mul_ir", backend
+        )
 
-    def forward(self, features, weights, node_type):
+    def contract_native(self, features, weights, node_type, prefix):
         """Return indexed coefficients in the declared output basis."""
-        output = super().forward(features, weights, node_type)
+        output = super().contract_native(features, weights, node_type, prefix)
         if self.output_transform is None:
             return output
-        return self.output_transform(output)
+        return self.output_transform.change_basis(output, self.backend)
 
     def project(self, projection, features):
         """Apply the Cartesian projection using this contraction's backend."""

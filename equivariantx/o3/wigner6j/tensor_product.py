@@ -6,6 +6,9 @@ from functools import lru_cache
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
+from ...nn.linear import flat_weights
 from ...ops import resolve_backend
 from ...ops.common.sparse_coefficients import SparseMap
 from ...ops.precision import validate_module_precision
@@ -54,8 +57,10 @@ class Wigner6jTensorProduct(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1, irreps_in2, irreps_in3 : e3nn.o3.Irreps or str
-        Input representations in ``mul_ir`` layout.
+        Input representations.
     irreps_mid, irreps_out : e3nn.o3.Irreps or str
         Intermediate and output representations of the standard coupling tree.
     instructions1, instructions2 : list of tuple
@@ -111,6 +116,7 @@ class Wigner6jTensorProduct(torch.nn.Module):
         shared_weights=None,
         backend=None,
         recouple=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -159,10 +165,22 @@ class Wigner6jTensorProduct(torch.nn.Module):
         self.instructions2 = self.tp2.instructions
         self.weight_numel1 = self.tp1.weight_numel
         self.weight_numel2 = self.tp2.weight_numel
+        self.weight_shapes = tuple(
+            tuple((math.prod(p.path_shape),) for p in paths if p.has_weight)
+            for paths in (self.instructions1, self.instructions2)
+        )
         for number, size in ((1, self.weight_numel1), (2, self.weight_numel2)):
-            if self.internal_weights:
-                self.register_parameter(
-                    f"weight{number}", torch.nn.Parameter(torch.randn(size))
+            if self.internal_weights and size:
+                lengths = [s[0] for s in self.weight_shapes[number - 1]]
+                setattr(
+                    self,
+                    f"weight{number}",
+                    torch.nn.ParameterList(
+                        [
+                            torch.nn.Parameter(v.clone())
+                            for v in torch.randn(size).split(lengths)
+                        ]
+                    ),
                 )
             else:
                 self.register_buffer(
@@ -325,6 +343,19 @@ class Wigner6jTensorProduct(torch.nn.Module):
         self.conv13.to(dtype=dtype)
         self.conv132.to(dtype=dtype)
         self.schedule = torch_kernel.Schedule(self)
+        self.layout = check_layout(layout)
+        self.x1_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.x2_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.x3_layout = feature_layout(
+            self.irreps_in3, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse=recurse)
@@ -354,6 +385,18 @@ class Wigner6jTensorProduct(torch.nn.Module):
                 if size and not self.internal_weights:
                     raise ValueError(f"External weight{number} is required.")
                 weight = getattr(self, f"weight{number}")
+            if not isinstance(weight, torch.Tensor):
+                shapes = self.weight_shapes[number - 1]
+                paths = self.instructions1 if number == 1 else self.instructions2
+                weight = [
+                    value.flatten(-len(ins.path_shape))
+                    if value.shape[-len(ins.path_shape) :] == ins.path_shape
+                    else value
+                    for value, ins in zip(
+                        weight, (p for p in paths if p.has_weight), strict=True
+                    )
+                ]
+                weight = flat_weights(weight, shapes, self.tp1.output_mask)
             if weight.ndim < 1 or weight.shape[-1] != size:
                 raise ValueError(f"weight{number} must end with weight_numel{number}.")
             if self.shared_weights and weight.ndim != 1:
@@ -402,7 +445,7 @@ class Wigner6jTensorProduct(torch.nn.Module):
         ----------
         x1, x2, x3 : torch.Tensor
             Features with trailing sizes ``irreps_in1.dim``, ``irreps_in2.dim``,
-            and ``irreps_in3.dim`` in ``mul_ir`` layout. Leading dimensions
+            and ``irreps_in3.dim`` in the selected layout. Leading dimensions
             broadcast.
         weight1, weight2 : torch.Tensor, optional
             Weights of the two standard products, with trailing sizes
@@ -413,8 +456,22 @@ class Wigner6jTensorProduct(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            Features of shape ``(..., irreps_out.dim)`` in ``mul_ir`` layout.
+            Features of shape ``(..., irreps_out.dim)`` in the selected layout.
         """
+        if self.x1_layout is not None:
+            x1 = self.x1_layout(x1)
+        if self.x2_layout is not None:
+            x2 = self.x2_layout(x2)
+        if self.x3_layout is not None:
+            x3 = self.x3_layout(x3)
+        result = self.forward_native(x1, x2, x3, weight1, weight2)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_native(self, x1, x2, x3, weight1=None, weight2=None):
         validate_module_precision(self, (x1, x2, x3, weight1, weight2))
         weight1, weight2 = self.get_weights(weight1, weight2)
         for value, width in zip((x1, x2, x3), self.input_dims):
@@ -429,6 +486,20 @@ class Wigner6jTensorProduct(torch.nn.Module):
 
     def forward_reference(self, x1, x2, x3, weight1=None, weight2=None):
         """Evaluate the two standard tensor products without recoupling."""
+        if self.x1_layout is not None:
+            x1 = self.x1_layout(x1)
+        if self.x2_layout is not None:
+            x2 = self.x2_layout(x2)
+        if self.x3_layout is not None:
+            x3 = self.x3_layout(x3)
+        result = self.forward_reference_native(x1, x2, x3, weight1, weight2)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_reference_native(self, x1, x2, x3, weight1=None, weight2=None):
         validate_module_precision(self, (x1, x2, x3, weight1, weight2))
         weight1, weight2 = self.get_weights(weight1, weight2)
         return self.tp2(self.tp1(x1, x2, weight1), x3, weight2)

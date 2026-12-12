@@ -221,6 +221,15 @@ def test_linear_tf32_normalization_order(
             )
         ]
     ).reshape(rows, -1)
+    # e3nn and the deployed GEMMs round the same operands to TF32. The
+    # native EQX channel kernel instead uses FP32 fused multiply-adds.
+    reference = o3.Linear(
+        irreps_in, irreps_out, internal_weights=False, shared_weights=True
+    ).cuda()
+    expected = reference(x, torch.cat([w.flatten() for w in source.weight]))
+    for actual in (candidate(x), packed_linear(candidate, packed)):
+        assert (actual - expected).norm() / expected.norm() < 2e-5
+    torch.backends.cuda.matmul.allow_tf32 = False
     expected = source(x)
     for actual in (candidate(x), packed_linear(candidate, packed)):
         assert (actual - expected).norm() / expected.norm() < 2e-5

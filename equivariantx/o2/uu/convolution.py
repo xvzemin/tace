@@ -5,6 +5,8 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...co2.spherical import SphericalCoupling
 from ...ops import config, resolve_backend
 from ...ops.precision import validate_module_precision
@@ -22,6 +24,8 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     frame_in, frame_out : LocalFrame
         Input and output frames. Global entries must have multiplicity
         ``linear.num_channel``. Duplicate entries and both spatial and time
@@ -68,6 +72,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         backend=None,
         radial_mode="last",
         with_transverse=True,
+        layout="ir_mul",
     ):
         backend = resolve_backend(backend)
         torch.nn.Module.__init__(self)
@@ -103,7 +108,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         )
         locations = []
         for frame in (frame_in, frame_out):
-            entries = {ir: [] for ir, _ in frame.irreps_out}
+            entries = {ir: [] for _, ir in frame.irreps_out}
             for (_, ir), ir_slice in zip(frame.irreps_in, frame.irreps_in.slices()):
                 parity = ir.p * (-1) ** ir.l
                 for m in range(min(ir.l, frame.mmax) + 1):
@@ -319,6 +324,13 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
             if self.angular_basis is not None
             else ()
         )
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
 
     def weight_basis(self):
         """Return the fixed map from local path weights to directional weights."""
@@ -386,6 +398,38 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         With vectors, the PyTorch backend constructs differentiable matrices
         from them. CUDA uses the supplied matrices and generator derivatives.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_wigner_native(
+            features,
+            radial,
+            projection,
+            wigner,
+            cutoff,
+            edge_index,
+            num_nodes,
+            vectors=vectors,
+            radial_network=radial_network,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_wigner_native(
+        self,
+        features,
+        radial,
+        projection,
+        wigner,
+        cutoff,
+        edge_index,
+        num_nodes,
+        *,
+        vectors=None,
+        radial_network=None,
+    ):
         if self.backend == "cuda" and features.is_cuda:
             from ...ops.cuda.o2.uu import convolution as cuda_kernel
 
@@ -427,12 +471,42 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         radial_network=None,
     ):
         """Evaluate local order weights without constructing alignment matrices."""
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_transverse_native(
+            features,
+            radial,
+            projection,
+            cutoff,
+            edge_index,
+            num_nodes,
+            vectors,
+            radial_network=radial_network,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_transverse_native(
+        self,
+        features,
+        radial,
+        projection,
+        cutoff,
+        edge_index,
+        num_nodes,
+        vectors,
+        *,
+        radial_network=None,
+    ):
         if not self.with_transverse:
             raise ValueError(
                 "Direction-only contractions require with_transverse=True."
             )
         if vectors.dtype != features.dtype:
-            return self.forward_wigner(
+            return self.forward_wigner_native(
                 features,
                 radial,
                 projection,
@@ -480,7 +554,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
                 vectors,
                 radial_network,
             )
-        return super().forward_transverse(
+        return super().forward_transverse_native(
             features,
             radial,
             projection,
@@ -510,7 +584,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         Parameters
         ----------
         features : torch.Tensor
-            Node features, ``(nodes, irreps_in.dim)``, in flattened ir_mul order.
+            Node features, ``(nodes, irreps_in.dim)``, in the selected layout.
         radial : torch.Tensor or tuple
             Radial features, ``(edges, channels)`` or ``(1, channels)``.
             With an empty projection, supply UuLinear weights directly.
@@ -545,6 +619,40 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
         torch.Tensor
             Aggregated features, ``(num_nodes, irreps_out.dim)``, in ir_mul order.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_native(
+            features,
+            radial,
+            projection,
+            wigner,
+            cutoff,
+            edge_index,
+            num_nodes,
+            vectors=vectors,
+            radial_network=radial_network,
+            edge_pairs=edge_pairs,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_native(
+        self,
+        features,
+        radial,
+        projection,
+        wigner,
+        cutoff,
+        edge_index,
+        num_nodes,
+        *,
+        vectors=None,
+        radial_network=None,
+        edge_pairs=None,
+    ):
         if edge_pairs is not None:
             from ...ops.common.edge_pairs import reciprocal_weights
 
@@ -597,7 +705,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
             wigner = self.frame.forward_packed(vectors, method=method).to(features)
             vectors = None
         if vectors is not None:
-            return self.forward_transverse(
+            return self.forward_transverse_native(
                 features,
                 radial,
                 projection,
@@ -607,7 +715,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
                 vectors,
                 radial_network=radial_network,
             )
-        return self.forward_wigner(
+        return self.forward_wigner_native(
             features,
             radial,
             projection,

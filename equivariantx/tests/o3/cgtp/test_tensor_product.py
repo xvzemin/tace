@@ -159,10 +159,14 @@ def test_factories_and_state(name, args, backend, device, double_precision):
     reference = getattr(o3, name)(*args).to(device)
     module = getattr(eqx_o3, name)(*args, backend=backend).to(device)
     assert isinstance(module, eqx_o3.TensorProduct)
-    module.load_state_dict(reference.state_dict())
+    with torch.no_grad():
+        reference.weight.copy_(module.get_weights())
+    duplicate = getattr(eqx_o3, name)(*args, backend=backend).to(device)
+    duplicate.load_state_dict(module.state_dict())
     x = torch.randn(4, module.irreps_in1.dim, device=device)
     y = torch.randn(4, module.irreps_in2.dim, device=device)
     expected = reference(x, y)
+    torch.testing.assert_close(duplicate(x, y), expected, atol=2e-12, rtol=2e-12)
     torch.testing.assert_close(module(x, y), expected, atol=2e-12, rtol=2e-12)
     compiled = torch.compile(module, backend="aot_eager", fullgraph=True, dynamic=True)
     torch.testing.assert_close(compiled(x, y), expected, atol=2e-12, rtol=2e-12)
@@ -179,14 +183,15 @@ def test_precision(dtype):
 def test_dtype_roundtrip(double_precision):
     module = eqx_o3.FullyConnectedTensorProduct("2x1o", "2x1e", "2x2o")
     x, y = torch.randn(2, 3, 6)
-    weights = module.weight.detach().clone()
+    weights = [p.detach().clone() for p in module.weight]
     expected = module(x, y)
     module.float().double()
     with torch.no_grad():
-        module.weight.copy_(weights)
+        for p, w in zip(module.weight, weights):
+            p.copy_(w)
     torch.testing.assert_close(module(x, y), expected, atol=2e-12, rtol=2e-12)
     torch.testing.assert_close(
-        module.contraction(x, y, module.weight), expected, atol=2e-12, rtol=2e-12
+        module.contraction(x, y, module.get_weights()), expected, atol=2e-12, rtol=2e-12
     )
 
 
@@ -314,3 +319,45 @@ assert 'equivariantx' not in sys.modules
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("mode", ["uvw", "uvu"])
+def test_singleton_external_matrix_batch(mode):
+    out = "3x0e" if mode == "uvw" else "0e"
+    tp = eqx_o3.TensorProduct(
+        "0e",
+        "2x0e",
+        out,
+        [(0, 0, 0, mode, True)],
+        internal_weights=False,
+        shared_weights=False,
+        backend="torch",
+    )
+    x, y = torch.randn(4, 1), torch.randn(4, 2)
+    flat = torch.randn(1, tp.weight_numel, requires_grad=True)
+    expected = tp(x, y, flat)
+    for shape in (tp.weight_shapes[0], tp.path_shapes[0]):
+        actual = tp(x, y, [flat.reshape(1, *shape)])
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), flat)[0],
+            torch.autograd.grad(expected.sum(), flat, retain_graph=True)[0],
+        )
+
+
+@pytest.mark.parametrize("layout", ["mul_ir", "ir_mul"])
+def test_right_matrix_layout(layout):
+    left, right, out = "3x1o", "2x1o", "4x1e"
+    tp = eqx_o3.TensorProduct(
+        left,
+        right,
+        out,
+        [(0, 0, 0, "uvw", True)],
+        backend="torch",
+        layout=layout,
+        compile_right=True,
+    ).double()
+    x = torch.randn(5, tp.irreps_in1.dim, dtype=torch.float64)
+    y = torch.randn(5, tp.irreps_in2.dim, dtype=torch.float64)
+    partial = tp.right(y)
+    torch.testing.assert_close(torch.einsum("bi,bio->bo", x, partial), tp(x, y))

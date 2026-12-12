@@ -30,6 +30,12 @@ from tace.utils.precision import configure_model_precision, torch_default_dtype
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def assert_same_prediction(actual, expected, key, dtype):
+    # CUDA force and stress adjoints use atomic reductions in the model precision.
+    tolerance = 4 * torch.finfo(dtype).eps if actual.is_cuda and key != "energy" else 0
+    torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
+
+
 def assert_model_precision(model, dtype):
     geometry = {
         id(child)
@@ -453,7 +459,9 @@ def test_saved_model_options(precision_model, tmp_path, suffix):
     data = model_batch(precision_model)
     actual, expected = loaded(dict(data)), precision_model(dict(data))
     for key in ("energy", "forces", "stress"):
-        torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+        assert_same_prediction(
+            actual[key], expected[key], key, loaded.get_model_dtype()
+        )
     cfg["atomic_basis"]["num_hidden_channel"] = 0
     save(precision_model, str(path))
     with pytest.raises(RuntimeError, match="atomic_basis.num_hidden_channel"):
@@ -2598,11 +2606,9 @@ def test_update_statistics_roundtrip(tmp_path, double_precision, field, dtype):
     for fidelity in range(2):
         actual, reference = evaluate(restored, fidelity), evaluate(model, fidelity)
         for key in ("energy", "forces", "stress"):
-            torch.testing.assert_close(actual[key], reference[key], atol=0, rtol=0)
+            assert_same_prediction(actual[key], reference[key], key, dtype)
             if fidelity == 0 or (field == "atomic_energy" and key != "energy"):
-                torch.testing.assert_close(
-                    actual[key], before[fidelity][key], atol=0, rtol=0
-                )
+                assert_same_prediction(actual[key], before[fidelity][key], key, dtype)
         if field == "atomic_energy":
             torch.testing.assert_close(
                 actual["energy"] - before[fidelity]["energy"],

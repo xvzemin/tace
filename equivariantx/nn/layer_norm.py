@@ -93,12 +93,10 @@ class EquivariantLayerNorm(torch.nn.Module):
         labels = tuple(block.ir for block in irreps)
         if isinstance(labels[0], O2Irrep):
             self.dimensions = tuple(1 if ir.m == 0 else 2 for ir in labels)
-            scalar = tuple(ir.is_invariant_scalar() for ir in labels)
         else:
             self.dimensions = tuple(2 * ir.l + 1 for ir in labels)
-            scalar = tuple(ir.is_scalar() for ir in labels)
         self.scalar_blocks = tuple(
-            i for i, yes in enumerate(scalar) if self.center_scalars and yes
+            i for i, ir in enumerate(labels) if self.center_scalars and ir.is_scalar()
         )
         self.scalar_channels = tuple(self.channels[i] for i in self.scalar_blocks)
         self.uniform = len(set(self.channels)) == 1

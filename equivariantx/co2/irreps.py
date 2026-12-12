@@ -8,6 +8,7 @@ import torch
 from equivariantx import o2
 
 from ..ops.precision import validate_precision
+from ..utils.layout import check_layout, repeated_matrix
 
 
 class Irrep(o2.Irrep):
@@ -66,7 +67,7 @@ class Irrep(o2.Irrep):
         for _ in range(self.m):
             value = torch.einsum("...ab,...cd->...acbd", value, matrix)
             value = value.flatten(-4, -3).flatten(-2)
-        if self.is_odd_scalar():
+        if self.is_reflection_odd_scalar():
             value = value * torch.linalg.det(matrix)[..., None, None]
         return value * self.t if time_reversal else value
 
@@ -93,7 +94,7 @@ class _MulIr(NamedTuple):
 
 
 class Irreps(tuple):
-    """Direct sum of Cartesian O(2) irreps in flattened mul_ir layout.
+    """Direct sum of Cartesian O(2) irreps.
 
     Parameters
     ----------
@@ -111,7 +112,7 @@ class Irreps(tuple):
 
     def __new__(cls, irreps=None):
         if isinstance(irreps, (str, o2.Irreps, o2.Irrep)) or irreps is None:
-            entries = [(mul, ir) for ir, mul in o2.Irreps(irreps)]
+            entries = o2.Irreps(irreps)
         else:
             entries = [
                 (1, item) if isinstance(item, (str, o2.Irrep)) else item
@@ -119,8 +120,8 @@ class Irreps(tuple):
             ]
         result = []
         for mul, ir in entries:
-            if not isinstance(mul, int) or mul < 1:
-                raise ValueError("Multiplicities must be positive integers.")
+            if not isinstance(mul, int) or mul < 0:
+                raise ValueError("Multiplicities must be non-negative integers.")
             result.append(_MulIr(mul, Irrep(ir)))
         return tuple.__new__(cls, result)
 
@@ -138,9 +139,7 @@ class Irreps(tuple):
         return self if other == 0 else Irreps(other) + self
 
     def __mul__(self, mul):
-        if not isinstance(mul, int) or mul < 0:
-            raise ValueError("Multiplicity must be a non-negative integer.")
-        return Irreps([(mul * n, ir) for n, ir in self] if mul else [])
+        return Irreps(tuple(self) * mul)
 
     __rmul__ = __mul__
 
@@ -164,7 +163,7 @@ class Irreps(tuple):
 
     def circular(self):
         """Return compact O(2) metadata in ir_mul layout."""
-        return o2.Irreps([(ir.circular(), mul) for mul, ir in self])
+        return o2.Irreps([(mul, ir.circular()) for mul, ir in self])
 
     def slices(self):
         """Return one Cartesian feature slice per entry."""
@@ -189,6 +188,10 @@ class Irreps(tuple):
         """Sort entries and combine identical irreps."""
         return self.sort().irreps.simplify()
 
+    def remove_zero_multiplicities(self):
+        """Remove entries with zero channels without regrouping."""
+        return Irreps([entry for entry in self if entry.mul])
+
     def count(self, ir):
         """Return the total multiplicity of an irrep."""
         return sum(mul for mul, item in self if item == Irrep(ir))
@@ -202,8 +205,8 @@ class Irreps(tuple):
 
     def filter(self, keep=None, *, drop=None, mmax=None):
         """Select entries by irrep, predicate, or maximum order."""
-        if keep is not None and drop is not None:
-            raise ValueError("Specify keep or drop, not both.")
+        if sum(arg is not None for arg in (keep, drop, mmax)) > 1:
+            raise ValueError("Specify only one of keep, drop, or mmax.")
         result = []
         for item in self:
             if mmax is not None and item.ir.m > mmax:
@@ -224,12 +227,14 @@ class Irreps(tuple):
         *size,
         normalization="component",
         requires_grad=False,
+        layout="mul_ir",
         dtype=None,
         device=None,
     ):
         """Sample STF features; -1 selects the representation axis."""
         from .basis import path_matrix
 
+        check_layout(layout)
         compact = self.circular().randn(
             *size, normalization=normalization, dtype=dtype, device=device
         )
@@ -238,29 +243,38 @@ class Irreps(tuple):
         values = []
         for (mul, ir), section in zip(self, self.circular().slices()):
             x = compact[..., section].reshape(*compact.shape[:-1], ir.circular_dim, mul)
-            values.append((x.transpose(-1, -2) @ path_matrix(ir.m).to(x).T).flatten(-2))
+            block = x.transpose(-1, -2) @ path_matrix(ir.m).to(x).T
+            values.append(
+                (block if layout == "mul_ir" else block.transpose(-1, -2)).flatten(-2)
+            )
         value = torch.cat(values, -1) if values else compact
         return value.movedim(-1, axis).detach().requires_grad_(requires_grad)
 
-    def D_from_matrix(self, matrix, time_reversal=False):
-        """Return the block-diagonal Cartesian representation matrix."""
+    def D_from_matrix(self, matrix, time_reversal=False, *, layout="mul_ir"):
+        """Return the direct-sum matrix in the selected feature layout."""
+        check_layout(layout)
         validate_precision((matrix,))
         if matrix.shape[-2:] != (2, 2):
             raise ValueError("An O(2) matrix must have trailing shape (2, 2).")
         result = matrix.new_zeros((*matrix.shape[:-2], self.dim, self.dim))
-        offset = 0
-        for mul, ir in self:
-            value = ir.D_from_matrix(matrix, time_reversal)
-            for _ in range(mul):
-                result[..., offset : offset + ir.dim, offset : offset + ir.dim] = value
-                offset += ir.dim
+        for (mul, ir), section in zip(self, self.slices()):
+            result[..., section, section] = repeated_matrix(
+                ir.D_from_matrix(matrix, time_reversal), mul, layout
+            )
         return result
 
     def D_from_angle(
-        self, angle, reflected=False, time_reversal=False, *, dtype=None, device=None
+        self,
+        angle,
+        reflected=False,
+        time_reversal=False,
+        *,
+        dtype=None,
+        device=None,
+        layout="mul_ir",
     ):
         """Return the direct sum of rotation and reflection matrices."""
         matrix = o2.Irrep("1m").D_from_angle(
             angle, reflected, dtype=dtype, device=device
         )
-        return self.D_from_matrix(matrix, time_reversal)
+        return self.D_from_matrix(matrix, time_reversal, layout=layout)

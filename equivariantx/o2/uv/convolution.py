@@ -5,6 +5,8 @@ from weakref import WeakKeyDictionary
 
 import torch
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ...nn.linear import flat_weights
 from ...ops import config, resolve_backend
 from ...ops.common.gate import gate_program
@@ -51,12 +53,14 @@ def linear_description(linear, transverse=False):
 
 
 class UvO2TensorProductConv(torch.nn.Module):
-    """Mix and aggregate local O(2) features in flattened ``ir_mul`` layout.
+    """Mix and aggregate local O(2) features.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     frame_in, frame_out : LocalFrame
-        Node input and output representations, in flattened ir_mul layout.
+        Node input and output representations.
     linears : sequence of equivariantx.o2.Linear
         Channel maps, with one more entry than ``gates``. The first map
         receives the radially weighted local inputs.
@@ -129,6 +133,7 @@ class UvO2TensorProductConv(torch.nn.Module):
         backend=None,
         radial_mode="full",
         with_transverse=None,
+        layout="ir_mul",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -216,6 +221,19 @@ class UvO2TensorProductConv(torch.nn.Module):
             else ()
         )
         self.weight_numel = self.irreps_in.num_irreps
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            frame_in.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.edge_layout = feature_layout(
+            frame_edge.irreps_in if frame_edge is not None else (),
+            self.layout,
+            "ir_mul",
+            self.backend,
+        )
+        self.output_layout = feature_layout(
+            frame_out.irreps_in, self.layout, "ir_mul", self.backend
+        )
 
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse)
@@ -303,7 +321,7 @@ class UvO2TensorProductConv(torch.nn.Module):
             )
             if feature is not None and irreps
         ]
-        for (ir, mul), (dim, _, start) in zip(
+        for (mul, ir), (dim, _, start) in zip(
             self.irreps_in, irrep_layout(self.irreps_in, transverse)
         ):
             if not self.use_target and not self.edge_irreps:
@@ -314,7 +332,7 @@ class UvO2TensorProductConv(torch.nn.Module):
                         program.slice(feature, pos + a * width, width)
                         for a in range(dim)
                         for feature, blocks_in in fields
-                        for (ir_in, width), (_, _, pos) in blocks_in
+                        for (width, ir_in), (_, _, pos) in blocks_in
                         if ir_in == ir
                     ]
                 )
@@ -483,9 +501,9 @@ class UvO2TensorProductConv(torch.nn.Module):
         Parameters
         ----------
         features : torch.Tensor
-            Node features in flattened ``ir_mul`` layout.
+            Node features in the selected layout.
         edge_features : torch.Tensor or None
-            Optional edge features in flattened ``ir_mul`` layout.
+            Optional edge features in the selected layout.
         conv_weights : torch.Tensor or tuple
             Radial coefficients with shape ``(edges, weight_numel)``.
             Each coefficient scales all angular components of one irrep copy.
@@ -521,9 +539,13 @@ class UvO2TensorProductConv(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            Aggregated node features in flattened ``ir_mul`` layout with
+            Aggregated node features in the selected layout with
             the global output representation declared by ``frame_out``.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        if self.edge_layout is not None and edge_features is not None:
+            edge_features = self.edge_layout(edge_features)
         if len(parameters) != 2 * len(self.linears):
             raise ValueError("Supply weights and a bias tensor for each Linear.")
         parameters = tuple(
@@ -590,7 +612,7 @@ class UvO2TensorProductConv(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ...ops.cuda.o2.uv import convolution as cuda_kernel
 
-            return cuda_kernel.evaluate(
+            result = cuda_kernel.evaluate(
                 self,
                 features,
                 edge_features,
@@ -604,17 +626,23 @@ class UvO2TensorProductConv(torch.nn.Module):
                 radial_network,
                 receivers,
             )
-        return torch_kernel.evaluate(
-            self,
-            features,
-            edge_features,
-            conv_weights,
-            wigner,
-            wigner_inv,
-            cutoff,
-            parameters,
-            edge_index,
-            vectors,
-            radial_network,
-            receivers,
+        else:
+            result = torch_kernel.evaluate(
+                self,
+                features,
+                edge_features,
+                conv_weights,
+                wigner,
+                wigner_inv,
+                cutoff,
+                parameters,
+                edge_index,
+                vectors,
+                radial_network,
+                receivers,
+            )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
         )

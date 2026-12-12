@@ -15,13 +15,17 @@ def linear(module, features, weight, bias):
         not config.TORCH_REFERENCE
         and config.TORCH_CHANNEL_LINEAR
         and hasattr(module, "channel_metadata")
-        and channel_linear.supported(features, weight, bias, module.layout)
+        and channel_linear.supported(features, weight, bias, module.channel_layout)
     ):
         output = channel_linear.evaluate(
             module.channel_metadata, features, weight, bias
         )
         return module.projection(output)
 
+    if module.layout == "ir_mul":
+        return module.projection(
+            channel_linear.broadcast_linear(module, features, weight, bias)
+        )
     shape = torch.broadcast_shapes(
         features.shape[:-1], weight.shape[:-1], bias.shape[:-1]
     )
@@ -29,7 +33,7 @@ def linear(module, features, weight, bias):
         features[..., section].reshape(*features.shape[:-1], mul, dim).transpose(-1, -2)
         for mul, dim, section in module.input_paths
     ]
-    outputs = contract(inputs, weight, bias, module.layout, shape)
+    outputs = contract(inputs, weight, bias, module.channel_layout, shape)
     output = (
         torch.cat([v.transpose(-1, -2).flatten(-2) for v in outputs], -1)
         if outputs

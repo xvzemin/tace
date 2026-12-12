@@ -4,6 +4,9 @@ import math
 
 import torch
 
+from equivariantx.nn.linear import TensorProductWeights
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.common.torch.tensor_product import TensorProduct as GroupedTensorProduct
 from ..ops.common.torch.tensor_product import instruction_groups
@@ -89,13 +92,15 @@ def coupling_entries(a, b, c):
     return tuple((i, i * c.dim + j, j, 1.0) for i in range(a.dim) for j in range(c.dim))
 
 
-class TensorProduct(torch.nn.Module):
+class TensorProduct(TensorProductWeights, torch.nn.Module):
     """Couple two-dimensional Cartesian irreps.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1, irreps_in2, irreps_out : Irreps or str
-        Cartesian representations in flattened ``mul_ir`` layout.
+        Cartesian representations.
     instructions : sequence of tuple
         ``(i_in1, i_in2, i_out, mode, has_weight[, path_weight])`` entries.
         Modes are ``u1u``, ``uuu``, and ``uvw``.
@@ -147,6 +152,7 @@ class TensorProduct(torch.nn.Module):
         *,
         project=True,
         backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -276,6 +282,17 @@ class TensorProduct(torch.nn.Module):
             ),
             persistent=False,
         )
+        self.layout = check_layout(layout)
+        self.x_layout = feature_layout(
+            self.irreps_in1, self.layout, "mul_ir", self.backend
+        )
+        self.y_layout = feature_layout(
+            self.irreps_in2, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
+        self.init_instruction_weights()
 
     def forward(self, x, y, weight=None):
         """Evaluate the tensor product of symmetric traceless inputs.
@@ -284,7 +301,7 @@ class TensorProduct(torch.nn.Module):
         ----------
         x, y : torch.Tensor
             Features of shape ``(..., irreps_in1.dim)`` and
-            ``(..., irreps_in2.dim)`` in ``mul_ir`` layout.
+            ``(..., irreps_in2.dim)`` in the selected layout.
         weight : torch.Tensor, optional
             Flattened path weights of shape ``(..., weight_numel)``.
             Leading dimensions broadcast with both inputs. Defaults to
@@ -293,12 +310,16 @@ class TensorProduct(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            Features of shape ``(..., irreps_out.dim)`` in ``mul_ir`` layout.
+            Features of shape ``(..., irreps_out.dim)`` in the selected layout.
         """
+        if self.x_layout is not None:
+            x = self.x_layout(x)
+        if self.y_layout is not None:
+            y = self.y_layout(y)
         validate_module_precision(self, (x, y, weight))
         if x.shape[-1] != self.input_dims[0] or y.shape[-1] != self.input_dims[1]:
             raise ValueError("Input feature dimensions do not match the irreps.")
-        weight = self.weight if weight is None else weight
+        weight = self.get_weights(weight)
         if weight.ndim < 1 or weight.shape[-1] != self.weight_numel:
             raise ValueError("Weights must have trailing size weight_numel.")
         if x.is_complex() or y.is_complex() or weight.is_complex():
@@ -307,8 +328,14 @@ class TensorProduct(torch.nn.Module):
         if self.backend == "cuda" and x.is_cuda:
             from ..ops.cuda.co2 import tensor_product as cuda_kernel
 
-            return cuda_kernel.evaluate(self, x, y, weight)
-        return torch_kernel.evaluate(self, x, y, weight)
+            result = cuda_kernel.evaluate(self, x, y, weight)
+        else:
+            result = torch_kernel.evaluate(self, x, y, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def couple(self, x, y, a, b, c):
         """Apply the sparse Cartesian angular coefficients on CUDA."""
@@ -326,28 +353,6 @@ class TensorProduct(torch.nn.Module):
             device="cpu",
         ).to(self.path_scales)
         return self
-
-    def weight_view_for_instruction(self, instruction, weight=None):
-        """Return a view of one instruction's weights."""
-        ins = self.instructions[instruction]
-        if not ins.has_weight:
-            raise ValueError("The instruction has no weights.")
-        weight = self.weight if weight is None else weight
-        offset = sum(
-            math.prod(p.path_shape)
-            for p in self.instructions[:instruction]
-            if p.has_weight
-        )
-        return weight[..., offset : offset + math.prod(ins.path_shape)].reshape(
-            *weight.shape[:-1], *ins.path_shape
-        )
-
-    def weight_views(self, weight=None, yield_instruction=False):
-        """Iterate over weights in instruction order."""
-        for i, ins in enumerate(self.instructions):
-            if ins.has_weight:
-                value = self.weight_view_for_instruction(i, weight)
-                yield (i, ins, value) if yield_instruction else value
 
     def extra_repr(self):
         return f"{self.irreps_in1} x {self.irreps_in2} -> {self.irreps_out} | {self.weight_numel} weights, project={self.project}"

@@ -72,7 +72,7 @@ def initialize(module, input_components, output_components):
         name = f"path_input_{len(paths)}"
         module.register_buffer(
             name,
-            torch.tensor(indices, dtype=torch.long, device=module.weight.device),
+            torch.tensor(indices, dtype=torch.long, device=module.output_mask.device),
             persistent=False,
         )
         paths.append(
@@ -105,8 +105,10 @@ def initialize(module, input_components, output_components):
         module.register_buffer(
             name,
             value.to(
-                device=module.weight.device,
-                dtype=module.weight.dtype if value.is_floating_point() else value.dtype,
+                device=module.output_mask.device,
+                dtype=module.output_mask.dtype
+                if value.is_floating_point()
+                else value.dtype,
                 copy=True,
             ),
             persistent=False,
@@ -120,7 +122,7 @@ def initialize(module, input_components, output_components):
         module.register_buffer(
             "weight_harmonics",
             torch.tensor(
-                weight_harmonics, dtype=torch.long, device=module.weight.device
+                weight_harmonics, dtype=torch.long, device=module.output_mask.device
             ),
             persistent=False,
         )
@@ -153,8 +155,8 @@ def initialize(module, input_components, output_components):
                 module.register_buffer(
                     name,
                     value.to(
-                        device=module.weight.device,
-                        dtype=module.weight.dtype
+                        device=module.output_mask.device,
+                        dtype=module.output_mask.dtype
                         if value.is_floating_point()
                         else value.dtype,
                         copy=True,
@@ -306,7 +308,7 @@ def local(module, features, weight, harmonic_scale=None):
 
 def forward(module, features, wigner, wigner_inv, weight=None, harmonic_scale=None):
     value = module.local_frame_in.to_local(features, wigner)
-    value = module.forward_local(value, weight, harmonic_scale)
+    value = module.forward_local_native(value, weight, harmonic_scale)
     value = module.local_frame_out.to_global(value, wigner_inv)
     return (
         value.index_select(-1, module.output_index)

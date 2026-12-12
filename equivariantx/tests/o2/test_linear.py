@@ -32,10 +32,10 @@ def test_linear_grouped_instructions(double_precision, normalization, weight_bat
     weight = torch.randn(*weight_batch, module.weight_numel, requires_grad=True)
     inputs = [
         x[..., s].reshape(3, ir.dim, mul)
-        for (ir, mul), s in zip(module.irreps_in, module.irreps_in.slices())
+        for (mul, ir), s in zip(module.irreps_in, module.irreps_in.slices())
     ]
     outputs = []
-    for i_out, (ir, mul) in enumerate(module.irreps_out):
+    for i_out, (mul, ir) in enumerate(module.irreps_out):
         terms = [
             torch.matmul(
                 inputs[ins.i_in], module.weight_view_for_instruction(i, weight)
@@ -286,7 +286,7 @@ def test_uu_linear_expanded_paths(batch, double_precision):
     actual = torch.cat(
         [
             part.reshape(batch, ir.dim, 2, 3, 2).sum(-3).flatten(-3)
-            for part, (ir, _) in zip(
+            for part, (_, ir) in zip(
                 y.split([entry.dim for entry in expanded.irreps_out], -1),
                 expanded.irreps_out,
             )

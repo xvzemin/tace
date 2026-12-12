@@ -3,6 +3,7 @@
 import torch
 
 from equivariantx import co3, o2
+from equivariantx.utils.layout import check_layout, feature_layout
 
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision, validate_precision
@@ -50,8 +51,10 @@ class LocalFrame(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps : co3.Irreps or str
-        Input representations in flattened ``mul_ir`` storage.
+        Input representations.
     mmax : int, optional
         Largest retained planar tensor order. Defaults to the largest rank.
     basis_change : bool, optional
@@ -69,7 +72,7 @@ class LocalFrame(torch.nn.Module):
     Rotation matrices map the reference direction onto the positive y axis.
     Their z and x rows define the two planar axes. All tensor contractions
     use Cartesian indices; no Wigner-D matrices are constructed. The output
-    uses flattened ``mul_ir`` storage with ``2**m`` entries per channel.
+    uses the selected layout with ``2**m`` entries per channel.
     Keeping every order makes the map invertible on the STF subspace.
     ``projection`` first constructs ``3**m`` transverse tensors. ``rotation``
     first rotates the full ``3**l`` tensor. ``direct`` avoids both intermediates.
@@ -86,7 +89,14 @@ class LocalFrame(torch.nn.Module):
     """
 
     def __init__(
-        self, irreps, mmax=None, basis_change=True, *, method="direct", backend=None
+        self,
+        irreps,
+        mmax=None,
+        basis_change=True,
+        *,
+        method="direct",
+        backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -146,6 +156,13 @@ class LocalFrame(torch.nn.Module):
                     if value.is_floating_point():
                         value = value.to(torch.get_default_dtype())
                     self.register_buffer(name, value, persistent=False)
+        self.layout = check_layout(layout)
+        self.global_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.local_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     @staticmethod
     def basis_matrix(l, m):
@@ -231,17 +248,31 @@ class LocalFrame(torch.nn.Module):
         rotation : torch.Tensor
             Proper alignment matrices of shape ``(..., 3, 3)``.
         """
+        if self.global_layout is not None:
+            features = self.global_layout(features)
         validate_module_precision(self, (features, rotation))
         if features.shape[-1] != self.input_dim or rotation.shape[-2:] != (3, 3):
             raise ValueError("Incorrect feature or rotation shape.")
-        return execution(self, features).to_local(self, features, rotation)
+        result = execution(self, features).to_local(self, features, rotation)
+        return (
+            self.local_layout.inverse(result)
+            if self.local_layout is not None
+            else result
+        )
 
     def to_global(self, features, rotation):
         """Reconstruct global STF features from the retained planar orders."""
+        if self.local_layout is not None:
+            features = self.local_layout(features)
         validate_module_precision(self, (features, rotation))
         if features.shape[-1] != self.output_dim or rotation.shape[-2:] != (3, 3):
             raise ValueError("Incorrect feature or rotation shape.")
-        return execution(self, features).to_global(self, features, rotation)
+        result = execution(self, features).to_global(self, features, rotation)
+        return (
+            self.global_layout.inverse(result)
+            if self.global_layout is not None
+            else result
+        )
 
     def forward(self, features, rotation):
         return self.to_local(features, rotation)

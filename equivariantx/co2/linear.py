@@ -4,6 +4,7 @@ import torch
 
 from equivariantx import o2
 from equivariantx.ops.common.torch.linear import linear_layout
+from equivariantx.utils.layout import check_layout, feature_layout
 
 from ..nn.element_linear import ElementLinear as ElementLinearBase
 from ..nn.linear import LinearWeights, flat_weights
@@ -19,6 +20,8 @@ class Linear(LinearWeights, torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in, irreps_out : Irreps or str
         Cartesian input and output representations.
     internal_weights, shared_weights : bool, optional
@@ -65,6 +68,7 @@ class Linear(LinearWeights, torch.nn.Module):
         project=False,
         output_basis="cartesian",
         backend=None,
+        layout=None,
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -112,18 +116,21 @@ class Linear(LinearWeights, torch.nn.Module):
                 setattr(self, name, value)
             else:
                 self.register_buffer(name, value)
-        self.layout = linear_layout(
+        self.channel_layout = linear_layout(
             [(ir.dim, mul) for mul, ir in self.irreps_in],
             [(ir.dim, mul) for mul, ir in self.cartesian_out],
             self.instructions,
         )
-        self.channel_metadata = repr(("mul_ir", self.layout))
+        self.layout = check_layout("mul_ir" if layout is None else layout)
+        self.channel_metadata = repr((self.layout, self.channel_layout))
         if output_basis == "circular":
             self.projection = ChangeOfBasis(
-                self.cartesian_out, inverse=True, backend=backend
+                self.cartesian_out, inverse=True, backend=backend, layout=layout
             )
         elif project:
-            self.projection = Projector(self.cartesian_out, backend=backend)
+            self.projection = Projector(
+                self.cartesian_out, backend=backend, layout=self.layout
+            )
         else:
             self.projection = torch.nn.Identity()
         connected = {ins.i_out for ins in self.instructions if ins.path_weight}
@@ -208,13 +215,20 @@ class ElementLinear(ElementLinearBase):
     torch.Size([4, 7])
     """
 
-    def __init__(self, linear, backend=None, *, element_mode="pair"):
+    def __init__(self, linear, backend=None, *, element_mode="pair", layout=None):
         if not isinstance(linear, Linear) or linear.output_basis != "cartesian":
             raise ValueError("Expected a co2.Linear with Cartesian output.")
         backend = resolve_backend(backend)
-        super().__init__(linear, backend, element_mode, "mul_ir")
+        super().__init__(
+            linear,
+            backend,
+            element_mode,
+            (getattr(linear, "layout", None) or "mul_ir") if layout is None else layout,
+        )
         if isinstance(linear.projection, Projector):
-            self.projection = Projector(self.irreps_out, backend=backend)
+            self.projection = Projector(
+                self.irreps_out, backend=backend, layout=self.layout
+            )
 
 
 class UuLinear(torch.nn.Module):
@@ -222,8 +236,10 @@ class UuLinear(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in, irreps_out : Irreps or str
-        Representations in flattened ``mul_ir`` storage.
+        Representations.
     num_channel : int
         Shared channel count, dividing each input and output multiplicity.
     path_mode : {"sum", "expand"}, optional
@@ -245,7 +261,14 @@ class UuLinear(torch.nn.Module):
     """
 
     def __init__(
-        self, irreps_in, irreps_out, num_channel, *, path_mode="sum", backend=None
+        self,
+        irreps_in,
+        irreps_out,
+        num_channel,
+        *,
+        path_mode="sum",
+        backend=None,
+        layout="mul_ir",
     ):
         backend = resolve_backend(backend)
         super().__init__()
@@ -264,9 +287,9 @@ class UuLinear(torch.nn.Module):
         self.weight_shape = (self.weight_numel,)
         self.slices = self.irreps_in.slices()
 
-        from ..ops.common.torch.uu_linear import layout
+        from ..ops.common.torch.uu_linear import layout as uu_layout
 
-        self.uu_metadata = layout(
+        self.uu_metadata = uu_layout(
             "mul_ir",
             [(ir.dim, mul) for mul, ir in self.irreps_in],
             [(ir.dim, mul) for mul, ir in self.irreps_out],
@@ -274,9 +297,18 @@ class UuLinear(torch.nn.Module):
             num_channel,
             path_mode,
         )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, features, weight):
         """Apply weights ordered as (copies_in, copies_out, num_channel)."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         weight = flat_weights(
             weight, tuple(ins.path_shape for ins in self.instructions), features
         )
@@ -289,5 +321,11 @@ class UuLinear(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co2 import linear as cuda_kernel
 
-            return cuda_kernel.uu_linear(self, features, weight)
-        return torch_kernel.uu_linear(self, features, weight)
+            result = cuda_kernel.uu_linear(self, features, weight)
+        else:
+            result = torch_kernel.uu_linear(self, features, weight)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )

@@ -292,8 +292,8 @@ def _measured_time_odd_gates(conv, prototype):
         if not all(
             type(fn) is normalize2mom
             and type(getattr(fn, "f", None))
-            is (invariant_fn if ir.is_invariant_scalar() else torch.nn.Tanh)
-            for (ir, _), fn in zip(act.irreps_in, act.acts, strict=True)
+            is (invariant_fn if ir.is_scalar() else torch.nn.Tanh)
+            for (_, ir), fn in zip(act.irreps_in, act.acts, strict=True)
         ):
             return False
     return all(
@@ -357,7 +357,7 @@ def magnetic_rule(module, *, backend, task, automatic=False):
     p = next(module.parameters())
     if (
         conv.use_time_reversal
-        or any(ir.t == -1 for ir, _ in conv.local_irreps_in + conv.local_irreps_out)
+        or any(ir.t == -1 for _, ir in conv.local_irreps_in + conv.local_irreps_out)
     ) and not _measured_time_odd_gates(conv, p):
         return None, "preserved unevaluated explicitly time-odd gate paths"
     rank = conv.magnetic_edge_irreps.lmax

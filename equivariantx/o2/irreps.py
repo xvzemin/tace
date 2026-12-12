@@ -6,6 +6,7 @@ from typing import Iterator, NamedTuple, Optional, Sequence, Tuple, Union
 import torch
 
 from ..ops.precision import validate_precision
+from ..utils.layout import check_layout, flatten_channels, repeated_matrix
 
 Parity = Union[int, str]
 TimeParity = Union[int, str]
@@ -19,7 +20,7 @@ IrrepsLike = Union[
     "Irreps",
     "Irrep",
     str,
-    Sequence[Union[IrrepLike, Tuple[IrrepLike, int]]],
+    Sequence[Union[IrrepLike, Tuple[int, IrrepLike]]],
 ]
 
 
@@ -153,15 +154,15 @@ class Irrep:
     def __repr__(self) -> str:
         return str(self)
 
-    def is_even_scalar(self) -> bool:
+    def is_reflection_even_scalar(self) -> bool:
         """Return whether this is the reflection-even scalar irrep."""
         return self.m == 0 and self.p == 1
 
-    def is_odd_scalar(self) -> bool:
+    def is_reflection_odd_scalar(self) -> bool:
         """Return whether this is the reflection-odd scalar irrep."""
         return self.m == 0 and self.p == -1
 
-    def is_invariant_scalar(self) -> bool:
+    def is_scalar(self) -> bool:
         """Return whether this is even under reflection and time reversal."""
         return self.m == 0 and self.p == 1 and self.t == 1
 
@@ -189,7 +190,7 @@ class Irrep:
         )
 
     def __rmul__(self, mul: int) -> "Irreps":
-        return Irreps(self) * mul
+        return Irreps([(mul, self)])
 
     def __add__(self, other: IrrepsLike) -> "Irreps":
         return Irreps(self) + Irreps(other)
@@ -255,9 +256,9 @@ class Irrep:
         return matrix
 
 
-class _IrMul(NamedTuple):
-    ir: Irrep
+class _MulIr(NamedTuple):
     mul: int
+    ir: Irrep
 
     @property
     def dim(self) -> int:
@@ -277,12 +278,12 @@ class Irreps:
     ----------
     irreps : Irreps, Irrep, str, or sequence, optional
         Representation specification. Accepted forms include canonical strings,
-        individual irreps, ``(irrep, multiplicity)`` pairs, and sequences of
+        individual irreps, ``(multiplicity, irrep)`` pairs, and sequences of
         those pairs.
 
     Notes
     -----
-    Iteration yields ``(irrep, multiplicity)`` pairs. Use :meth:`expanded`
+    Iteration yields ``(multiplicity, irrep)`` pairs. Use :meth:`expanded`
     when one entry per irrep copy is required. Feature slices use flattened
     ``ir_mul`` order.
 
@@ -301,7 +302,7 @@ class Irreps:
             object.__setattr__(self, "_irreps", irreps._irreps)
             return
         elif isinstance(irreps, Irrep):
-            irreps = ((irreps, 1),)
+            irreps = ((1, irreps),)
         elif isinstance(irreps, str):
             irrep_list = []
             compact = irreps.replace(" ", "")
@@ -317,12 +318,12 @@ class Irreps:
                         raise ValueError(
                             f"Invalid O(2) irreps term: {term!r}."
                         ) from None
-                    irrep_list.append((name, mul))
+                    irrep_list.append((mul, name))
             irreps = irrep_list
         elif (
             isinstance(irreps, tuple)
             and len(irreps) == 2
-            and isinstance(irreps[1], int)
+            and isinstance(irreps[0], int)
         ):
             irreps = (irreps,)
         elif irreps is None:
@@ -331,14 +332,14 @@ class Irreps:
         irrep_list = []
         for item in irreps:
             if isinstance(item, (Irrep, str)):
-                ir, mul = item, 1
+                mul, ir = 1, item
             else:
-                ir, mul = item
+                mul, ir = item
             if not isinstance(mul, int):
                 raise TypeError("Irrep multiplicity must be an integer.")
-            if mul < 1:
-                raise ValueError("Irrep multiplicities must be positive.")
-            irrep_list.append(_IrMul(Irrep(ir), mul))
+            if mul < 0:
+                raise ValueError("Irrep multiplicities must be non-negative.")
+            irrep_list.append(_MulIr(mul, Irrep(ir)))
         object.__setattr__(self, "_irreps", tuple(irrep_list))
 
     def __setattr__(self, name, value) -> None:
@@ -349,19 +350,19 @@ class Irreps:
 
     @property
     def dim(self) -> int:
-        return sum(ir.dim * mul for ir, mul in self)
+        return sum(ir.dim * mul for mul, ir in self)
 
     @property
     def num_irreps(self) -> int:
-        return sum(mul for _, mul in self)
+        return sum(mul for mul, _ in self)
 
     @property
     def mmax(self) -> int:
-        return max((ir.m for ir, _ in self), default=-1)
+        return max((ir.m for _, ir in self), default=-1)
 
     def expanded(self) -> Tuple[Irrep, ...]:
         """Return one irrep for each multiplicity channel."""
-        return tuple(ir for ir, mul in self for _ in range(mul))
+        return tuple(ir for mul, ir in self for _ in range(mul))
 
     def slices(self) -> Tuple[slice, ...]:
         """Return one ``ir_mul`` feature slice per ``(ir, mul)`` entry."""
@@ -410,7 +411,7 @@ class Irreps:
                 raise TypeError("mmax must be an integer.")
             if mmax < 0:
                 raise ValueError("mmax must be non-negative.")
-            return Irreps([(ir, mul) for ir, mul in self if ir.m <= mmax])
+            return Irreps([(mul, ir) for mul, ir in self if ir.m <= mmax])
 
         selection = keep if keep is not None else drop
         if callable(selection):
@@ -418,10 +419,10 @@ class Irreps:
         else:
             if isinstance(selection, str):
                 selection = Irreps(selection)
-            elif isinstance(selection, (Irrep, _IrMul)):
+            elif isinstance(selection, (Irrep, _MulIr)):
                 selection = [selection]
             irrep_set = {
-                item.ir if isinstance(item, _IrMul) else Irrep(item)
+                item.ir if isinstance(item, _MulIr) else Irrep(item)
                 for item in selection
             }
 
@@ -434,18 +435,19 @@ class Irreps:
 
     def simplify(self) -> "Irreps":
         """Combine adjacent entries carrying the same irrep."""
-        if not self._irreps:
-            return self
         irrep_list = []
-        ir, mul = self._irreps[0]
-        for next_ir, next_mul in self._irreps[1:]:
-            if next_ir == ir:
-                mul += next_mul
+        for mul, ir in self:
+            if not mul:
+                continue
+            if irrep_list and irrep_list[-1][1] == ir:
+                irrep_list[-1] = (irrep_list[-1][0] + mul, ir)
             else:
-                irrep_list.append((ir, mul))
-                ir, mul = next_ir, next_mul
-        irrep_list.append((ir, mul))
+                irrep_list.append((mul, ir))
         return Irreps(irrep_list)
+
+    def remove_zero_multiplicities(self):
+        """Remove entries with zero channels without regrouping."""
+        return Irreps([entry for entry in self if entry.mul])
 
     def sort(self) -> _SortResult:
         """Sort by order, reflection parity, and time parity, with even parity first.
@@ -479,6 +481,7 @@ class Irreps:
         *size: int,
         normalization: str = "component",
         requires_grad: bool = False,
+        layout: str = "ir_mul",
         dtype: Optional[torch.dtype] = None,
         device: Optional[torch.device] = None,
     ) -> torch.Tensor:
@@ -502,8 +505,9 @@ class Irreps:
         -------
         torch.Tensor
             Random features with ``-1`` replaced by ``dim``. Within each
-            entry, features use flattened ``ir_mul`` order.
+            entry, features follow ``layout``.
         """
+        check_layout(layout)
         if size.count(-1) != 1:
             raise ValueError("size must contain exactly one -1.")
         if normalization not in ("component", "norm"):
@@ -526,7 +530,7 @@ class Irreps:
         output = torch.empty(shape, dtype=dtype, device=device)
         output_last = output.movedim(representation_axis, -1)
         with torch.no_grad():
-            for (ir, mul), ir_slice in zip(self, self.slices()):
+            for (mul, ir), ir_slice in zip(self, self.slices()):
                 values = torch.randn(
                     *output_last.shape[:-1],
                     ir.dim,
@@ -535,15 +539,13 @@ class Irreps:
                     device=device,
                 )
                 values = values / values.norm(dim=-2, keepdim=True)
-                output_last[..., ir_slice].copy_(
-                    values.reshape(*output_last.shape[:-1], mul * ir.dim)
-                )
+                output_last[..., ir_slice].copy_(flatten_channels(values, layout))
         return output.requires_grad_(requires_grad)
 
     def count(self, irrep: IrrepLike) -> int:
         """Return the total multiplicity of an irrep."""
         irrep = Irrep(irrep)
-        return sum(mul for ir, mul in self if ir == irrep)
+        return sum(mul for mul, ir in self if ir == irrep)
 
     def D_from_angle(
         self,
@@ -553,6 +555,7 @@ class Irreps:
         *,
         dtype: Optional[torch.dtype] = None,
         device: Optional[torch.device] = None,
+        layout: str = "ir_mul",
     ) -> torch.Tensor:
         """Return the direct-sum representation matrix.
 
@@ -583,17 +586,14 @@ class Irreps:
         if not angle.is_floating_point() and not angle.is_complex():
             angle = angle.to(dtype=torch.get_default_dtype())
         validate_precision((angle,))
+        check_layout(layout)
         output = angle.new_zeros(angle.shape + (self.dim, self.dim))
-        for (ir, mul), ir_slice in zip(self, self.slices()):
+        for (mul, ir), ir_slice in zip(self, self.slices()):
             matrix = ir.D_from_angle(angle, reflected, time_reversal)
-            identity = torch.eye(mul, dtype=matrix.dtype, device=matrix.device)
-            matrix = (
-                matrix[..., :, None, :, None] * identity[..., None, :, None, :]
-            ).reshape(*angle.shape, mul * ir.dim, mul * ir.dim)
-            output[..., ir_slice, ir_slice] = matrix
+            output[..., ir_slice, ir_slice] = repeated_matrix(matrix, mul, layout)
         return output
 
-    def __iter__(self) -> Iterator[_IrMul]:
+    def __iter__(self) -> Iterator[_MulIr]:
         return iter(self._irreps)
 
     def __len__(self) -> int:
@@ -606,22 +606,22 @@ class Irreps:
 
     def __contains__(self, irrep: IrrepLike) -> bool:
         irrep = Irrep(irrep)
-        return any(ir == irrep for ir, _ in self)
+        return any(ir == irrep for _, ir in self)
 
     def __add__(self, other: IrrepsLike) -> "Irreps":
         return Irreps(self._irreps + tuple(Irreps(other)))
 
     def __mul__(self, multiplicity: int) -> "Irreps":
-        """Multiply each entry's multiplicity by a non-negative integer."""
+        """Repeat the ordered direct sum."""
         if not isinstance(multiplicity, int):
             return NotImplemented
-        if multiplicity < 0:
-            raise ValueError("Irreps can only be multiplied by a non-negative integer.")
-        if multiplicity == 0:
-            return Irreps()
-        return Irreps([(ir, multiplicity * mul) for ir, mul in self._irreps])
+        return Irreps(self._irreps * multiplicity)
 
     __rmul__ = __mul__
+
+    def scale_multiplicities(self, factor: int) -> "Irreps":
+        """Multiply each block's channel count without reordering the blocks."""
+        return Irreps([(mul * factor, ir) for mul, ir in self])
 
     def __eq__(self, other) -> bool:
         try:
@@ -633,7 +633,7 @@ class Irreps:
         return hash(self._irreps)
 
     def __str__(self) -> str:
-        return "+".join(f"{'' if mul == 1 else f'{mul}x'}{ir}" for ir, mul in self)
+        return "+".join(f"{'' if mul == 1 else f'{mul}x'}{ir}" for mul, ir in self)
 
     def __repr__(self) -> str:
         return f"Irreps({str(self)!r})"

@@ -305,9 +305,9 @@ class UvConvolution(torch.nn.Module):
                     rotation,
                     edge_cutoff,
                     (
-                        self.linear_up.weight,
+                        self.linear_up.get_weights(),
                         self.linear_up.bias,
-                        self.linear_down.weight,
+                        self.linear_down.get_weights(),
                         self.linear_down.bias,
                     ),
                     radial_network=radial_network,

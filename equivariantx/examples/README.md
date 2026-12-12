@@ -24,14 +24,18 @@ python -m equivariantx.examples.benchmark --device cpu --lmax 1 2 --channels 4 -
 python -m equivariantx.examples.benchmark --device cuda --backend torch --stages forward fb fdb
 ```
 
-The full interaction starts and ends in the same spherical node coordinates:
-**linear up → gather → edge operator → scatter sum → linear down**. It includes
-the final radial projection, angular evaluation from vectors and required
-basis/layout changes. The graph, vectors and eight radial inputs are prepared
-before timing. The timing graph has exactly `nodes × neighbors` directed edges.
-All exact methods use identical channel maps, radial weights, normalizations
-and every allowed path for the supplied irreps. The node irreps have both
-parities. The edge has one natural-parity harmonic per degree.
+The full interaction times **linear up → gather → edge operator → scatter
+sum → linear down**, including the final radial map and angular evaluation.
+Each exact method keeps a separate channel block per allowed CGTP path
+through scatter. Linear down mixes all paths of the same irrep. The node
+irreps have both parities. Each edge has one natural-parity harmonic per degree.
+
+ICTP and ICTD take and return full symmetric traceless Cartesian tensors.
+ICTP removes traces on each edge. ICTD projects after linear down, including
+the final projection in the timing. The other exact methods use spherical
+node coordinates. Input construction and conversion of the e3nn reference
+are outside the timing, as are the graph, vectors and eight radial inputs.
+The graph has exactly `nodes × neighbors` directed edges.
 
 The binary suite has no graph, linears or radial MLP. Both inputs have
 independent coefficients in every component of their respective irreps.
@@ -65,7 +69,7 @@ timing. Each method's internal work remains inside:
   Matching `L` and channel count does not equalize these workloads.
 
 `results/eqx/benchmark/timings.csv` records median synchronized wall time
-in ms, device, dimensions, number of weights and maximum absolute error for
+in ms, device, dimensions, path count, weight counts and maximum absolute error for
 exact methods. Construction, numerical checks and warmup are excluded.
 `fb` includes forward and the input VJP of the mean-square output; `fdb`
 also includes a second input derivative. For convolution the differentiable

@@ -11,6 +11,7 @@ from ..nn.linear import LinearWeights, load_weight_layout, weight_matrices
 from ..ops import resolve_backend
 from ..ops.common.torch.linear import linear_layout
 from ..ops.precision import validate_precision
+from ..utils.layout import check_layout, component_channels, flatten_channels
 
 
 class Instruction(NamedTuple):
@@ -21,7 +22,7 @@ class Instruction(NamedTuple):
 
 
 class Linear(LinearWeights, torch.nn.Module):
-    """Apply an O(3)-equivariant linear map in ``mul_ir`` layout.
+    """Apply an O(3)-equivariant linear map in the selected feature layout.
 
     Parameters
     ----------
@@ -41,6 +42,8 @@ class Linear(LinearWeights, torch.nn.Module):
         Normalize by input multiplicity or by incoming path count.
     _optimize_einsums : bool, optional
         Retained e3nn contraction-policy argument. EQX selects its own kernels.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order within each feature block.
     weight_layout : {"list", "flat"}, optional
         Internal parameter storage. Defaults to one matrix per path.
         External weights accept either layout. Loading converts either layout.
@@ -72,11 +75,13 @@ class Linear(LinearWeights, torch.nn.Module):
         path_normalization="element",
         _optimize_einsums=None,
         weight_layout="list",
+        layout="mul_ir",
         backend=None,
     ):
         super().__init__()
         self.irreps_in, self.irreps_out = Irreps(irreps_in), Irreps(irreps_out)
         self.backend = resolve_backend(backend)
+        self.layout = check_layout(layout)
         self.f_in, self.f_out = f_in, f_out
         self._optimize_einsums = _optimize_einsums
         if (f_in is None) != (f_out is None):
@@ -158,7 +163,7 @@ class Linear(LinearWeights, torch.nn.Module):
             [(ir.dim, mul) for mul, ir in self.irreps_out],
             self.instructions,
         )
-        self.channel_metadata = repr(("mul_ir", self.channel_layout))
+        self.channel_metadata = repr((self.layout, self.channel_layout))
         connected = {ins.i_out for ins in self.instructions if all(ins.path_shape)}
         self.register_buffer(
             "output_mask",
@@ -187,8 +192,9 @@ class Linear(LinearWeights, torch.nn.Module):
             Shape ``(..., irreps_in.dim)`` or ``(..., f_in, irreps_in.dim)``.
         weight : torch.Tensor or sequence of torch.Tensor, optional
             Flat coefficients ending in ``weight_numel``, or one matrix ending
-            in ``(mul_in, mul_out)`` per path. Feature maps prepend
-            ``(f_in, f_out)``; unshared weights also carry batch dimensions.
+            in ``(mul_in, mul_out)`` per path. With feature axes, use a matrix
+            ``(f_in * mul_in, f_out * mul_out)`` or its e3nn instruction view.
+            Unshared weights prepend batch dimensions.
         bias : torch.Tensor, optional
             Biases ending in ``bias_numel``, preceded by ``f_out`` when enabled.
 
@@ -209,7 +215,14 @@ class Linear(LinearWeights, torch.nn.Module):
                 if self.internal_weights
                 else features.new_empty(self.weight_shape)
             )
-        matrices = weight_matrices(weight, self.weight_shapes)
+            if self.internal_weights and hasattr(self, "sigma_reparam"):
+                weight = self.sigma_reparam(self.channel_matrices(weight))
+        if self.f_in is None or isinstance(weight, torch.Tensor):
+            matrices = weight_matrices(weight, self.weight_shapes)
+        elif weight is self.weight:
+            matrices = self.instruction_matrices(weight)
+        else:
+            matrices = self.instruction_matrices(self.channel_matrices(weight))
         if bias is None:
             if self.bias_numel and not self.internal_weights:
                 raise RuntimeError(
@@ -246,29 +259,29 @@ class Linear(LinearWeights, torch.nn.Module):
         for ins in self.instructions:
             co, dim = self.output_paths[ins.i_out]
             if ins.i_in < 0:
-                value = bias[..., offset : offset + co].unsqueeze(-1)
+                value = bias[..., offset : offset + co].unsqueeze(-2)
                 offset += co
             else:
                 ci, _, section = self.input_paths[ins.i_in]
-                block = features[..., section].unflatten(-1, (ci, dim))
+                block = component_channels(features[..., section], ci, dim, self.layout)
                 matrix = matrices[index]
                 index += 1
                 if self.f_in is None:
-                    value = (block.transpose(-1, -2) @ matrix).transpose(-1, -2)
+                    value = block @ matrix
                 else:
-                    value = torch.einsum("...uid,...uvij->...vjd", block, matrix)
+                    value = torch.einsum("...udi,...uvij->...vdj", block, matrix)
                 value = value * ins.path_weight
-                zero = zero + matrix.reshape(-1)[:0].sum()
+                zero = zero + matrix[..., :0].sum()
             terms[ins.i_out].append(value)
         outputs = []
         for values, (mul, dim) in zip(terms, self.output_paths):
-            shape = (*leading, *(() if self.f_out is None else (self.f_out,)), mul, dim)
+            shape = (*leading, *(() if self.f_out is None else (self.f_out,)), dim, mul)
             value = (
                 sum(values[1:], values[0]).expand(shape)
                 if values
                 else features.new_zeros(shape)
             )
-            outputs.append(value.flatten(-2))
+            outputs.append(flatten_channels(value, self.layout))
         if outputs:
             return torch.cat(outputs, dim=-1) + zero
         return (
@@ -283,7 +296,7 @@ class Linear(LinearWeights, torch.nn.Module):
 
 
 class ElementLinear(ElementLinearBase):
-    """Apply element-dependent Linear paths in ``mul_ir`` layout.
+    """Apply element-dependent Linear paths in the selected feature layout.
 
     Parameters
     ----------
@@ -309,9 +322,14 @@ class ElementLinear(ElementLinearBase):
     torch.Size([5, 9])
     """
 
-    def __init__(self, linear, backend=None, *, element_mode="single"):
+    def __init__(self, linear, backend=None, *, element_mode="single", layout=None):
         backend = resolve_backend(backend)
-        super().__init__(linear, backend, element_mode, "mul_ir")
+        super().__init__(
+            linear,
+            backend,
+            element_mode,
+            (getattr(linear, "layout", None) or "mul_ir") if layout is None else layout,
+        )
 
 
 class MoEElementLinear(ElementLinear):
@@ -341,9 +359,11 @@ class MoEElementLinear(ElementLinear):
     torch.Size([4, 8])
     """
 
-    def __init__(self, linear, num_experts, backend=None, *, element_mode="single"):
+    def __init__(
+        self, linear, num_experts, backend=None, *, element_mode="single", layout=None
+    ):
         backend = resolve_backend(backend)
-        super().__init__(linear, backend, element_mode=element_mode)
+        super().__init__(linear, backend, element_mode=element_mode, layout=layout)
         if not isinstance(num_experts, int) or num_experts < 1:
             raise ValueError("num_experts must be a positive integer.")
         self.num_experts = num_experts

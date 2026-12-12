@@ -6,6 +6,8 @@ from typing import NamedTuple, Optional
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o2 import local_frame as torch_kernel
@@ -27,6 +29,8 @@ class LocalFrame(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps : o3.Irreps or str
         Global input representation, including time parity when present.
     mmax : int, optional
@@ -45,10 +49,8 @@ class LocalFrame(torch.nn.Module):
 
     Notes
     -----
-    Both input and output use flattened ``ir_mul`` layout. Retaining all
-    orders gives an invertible transformation. Convert an e3nn ``mul_ir``
-    block of shape ``(..., mul, 2*l+1)`` by transposing its last two axes
-    before flattening.
+    Input and output use the same layout. Use ``layout="mul_ir"`` for
+    e3nn features. Retaining all orders gives an invertible transformation.
 
     Examples
     --------
@@ -91,11 +93,11 @@ class LocalFrame(torch.nn.Module):
             raise ValueError("mmax must be non-negative.")
         irrep_list = []
         for entry in irreps:
-            ir, mul = entry.ir, entry.mul
+            mul, ir = entry
             time_parity = getattr(ir, "t", 1)
-            irrep_list.append((Irrep(0, ir.p * ((-1) ** ir.l), time_parity), mul))
+            irrep_list.append((mul, Irrep(0, ir.p * ((-1) ** ir.l), time_parity)))
             irrep_list.extend(
-                (Irrep(order, 0, time_parity), mul)
+                (mul, Irrep(order, 0, time_parity))
                 for order in range(1, min(ir.l, mmax) + 1)
             )
         return Irreps(irrep_list).regroup()
@@ -108,6 +110,7 @@ class LocalFrame(torch.nn.Module):
         basis_change: bool = True,
         *,
         backend: str | None = None,
+        layout="ir_mul",
     ) -> None:
         super().__init__()
         self.backend = resolve_backend(backend)
@@ -131,11 +134,11 @@ class LocalFrame(torch.nn.Module):
         self.output_dim = self.irreps_out.dim
 
         global_slices = self.irreps_in.slices()
-        local_indices = {ir: index for index, (ir, _) in enumerate(self.irreps_out)}
+        local_indices = {ir: index for index, (_, ir) in enumerate(self.irreps_out)}
         local_offsets = [0] * len(self.irreps_out)
         entries = []
         for global_slice, global_entry in zip(global_slices, self.irreps_in):
-            ir, mul = global_entry.ir, global_entry.mul
+            mul, ir = global_entry
             retained_mmax = min(ir.l, self.mmax)
             time_parity = getattr(ir, "t", 1)
             local_irrep_list = [Irrep(0, ir.p * ((-1) ** ir.l), time_parity)]
@@ -302,6 +305,13 @@ class LocalFrame(torch.nn.Module):
         self.rotation_layout = repr(
             (self.input_dim, self.output_dim, matrix_offset, tuple(rotation_entries))
         )
+        self.layout = check_layout(layout)
+        self.global_layout = feature_layout(
+            self.irreps_in, self.layout, "ir_mul", self.backend
+        )
+        self.local_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
 
     def _rotation_matrices(self, wigner: torch.Tensor, inverse: bool = False):
         """Extract degree matrices from dense or packed Wigner storage."""
@@ -366,7 +376,7 @@ class LocalFrame(torch.nn.Module):
         ----------
         features : torch.Tensor
             Global features with shape ``(batch, ..., irreps_in.dim)`` in
-            flattened ``ir_mul`` order.
+            the selected layout.
         wigner : torch.Tensor
             Global-to-local matrices with shape
             ``(batch, local_wigner_dim, (L + 1)**2)``. The global degree ``L``
@@ -379,6 +389,8 @@ class LocalFrame(torch.nn.Module):
         torch.Tensor
             Local features with shape ``(batch, ..., irreps_out.dim)``.
         """
+        if self.global_layout is not None:
+            features = self.global_layout(features)
         validate_module_precision(self, (features, wigner))
         if features.ndim < 2 or features.size(-1) != self.input_dim:
             raise ValueError(
@@ -390,8 +402,18 @@ class LocalFrame(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o2 import local_frame as cuda_kernel
 
-            return cuda_kernel.to_local(self, features, wigner)
-        return torch_kernel.to_local(self, features, wigner)
+            result = cuda_kernel.to_local(self, features, wigner)
+            return (
+                self.local_layout.inverse(result)
+                if self.local_layout is not None
+                else result
+            )
+        result = torch_kernel.to_local(self, features, wigner)
+        return (
+            self.local_layout.inverse(result)
+            if self.local_layout is not None
+            else result
+        )
 
     def forward(
         self,
@@ -424,8 +446,10 @@ class LocalFrame(torch.nn.Module):
         -------
         torch.Tensor
             Global features with shape ``(batch, ..., irreps_in.dim)`` in
-            flattened ``ir_mul`` order.
+            the selected layout.
         """
+        if self.local_layout is not None:
+            features = self.local_layout(features)
         validate_module_precision(self, (features, wigner_inv))
         if features.ndim < 2 or features.size(-1) != self.output_dim:
             raise ValueError(
@@ -437,8 +461,18 @@ class LocalFrame(torch.nn.Module):
         if self.backend == "cuda" and features.is_cuda:
             from ..ops.cuda.o2 import local_frame as cuda_kernel
 
-            return cuda_kernel.to_global(self, features, wigner_inv)
-        return torch_kernel.to_global(self, features, wigner_inv)
+            result = cuda_kernel.to_global(self, features, wigner_inv)
+            return (
+                self.global_layout.inverse(result)
+                if self.global_layout is not None
+                else result
+            )
+        result = torch_kernel.to_global(self, features, wigner_inv)
+        return (
+            self.global_layout.inverse(result)
+            if self.global_layout is not None
+            else result
+        )
 
     def gather(
         self,
@@ -468,6 +502,8 @@ class LocalFrame(torch.nn.Module):
         torch.Tensor
             Edge features of shape ``(num_edges, irreps_out.dim)``.
         """
+        if self.global_layout is not None:
+            features = self.global_layout(features)
         validate_module_precision(self, (features, wigner))
         if (
             features.ndim != 2
@@ -481,12 +517,22 @@ class LocalFrame(torch.nn.Module):
             )
         backend = self.backend if backend is None else resolve_backend(backend)
         if backend == "torch" or not features.is_cuda:
-            return torch_kernel.gather(self, features, wigner, index)
+            result = torch_kernel.gather(self, features, wigner, index)
+            return (
+                self.local_layout.inverse(result)
+                if self.local_layout is not None
+                else result
+            )
         if backend != "cuda":
             raise ValueError("backend must be torch or cuda.")
         from ..ops.cuda.o2 import local_frame as cuda_kernel
 
-        return cuda_kernel.gather(self, features, wigner, index)
+        result = cuda_kernel.gather(self, features, wigner, index)
+        return (
+            self.local_layout.inverse(result)
+            if self.local_layout is not None
+            else result
+        )
 
     def scatter(
         self,
@@ -522,6 +568,8 @@ class LocalFrame(torch.nn.Module):
             Node features of shape ``(num_nodes, irreps_in.dim)``. Truncated
             local orders follow the inverse scaling of :meth:`to_global`.
         """
+        if self.local_layout is not None:
+            features = self.local_layout(features)
         validate_module_precision(self, (features, wigner_inv))
         if (
             features.ndim != 2
@@ -536,9 +584,19 @@ class LocalFrame(torch.nn.Module):
             )
         backend = self.backend if backend is None else resolve_backend(backend)
         if backend == "torch" or not features.is_cuda:
-            return torch_kernel.scatter(self, features, wigner_inv, index, num_nodes)
+            result = torch_kernel.scatter(self, features, wigner_inv, index, num_nodes)
+            return (
+                self.global_layout.inverse(result)
+                if self.global_layout is not None
+                else result
+            )
         if backend != "cuda":
             raise ValueError("backend must be torch or cuda.")
         from ..ops.cuda.o2 import local_frame as cuda_kernel
 
-        return cuda_kernel.scatter(self, features, wigner_inv, index, num_nodes)
+        result = cuda_kernel.scatter(self, features, wigner_inv, index, num_nodes)
+        return (
+            self.global_layout.inverse(result)
+            if self.global_layout is not None
+            else result
+        )

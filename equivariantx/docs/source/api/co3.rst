@@ -3,7 +3,8 @@
 Cartesian O(3)
 ==============
 
-Features use flattened ``mul_ir`` storage with ``3**l`` entries per channel.
+Features have ``3**l`` entries per channel. Flat operators accept ``mul_ir``
+or ``ir_mul`` without changing the Cartesian basis.
 Tensor-product inputs lie in the symmetric traceless subspace.
 
 Representations

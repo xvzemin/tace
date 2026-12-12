@@ -7,6 +7,8 @@ from math import factorial, ldexp, prod, sqrt
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.co3 import basis as torch_basis
@@ -93,6 +95,8 @@ class ChangeOfBasis(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps : Irreps or str
         Multiplicities and representation labels, without regrouping.
     inverse : bool, optional
@@ -116,7 +120,7 @@ class ChangeOfBasis(torch.nn.Module):
     >>> torch.testing.assert_close(to_spherical(tensor), x)
     """
 
-    def __init__(self, irreps, inverse=False, *, backend=None):
+    def __init__(self, irreps, inverse=False, *, backend=None, layout="mul_ir"):
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
@@ -152,13 +156,31 @@ class ChangeOfBasis(torch.nn.Module):
                 path_matrix(l).to(torch.get_default_dtype()).clone(),
                 persistent=False,
             )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, features):
-        """Transform features of shape (..., irreps_in.dim) in mul_ir order."""
+        """Transform features of shape (..., irreps_in.dim) in the selected layout."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.shape[-1] != self.input_dim:
             raise ValueError("The feature dimension does not match irreps_in.")
-        if self.backend == "cuda" and features.is_cuda:
+        result = self.change_basis(features, self.backend)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def change_basis(self, features, backend):
+        """Transform native-layout features with the supplied backend."""
+        if backend == "cuda" and features.is_cuda:
             from ..ops.cuda.co3 import basis as cuda_basis
 
             return cuda_basis.change_basis(self, features)
@@ -180,6 +202,8 @@ class Projector(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps : Irreps or str
         Representation labels and Cartesian storage layout.
     instructions : sequence of int, optional
@@ -200,7 +224,7 @@ class Projector(torch.nn.Module):
     >>> torch.testing.assert_close(result, expected, atol=1e-6, rtol=1e-6)
     """
 
-    def __init__(self, irreps, instructions=None, *, backend=None):
+    def __init__(self, irreps, instructions=None, *, backend=None, layout="mul_ir"):
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
@@ -252,6 +276,13 @@ class Projector(torch.nn.Module):
                     weights.to(torch.get_default_dtype()).clone(),
                     persistent=False,
                 )
+        self.layout = check_layout(layout)
+        self.features_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     @classmethod
     @lru_cache(maxsize=32)
@@ -287,11 +318,18 @@ class Projector(torch.nn.Module):
 
     def forward(self, features):
         """Project features of shape (..., irreps_in.dim) in mul_ir order."""
+        if self.features_layout is not None:
+            features = self.features_layout(features)
         validate_module_precision(self, (features,))
         if features.shape[-1] != self.irreps_in.dim:
             raise ValueError("The feature dimension does not match irreps_in.")
         if not self.groups:
-            return features
+            result = features
+            return (
+                self.output_layout.inverse(result)
+                if self.output_layout is not None
+                else result
+            )
         if (
             self.backend == "cuda"
             and features.is_cuda
@@ -302,7 +340,12 @@ class Projector(torch.nn.Module):
         ):
             from ..ops.cuda.co3.basis import project_rank_two_layout
 
-            return project_rank_two_layout(features, self._rank_two_sections)
+            result = project_rank_two_layout(features, self._rank_two_sections)
+            return (
+                self.output_layout.inverse(result)
+                if self.output_layout is not None
+                else result
+            )
         values = [
             features[..., section].reshape(*features.shape[:-1], mul, ir.dim)
             for (mul, ir), section in zip(self.irreps_in, self.slices)
@@ -310,8 +353,14 @@ class Projector(torch.nn.Module):
         values = self.forward_blocks(values)
         values = [value.flatten(-2) for value in values]
         if not values:
-            return features[..., :0]
-        return values[0] if len(values) == 1 else torch.cat(values, dim=-1)
+            result = features[..., :0]
+        else:
+            result = values[0] if len(values) == 1 else torch.cat(values, dim=-1)
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
     def forward_blocks(self, features, *, packed_degrees=()):
         """Project blocks of shape (..., mul, 3**l), batching equal ranks."""

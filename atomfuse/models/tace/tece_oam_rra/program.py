@@ -2,6 +2,34 @@
 
 from equivariantx.utils.metadata import parse_metadata
 
+LINEARS = (
+    "linear_up",
+    "linear_down",
+    "linear_coefs",
+    "query_proj",
+    "key_proj",
+    "radial_proj",
+)
+
+
+def program_parameters(module):
+    """Return effective linear weights in the program's parameter order."""
+    replacements = {}
+    for name in LINEARS:
+        linear = getattr(module, name, None)
+        if linear is not None and hasattr(linear, "sigma_reparam"):
+            replacements.update(
+                (f"{name}.weight.{i}", weight)
+                for i, weight in enumerate(linear.sigma_reparam(linear.weight))
+            )
+    if not replacements:
+        return tuple(module.parameters())
+    return tuple(
+        replacements.get(name, param)
+        for name, param in module.named_parameters()
+        if ".sigma_reparam." not in name
+    )
+
 
 def activation(module):
     """Describe supported pointwise activations without capturing the module."""
@@ -28,16 +56,14 @@ def metadata(module):
     scalar, tensor = activation(module.scalar_act), activation(module.tensor_act)
     if scalar is None or tensor is None or not module.use_radial_rotary_attention:
         return None
-    names = tuple(name for name, _ in module.named_parameters())
+    parameters = [
+        (name, p)
+        for name, p in module.named_parameters()
+        if ".sigma_reparam." not in name
+    ]
+    names = tuple(name for name, _ in parameters)
     linears = []
-    for name in (
-        "linear_up",
-        "linear_down",
-        "linear_coefs",
-        "query_proj",
-        "key_proj",
-        "radial_proj",
-    ):
+    for name in LINEARS:
         linear = getattr(module, name, None)
         if linear is None:
             continue
@@ -74,7 +100,7 @@ def metadata(module):
             tensor,
             tuple(linears),
             names.index("temperature_logit"),
-            tuple(p.numel() for p in module.parameters()),
+            tuple(p.numel() for _, p in parameters),
             parse_metadata(module._eqx_update_metadata),
             parse_metadata(module._eqx_weight_metadata),
         )

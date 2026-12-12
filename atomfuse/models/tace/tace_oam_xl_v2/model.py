@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from e3nn import o3
 
 from equivariantx.nn import SigmaReparam
+from equivariantx.nn.linear import LinearWeights
 
 from ..matching import require_native_messages
 from .contract import architecture_mismatches
@@ -43,7 +44,7 @@ def transplant(kind, source):
     return result
 
 
-class LinearMap(torch.nn.Module):
+class LinearMap(LinearWeights, torch.nn.Module):
     """Apply each irrep matrix directly, without concatenating all weights."""
 
     normalize_weight = False

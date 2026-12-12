@@ -18,6 +18,10 @@ def linear(module, features, weight, bias):
         )
         return module.projection(output)
 
+    if getattr(module, "layout", "mul_ir") == "ir_mul":
+        return module.projection(
+            channel_linear.broadcast_linear(module, features, weight, bias)
+        )
     output, zero = cartesian_linear(
         features,
         weight,

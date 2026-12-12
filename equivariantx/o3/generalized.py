@@ -12,7 +12,7 @@ from ..ops import config, resolve_backend
 from ..ops.common.torch.node_polynomial import AngularPolynomial
 from ..ops.precision import validate_uniform
 from ..utils.autograd import forward_ad_active
-from ..utils.layout import channel_permutation
+from ..utils.layout import channel_permutation, check_layout
 
 
 @lru_cache(maxsize=1024)
@@ -301,6 +301,8 @@ class GeneralizedContraction(torch.nn.Module):
         Reuse the same factor at every degree.
     backend : {None, "torch", "cuda"}, optional
         Execution backend.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Storage of the flat input and output features.
     gated_output : o3.Irreps, optional
         Last-order targets for a path-weighted reduction in packed layout.
 
@@ -323,6 +325,8 @@ class GeneralizedContraction(torch.nn.Module):
         shared_inputs=False,
         backend=None,
         gated_output=None,
+        *,
+        layout="mul_ir",
     ):
         super().__init__()
         irreps = o3.Irreps(irreps_in)
@@ -334,7 +338,12 @@ class GeneralizedContraction(torch.nn.Module):
         self.shared_inputs = shared_inputs
         self.num_factors = 1 if shared_inputs else len(instructions) + 1
         self.input_dim = irreps.dim
-        self.register_buffer("to_packed", channel_permutation(irreps), persistent=False)
+        self.layout = check_layout(layout)
+        self.register_buffer(
+            "to_packed",
+            channel_permutation(irreps) if layout == "mul_ir" else None,
+            persistent=False,
+        )
         self.blocks = torch.nn.ModuleList()
         self.irreps_orders = [irreps]
         self.angular_dims = [irreps.dim // self.channels]
@@ -391,7 +400,7 @@ class GeneralizedContraction(torch.nn.Module):
             )
             self.irreps_orders.append(out)
             self.angular_dims.append(width)
-            if not self.gated or stage < len(instructions):
+            if layout == "mul_ir" and (not self.gated or stage < len(instructions)):
                 self.register_buffer(
                     f"to_native_{stage}",
                     channel_permutation(out).argsort(),
@@ -451,7 +460,7 @@ class GeneralizedContraction(torch.nn.Module):
         return results
 
     def forward(self, *factors, max_degree=None):
-        """Return one flattened mul_ir feature tensor per correlation order."""
+        """Return one flat feature tensor per correlation order."""
         if self.gated:
             raise ValueError("Use packed(factors, gates) for a gated contraction.")
         if not factors or any(
@@ -464,12 +473,14 @@ class GeneralizedContraction(torch.nn.Module):
                 "Factors must have matching (batch, irreps_in.dim) shapes."
             )
         packed = [
-            v.index_select(1, self.to_packed).reshape(
-                v.shape[0], self.angular_dims[0], self.channels
-            )
+            (
+                v if self.to_packed is None else v.index_select(1, self.to_packed)
+            ).unflatten(1, (self.angular_dims[0], self.channels))
             for v in factors
         ]
         values = self.packed(packed, max_degree=max_degree)
+        if self.to_packed is None:
+            return (factors[0], *(v.flatten(1) for v in values[1:]))
         return (
             factors[0],
             *(

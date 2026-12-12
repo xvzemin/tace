@@ -8,6 +8,7 @@ import torch
 from ..ops import config, resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o2 import o2grid as torch_kernel
+from ..utils.layout import channel_permutation, check_layout, feature_layout
 from .irreps import Irrep, Irreps
 
 __all__ = ["O2Grid"]
@@ -27,7 +28,7 @@ class O2Grid(torch.nn.Module):
     Parameters
     ----------
     irreps : Irreps, str, or sequence
-        Input and reconstructed representation in flattened ``ir_mul`` order.
+        Input and reconstructed representation.
         Requires ``C x 0e + C x 0o`` and ``2C x m`` at every order from one
         to ``mmax``, with ``C > 0``. Multiplicities are summed over repeated
         entries, so ``2C x m`` may also be supplied as ``C x m + C x m``.
@@ -101,6 +102,7 @@ class O2Grid(torch.nn.Module):
         resolution=None,
         *,
         normalization="component",
+        layout="ir_mul",
         backend=None,
         dtype=None,
         device=None,
@@ -108,9 +110,10 @@ class O2Grid(torch.nn.Module):
         backend = resolve_backend(backend, device)
         super().__init__()
         self.backend = backend
+        self.layout = check_layout(layout)
         self.irreps = Irreps(irreps)
         self.time_parities = (
-            (1, -1) if any(ir.t == -1 for ir, _ in self.irreps) else (1,)
+            (1, -1) if any(ir.t == -1 for _, ir in self.irreps) else (1,)
         )
         self.dim = self.irreps.dim
         self.mmax = max(0, self.irreps.mmax)
@@ -120,7 +123,7 @@ class O2Grid(torch.nn.Module):
         self.irreps_in1, self.irreps_in2 = (
             Irreps(
                 [
-                    (Irrep(m, parity if m == 0 else 0, t), self.num_channels)
+                    (self.num_channels, Irrep(m, parity if m == 0 else 0, t))
                     for t in self.time_parities
                     for m in range(self.mmax + 1)
                 ]
@@ -180,7 +183,7 @@ class O2Grid(torch.nn.Module):
 
         locations, split_locations, signs = [], [], []
         offsets = Counter()
-        for ir, mul in self.irreps:
+        for mul, ir in self.irreps:
             for component in range(ir.dim):
                 for channel in range(offsets[ir], offsets[ir] + mul):
                     if ir.m == 0:
@@ -209,9 +212,20 @@ class O2Grid(torch.nn.Module):
 
         output_index = torch.tensor(locations, dtype=torch.long, device="cpu")
         output_sign = torch.tensor(signs, dtype=torch.int8, device="cpu")
+        split_order = torch.tensor(split_locations, dtype=torch.long, device="cpu")
+        self.split_layout = feature_layout(
+            self.irreps_in1, self.layout, "ir_mul", backend
+        )
+        if self.split_layout is not None:
+            self.split_layout.to(self.grid.device)
+        if self.layout == "mul_ir":
+            order = channel_permutation(self.irreps).argsort()
+            output_index, output_sign, split_order = (
+                value.index_select(0, order)
+                for value in (output_index, output_sign, split_order)
+            )
         input_index = output_index.argsort()
         input_sign = output_sign[input_index]
-        split_order = torch.tensor(split_locations, dtype=torch.long, device="cpu")
         split_input_index = split_order[input_index]
         split_output_index = split_input_index.argsort()
         second_index = torch.arange(dim, device="cpu")
@@ -240,7 +254,9 @@ class O2Grid(torch.nn.Module):
         self.dense_grid = (
             bands * self.num_sheets * resolution <= config.O2_GRID_MATRIX_ELEMENTS
         )
-        self.band_layout = all(mul % self.num_channels == 0 for _, mul in self.irreps)
+        self.band_layout = self.layout == "ir_mul" and all(
+            mul % self.num_channels == 0 for mul, _ in self.irreps
+        )
         if self.dense_grid:
             order = []
             for t in range(len(self.time_parities)):
@@ -297,7 +313,7 @@ class O2Grid(torch.nn.Module):
         features : torch.Tensor
             Combined features of shape ``(..., irreps.dim)``, or the first
             coefficient set of shape ``(..., irreps_in1.dim)`` when
-            ``features2`` is given. Both use flattened ``ir_mul`` order.
+            ``features2`` is given. Both use the selected layout.
         features2 : torch.Tensor, optional
             Second coefficient set of shape ``(..., irreps_in2.dim)``, with
             the same leading dimensions as ``features``.
@@ -317,7 +333,7 @@ class O2Grid(torch.nn.Module):
         features : torch.Tensor
             Combined features of shape ``(..., irreps.dim)``, or the first
             coefficient set of shape ``(..., irreps_in1.dim)`` when
-            ``features2`` is given. Both use flattened ``ir_mul`` order.
+            ``features2`` is given. Both use the selected layout.
         features2 : torch.Tensor, optional
             Second coefficient set of shape ``(..., irreps_in2.dim)``, with
             the same leading dimensions as ``features``.
@@ -338,6 +354,11 @@ class O2Grid(torch.nn.Module):
                 )
             if features2.shape != features.shape:
                 raise ValueError("Both coefficient sets must have the same shape.")
+        if features2 is not None and self.split_layout is not None:
+            features, features2 = (
+                self.split_layout(features),
+                self.split_layout(features2),
+            )
         return execution(self, features).to_grid(self, features, features2)
 
     def from_grid(self, features, *, split=False):
@@ -355,12 +376,15 @@ class O2Grid(torch.nn.Module):
         torch.Tensor or tuple of torch.Tensor
             Combined features of shape ``(..., irreps.dim)``, or two tensors
             with trailing dimensions ``irreps_in1.dim`` and ``irreps_in2.dim``
-            when ``split=True``. All use flattened ``ir_mul`` order.
+            when ``split=True``. All use the selected layout.
         """
         validate_module_precision(self, (features,))
         if features.ndim < 3 or features.shape[-3:] != self.grid_shape:
             raise ValueError(f"Expected trailing grid dimensions {self.grid_shape}.")
-        return execution(self, features).from_grid(self, features, split)
+        result = execution(self, features).from_grid(self, features, split)
+        if split and self.split_layout is not None:
+            return tuple(self.split_layout.inverse(value) for value in result)
+        return result
 
     def activate(self, features, act):
         """Apply a pointwise activation on the grid and project to the input irreps.

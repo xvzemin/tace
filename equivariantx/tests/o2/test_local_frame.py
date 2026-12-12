@@ -19,9 +19,9 @@ def test_local_frame_matches_degreewise_rotation(double_precision, basis_change)
     features = torch.randn(5, irreps.dim)
     rotation = o2.rotation_matrix_to_y_axis(vectors)
     wigner, _ = o2.WignerD(2, 2)(vectors)
-    expected = {ir: [] for ir, _ in frame.irreps_out}
+    expected = {ir: [] for _, ir in frame.irreps_out}
     for entry, ir_slice in zip(irreps, irreps.slices()):
-        ir, mul = entry.ir, entry.mul
+        mul, ir = entry
         values = features[:, ir_slice].reshape(5, ir.dim, mul)
         values = torch.einsum("bij,bju->biu", ir.D_from_matrix(rotation), values)
         parity = ir.p * (-1) ** ir.l
@@ -32,7 +32,7 @@ def test_local_frame_matches_degreewise_rotation(double_precision, basis_change)
                 pair = torch.stack((-pair[:, 1], pair[:, 0]), dim=1)
             expected[o2.Irrep(m, 0)].append(pair)
     expected = torch.cat(
-        [torch.cat(expected[ir], dim=-1).flatten(1) for ir, _ in frame.irreps_out],
+        [torch.cat(expected[ir], dim=-1).flatten(1) for _, ir in frame.irreps_out],
         dim=-1,
     )
     torch.testing.assert_close(frame(features, wigner), expected, atol=2e-9, rtol=2e-9)

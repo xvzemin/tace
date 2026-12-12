@@ -38,9 +38,10 @@ with torch.inference_mode():
             actual = actual.cpu()
             torch.testing.assert_close(actual, expected, rtol=4e-4, atol=4e-5)
             if name == "direct_hessian" and case.get("hessian_edges") == 0:
-                offdiag = ~torch.eye(3, dtype=torch.bool)
                 blocks = actual.reshape(2,3,3,3,3)
-                assert not blocks[:,offdiag].any() and blocks[:,~offdiag].abs().max() > 1e-7
+                assert blocks.abs().max() > 1e-7
+                for axis in (1, 2):
+                    torch.testing.assert_close(blocks.sum(axis), torch.zeros_like(blocks[:, 0]), rtol=0, atol=1e-7)
             errors[name] = (actual - expected).abs().max().item()
         report.append({"shape": case["shape"], "max_abs_errors": errors})
     args = [tuple(x.cuda() for x in case["inputs"]) for case in cases]
@@ -323,8 +324,7 @@ def test_replay_preserves_output_tree(tmp_path):
 def test_regional_efs_package(tmp_path, monkeypatch, basis):
     for variable in ACCELERATION_ENV.values():
         monkeypatch.setenv(variable, "0")
-    if basis == "rotary":
-        monkeypatch.setenv("TACE_MEMORY_FIRST", "1")
+    monkeypatch.setenv("TACE_MEMORY_FIRST", "1" if basis == "rotary" else "0")
     torch.set_default_dtype(torch.float32)
     rowwise = basis == "hip_rowwise"
     native = _model("hip" if rowwise else basis).eval().cuda()
@@ -368,10 +368,13 @@ def test_regional_efs_package(tmp_path, monkeypatch, basis):
         aot.ensure_sample_inputs(data, keys, tensor_model)
         if rowwise and data is cases[-1]:
             assert data["direct_hessian_edge_pairs"].numel() == 0
-            offdiag = ~torch.eye(3, dtype=torch.bool, device="cuda")
+            # The ASR projection couples atoms even when there are no pair edges.
             blocks = expected["direct_hessian"].reshape(2, 3, 3, 3, 3)
-            assert not blocks[:, offdiag].any()
-            assert blocks[:, ~offdiag].abs().max() > 1e-7
+            assert blocks.abs().max() > 1e-7
+            for axis in (1, 2):
+                torch.testing.assert_close(
+                    blocks.sum(axis), torch.zeros_like(blocks[:, 0]), rtol=0, atol=1e-7
+                )
         records.append(
             dict(
                 properties=properties,
@@ -407,7 +410,7 @@ def test_regional_efs_package(tmp_path, monkeypatch, basis):
     if rowwise:
         assert _rowwise_o3_calls(exported) > 0
     print("retained EQX operators:", dict(ops), flush=True)
-    if basis in ("cgtp", "hip"):
+    if basis in ("cgtp", "hip", "hip_rowwise"):
         assert any("o3_" in op or "edge_program" in op for op in ops), ops
     elif basis == "w6j_mag":
         assert any("sparse_bilinear" in op or "o3_contraction" in op for op in ops), ops
@@ -415,6 +418,8 @@ def test_regional_efs_package(tmp_path, monkeypatch, basis):
         assert _has_indexed_o3(exported), ops
         assert any("tece_interaction" in op for op in ops), ops
         assert any("tece_contraction" in op for op in ops), ops
+    elif basis == "uu_o2":
+        assert ops["eqx.contraction.default"], ops
     else:
         # Depending on packing the native local contraction is either one
         # edge expression or indexed frame operations (ACE uses ace_contract).
@@ -543,6 +548,7 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
 
     for variable in ACCELERATION_ENV.values():
         monkeypatch.setenv(variable, "0")
+    monkeypatch.setenv("TACE_MEMORY_FIRST", "1" if basis == "rotary" else "0")
     torch.set_default_dtype(torch.float32)
 
     def build():
@@ -657,7 +663,7 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
                 ops["eqx.o3_contraction.default"] and ops["eqx.stf_rank_two.default"]
             ), ops
         elif basis == "nonlinear_ictd":
-            assert ops["eqx.stf_rank_two.default"], ops
+            assert ops["eqx.stf_rank_two_layout.default"], ops
             assert any(
                 r.path.startswith("products.") and "projected ICTD" in r.reason
                 for r in chosen.regions
@@ -668,6 +674,10 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
             assert any("tece_contraction" in op for op in ops), ops
         elif basis == "w6j_mag":
             assert ops["eqx.o3_contraction.default"], ops
+        elif basis in ("cgtp", "hip"):
+            assert ops["eqx.o3_pair_contraction.default"], ops
+        elif basis == "uu_o2":
+            assert ops["eqx.contraction.default"], ops
         else:
             assert any("edge_program" in op or "frame" in op for op in ops), ops
         return package_export(exported, output, **kwargs)

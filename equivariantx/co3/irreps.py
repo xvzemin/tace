@@ -7,6 +7,7 @@ import torch
 from e3nn import o3
 
 from ..ops.precision import validate_precision
+from ..utils.layout import check_layout, repeated_matrix
 
 
 class Irrep(tuple):
@@ -157,7 +158,7 @@ class _MulIr(NamedTuple):
 
 
 class Irreps(tuple):
-    """Direct sum of Cartesian irreps in flattened mul_ir layout.
+    """Direct sum of Cartesian irreps.
 
     Parameters
     ----------
@@ -203,7 +204,7 @@ class Irreps(tuple):
         return self if other == 0 else Irreps(other) + self
 
     def __mul__(self, mul):
-        return Irreps([(mul * n, ir) for n, ir in self])
+        return Irreps(tuple(self) * mul)
 
     __rmul__ = __mul__
 
@@ -279,8 +280,8 @@ class Irreps(tuple):
 
     def filter(self, keep=None, drop=None, lmax=None):
         """Select entries by irrep, predicate, or maximum angular degree."""
-        if keep is not None and drop is not None:
-            raise ValueError("Specify keep or drop, not both.")
+        if sum(arg is not None for arg in (keep, drop, lmax)) > 1:
+            raise ValueError("Specify only one of keep, drop, or lmax.")
 
         def match(rule, item):
             return rule(item) if callable(rule) else item.ir in Irreps(rule)
@@ -295,18 +296,17 @@ class Irreps(tuple):
             ]
         )
 
-    def D_from_matrix(self, matrix, time_reversal=False):
-        """Return Cartesian blocks with optional independent time reversal."""
+    def D_from_matrix(self, matrix, time_reversal=False, *, layout="mul_ir"):
+        """Return the direct-sum matrix in the selected feature layout."""
+        check_layout(layout)
         validate_precision((matrix,))
         if matrix.shape[-2:] != (3, 3):
             raise ValueError("An O(3) matrix must have trailing shape (3, 3).")
         result = matrix.new_zeros((*matrix.shape[:-2], self.dim, self.dim))
-        offset = 0
-        for mul, ir in self:
-            value = ir.D_from_matrix(matrix, time_reversal)
-            for _ in range(mul):
-                result[..., offset : offset + ir.dim, offset : offset + ir.dim] = value
-                offset += ir.dim
+        for (mul, ir), section in zip(self, self.slices()):
+            result[..., section, section] = repeated_matrix(
+                ir.D_from_matrix(matrix, time_reversal), mul, layout
+            )
         return result
 
     def randn(
@@ -314,6 +314,7 @@ class Irreps(tuple):
         *size,
         normalization="component",
         requires_grad=False,
+        layout="mul_ir",
         dtype=None,
         device=None,
     ):
@@ -324,6 +325,7 @@ class Irreps(tuple):
         """
         from .basis import path_matrix
 
+        check_layout(layout)
         axis = size.index(-1)
         spherical = self.spherical().randn(
             *size, normalization=normalization, dtype=dtype, device=device
@@ -334,6 +336,9 @@ class Irreps(tuple):
             x = spherical[..., section].reshape(
                 *spherical.shape[:-1], mul, ir.spherical_dim
             )
-            values.append((x @ path_matrix(ir.l).to(spherical).T).flatten(-2))
+            block = x @ path_matrix(ir.l).to(spherical).T
+            values.append(
+                (block if layout == "mul_ir" else block.transpose(-1, -2)).flatten(-2)
+            )
         value = (torch.cat(values, -1) if values else spherical).movedim(-1, axis)
         return value.detach().requires_grad_(requires_grad)

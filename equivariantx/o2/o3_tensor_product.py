@@ -6,6 +6,9 @@ from typing import Optional, Sequence
 import torch
 from e3nn import o3
 
+from equivariantx.nn.linear import TensorProductWeights
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_module_precision
 from ..ops.torch.o2 import o3_tensor_product as torch_kernel
@@ -28,7 +31,7 @@ def entry_components(frame: LocalFrame, index: int):
     for m, (local_index, channel_slice) in enumerate(
         zip(entry.local_indices, entry.local_slices)
     ):
-        _, mul = frame.local_irreps[local_index]
+        mul, _ = frame.local_irreps[local_index]
         start = slices[local_index].start + channel_slice.start
         components[m] = start
         if m > 0:
@@ -36,19 +39,21 @@ def entry_components(frame: LocalFrame, index: int):
     return components
 
 
-class O3TensorProduct(torch.nn.Module):
+class O3TensorProduct(TensorProductWeights, torch.nn.Module):
     r"""Couple O(3) features to directional spherical harmonics.
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in1 : o3.Irreps or str
-        Feature representation, stored in flattened ``ir_mul`` order.
+        Feature representation.
     irreps_in2 : o3.Irreps or str
         Edge spherical-harmonic representation. Each entry must have one
         channel, spatial parity :math:`p^\ell` for the specified vector parity,
         and even time parity.
     irreps_out : o3.Irreps or str
-        Output representation, stored in flattened ``ir_mul`` order.
+        Output representation.
     instructions : sequence of tuple
         Paths ``(i_in1, i_in2, i_out, mode, train[, path_weight])``.
         Supports channelwise ``"uvu"`` and channel-mixing ``"uvw"`` paths.
@@ -107,6 +112,7 @@ class O3TensorProduct(torch.nn.Module):
         normalization: str = "component",
         vector_parity: int = -1,
         backend: str | None = None,
+        layout="ir_mul",
     ) -> None:
         backend = resolve_backend(backend)
         super().__init__()
@@ -175,7 +181,7 @@ class O3TensorProduct(torch.nn.Module):
         simplified_offset = 0
         entry_index = 0
         for entry in simplified_irreps_out:
-            ir, mul = entry.ir, entry.mul
+            mul, ir = entry
             channel_offset = 0
             while channel_offset < mul:
                 width = self.irreps_out[entry_index].mul
@@ -208,12 +214,9 @@ class O3TensorProduct(torch.nn.Module):
         contractions = {}
         offset = 0
         for ins in self.instructions:
-            ir1, mul1 = self.irreps_in1[ins.i_in1].ir, self.irreps_in1[ins.i_in1].mul
+            mul1, ir1 = self.irreps_in1[ins.i_in1]
             ir2 = self.irreps_in2[ins.i_in2].ir
-            ir_out, mul_out = (
-                self.irreps_out[ins.i_out].ir,
-                self.irreps_out[ins.i_out].mul,
-            )
+            mul_out, ir_out = self.irreps_out[ins.i_out]
             width = math.prod(ins.path_shape)
             weight_indices = (
                 list(range(offset, offset + width))
@@ -269,6 +272,20 @@ class O3TensorProduct(torch.nn.Module):
         from .aligned.convolution import O2O3TensorProductConv
 
         self.convolution = O2O3TensorProductConv(self, backend=backend)
+        self.layout = check_layout(layout)
+        self.node_layout = feature_layout(
+            self.irreps_in1, self.layout, "ir_mul", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "ir_mul", self.backend
+        )
+        self.local_in_layout = feature_layout(
+            self.local_frame_in.irreps_out, self.layout, "ir_mul", self.backend
+        )
+        self.local_out_layout = feature_layout(
+            self.local_frame_out.irreps_out, self.layout, "ir_mul", self.backend
+        )
+        self.init_instruction_weights()
 
     def _apply(self, fn, recurse=True):
         super()._apply(fn, recurse=recurse)
@@ -315,6 +332,21 @@ class O3TensorProduct(torch.nn.Module):
         torch.Tensor
             Features with shape ``(..., local_frame_out.irreps_out.dim)``.
         """
+        if self.local_in_layout is not None:
+            features = self.local_in_layout(features)
+        result = self.forward_local_native(features, weight, harmonic_scale)
+        return (
+            self.local_out_layout.inverse(result)
+            if self.local_out_layout is not None
+            else result
+        )
+
+    def forward_local_native(
+        self,
+        features: torch.Tensor,
+        weight: Optional[torch.Tensor] = None,
+        harmonic_scale: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         validate_module_precision(self, (features, weight, harmonic_scale))
         if features.ndim < 1 or features.shape[-1] != self.local_frame_in.output_dim:
             raise ValueError(
@@ -325,7 +357,7 @@ class O3TensorProduct(torch.nn.Module):
                 raise RuntimeError(
                     "Weights must be provided when internal_weights=False."
                 )
-            weight = self.weight
+        weight = self.get_weights(weight)
         if weight.ndim < 1 or weight.shape[-1] != self.weight_numel:
             raise ValueError(f"Expected {self.weight_numel} weights.")
         if harmonic_scale is not None and (
@@ -367,6 +399,25 @@ class O3TensorProduct(torch.nn.Module):
         torch.Tensor
             Global output with shape ``(batch, ..., irreps_out.dim)``.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_native(
+            features, wigner, wigner_inv, weight, harmonic_scale
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_native(
+        self,
+        features: torch.Tensor,
+        wigner: torch.Tensor,
+        wigner_inv: torch.Tensor,
+        weight: Optional[torch.Tensor] = None,
+        harmonic_scale: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         validate_module_precision(
             self, (features, wigner, wigner_inv, weight, harmonic_scale)
         )
@@ -428,6 +479,38 @@ class O3TensorProduct(torch.nn.Module):
         Uses :class:`equivariantx.o2.O2O3TensorProductConv` with the selected
         backend and supports higher derivatives used in force training.
         """
+        if self.node_layout is not None:
+            features = self.node_layout(features)
+        result = self.forward_scatter_native(
+            features,
+            edge_index,
+            wigner,
+            weight,
+            harmonic_scale,
+            radial_features=radial_features,
+            radial_weight=radial_weight,
+            num_nodes=num_nodes,
+            vectors=vectors,
+        )
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
+
+    def forward_scatter_native(
+        self,
+        features: torch.Tensor,
+        edge_index: torch.Tensor,
+        wigner: Optional[torch.Tensor] = None,
+        weight: Optional[torch.Tensor] = None,
+        harmonic_scale: Optional[torch.Tensor] = None,
+        *,
+        radial_features: Optional[torch.Tensor] = None,
+        radial_weight: Optional[torch.Tensor] = None,
+        num_nodes: Optional[int] = None,
+        vectors: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         if features.ndim != 2 or features.size(1) != self.input_dim:
             raise ValueError("Expected two-dimensional node features in ir_mul layout.")
         if edge_index.ndim != 2 or edge_index.size(0) != 2:
@@ -468,7 +551,7 @@ class O3TensorProduct(torch.nn.Module):
             if weight is None:
                 if not self.internal_weights and self.weight_numel:
                     raise RuntimeError("External tensor-product weights are required.")
-                weight = self.weight
+            weight = self.get_weights(weight)
             radial = weight.unsqueeze(0) if weight.ndim == 1 else weight
             if radial.ndim != 2 or radial.size(1) != self.weight_numel:
                 raise ValueError(

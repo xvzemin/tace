@@ -373,32 +373,32 @@ class MagneticUvO2TensorProductConv(torch.nn.Module):
             self.node_irreps + self.node_irreps + self.local_magnetic_irreps
         ).regroup()
         self.local_irreps_out = self.local_frame_out.irreps_out
-        self.use_time_reversal = any(ir.t == -1 for ir, _ in self.local_irreps_in)
+        self.use_time_reversal = any(ir.t == -1 for _, ir in self.local_irreps_in)
         hidden_irreps = self.local_irreps_out.filter(
             keep=lambda ir_mul: self.local_irreps_in.count(ir_mul.ir) > 0
         )
         scalar_entries = []
         scalar_acts = []
         gated_entries = []
-        for ir, mul in hidden_irreps:
-            if ir.is_invariant_scalar():
-                scalar_entries.append((ir, mul))
+        for mul, ir in hidden_irreps:
+            if ir.is_scalar():
+                scalar_entries.append((mul, ir))
                 scalar_acts.append(even_scalar_act)
             elif ir.m == 0 and odd_scalar_act is not None:
-                scalar_entries.append((ir, mul))
+                scalar_entries.append((mul, ir))
                 scalar_acts.append(odd_scalar_act)
             else:
-                gated_entries.append((ir, mul))
+                gated_entries.append((mul, ir))
 
         irreps_gated = o2.Irreps(gated_entries)
         if self.use_time_reversal:
-            gate_entries = [(o2.Irrep("0ee"), mul) for _, mul in gated_entries]
+            gate_entries = [(mul, o2.Irrep("0ee")) for mul, _ in gated_entries]
             gate_acts = [tensor_act] * len(gate_entries)
             time_odd_scalars = [
-                ir for ir, _ in self.local_irreps_in if ir.m == 0 and ir.t == -1
+                ir for _, ir in self.local_irreps_in if ir.m == 0 and ir.t == -1
             ]
-            time_odd_irreps = [ir for ir, _ in self.local_irreps_in if ir.t == -1]
-            for ir_out, mul in self.local_irreps_out:
+            time_odd_irreps = [ir for _, ir in self.local_irreps_in if ir.t == -1]
+            for mul, ir_out in self.local_irreps_out:
                 path = next(
                     (
                         (ir_gate, ir_gated)
@@ -410,14 +410,14 @@ class MagneticUvO2TensorProductConv(torch.nn.Module):
                 )
                 if path is not None:
                     ir_gate, ir_gated = path
-                    gate_entries.append((ir_gate, mul))
+                    gate_entries.append((mul, ir_gate))
                     gate_acts.append(odd_scalar_act)
-                    gated_entries.append((ir_gated, mul))
+                    gated_entries.append((mul, ir_gated))
             irreps_gated = o2.Irreps(gated_entries)
             irreps_gates = o2.Irreps(gate_entries)
         else:
             irreps_gates = (
-                o2.Irreps([(o2.Irrep("0ee"), irreps_gated.num_irreps)])
+                o2.Irreps([(irreps_gated.num_irreps, o2.Irrep("0ee"))])
                 if irreps_gated.num_irreps
                 else o2.Irreps()
             )
@@ -487,10 +487,10 @@ class MagneticUvO2TensorProductConv(torch.nn.Module):
             (source_features, self.node_irreps),
             (magnetic_edge_attrs, self.local_magnetic_irreps),
         )
-        for ir, mul in self.local_irreps_in:
+        for mul, ir in self.local_irreps_in:
             inputs = []
             for features, irreps in feature_sets:
-                for (input_ir, input_mul), ir_slice in zip(
+                for (input_mul, input_ir), ir_slice in zip(
                     irreps,
                     irreps.slices(),
                 ):

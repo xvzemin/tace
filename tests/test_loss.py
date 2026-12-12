@@ -1222,7 +1222,7 @@ def test_optimizer_eqx_parameter_roles(caplog):
     model.norm = torch.nn.LayerNorm((4, 6))
     model.o3_linear = eqx_o3.Linear("4x0e+4x1o", "6x0e+6x1o", biases=True)
     model.o3_product = eqx_o3.TensorProduct(
-        "4x1o", "4x1o", "4x0e", [(0, 0, 0, "uuu", True)]
+        "4x1o", "4x1o", "4x0e", [(0, 0, 0, "uuu", True), (0, 0, 0, "uvw", True)]
     )
     for name, space, vector in (
         ("o2", o2, "1m"),
@@ -1247,6 +1247,7 @@ def test_optimizer_eqx_parameter_roles(caplog):
     groups = get_optimizer_param_groups(model, 0.1, use_muon=True)
     by_param = {id(p): group for group in groups for p in group["params"]}
     coefficients = {id(p) for p in model.product.parameters()}
+    coefficients.add(id(model.o3_product.weight[1]))
     assert len(by_param) == len(list(model.parameters()))
     assert coefficients
     coefficients.update(
@@ -1268,7 +1269,7 @@ def test_optimizer_eqx_parameter_roles(caplog):
         for param in group["params"]
     } == {key: group["weight_decay"] for key, group in by_param.items()}
     assert all(by_param[p]["muon_mode"] == "slice" for p in coefficients)
-    assert "packed" in caplog.text.lower()
+    assert "packed" not in caplog.text.lower()
 
 
 @pytest.mark.parametrize("callable_rules", [False, True])

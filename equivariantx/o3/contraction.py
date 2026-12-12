@@ -6,6 +6,8 @@ from itertools import groupby
 import torch
 from e3nn import o3
 
+from equivariantx.utils.layout import check_layout, feature_layout
+
 from ..ops import resolve_backend
 from ..ops.precision import validate_uniform
 from .cgtp import TensorProduct
@@ -17,6 +19,8 @@ class AsymmetricContraction(torch.nn.Module):
 
     Parameters
     ----------
+    layout : {"mul_ir", "ir_mul"}, optional
+        Order of multiplicities and components within each flat feature block.
     irreps_in, irreps_out : Irreps or str
         Input and requested output blocks in flat mul_ir layout, with common multiplicity.
     correlation : int
@@ -41,7 +45,14 @@ class AsymmetricContraction(torch.nn.Module):
     paths = staticmethod(asymmetric_contraction_paths)
 
     def __init__(
-        self, irreps_in, irreps_out, correlation, *, path_mode="sum", backend=None
+        self,
+        irreps_in,
+        irreps_out,
+        correlation,
+        *,
+        path_mode="sum",
+        backend=None,
+        layout="mul_ir",
     ):
         super().__init__()
         self.backend = resolve_backend(backend)
@@ -120,9 +131,18 @@ class AsymmetricContraction(torch.nn.Module):
         self.irreps_out = self.irreps_type(out)
         self.weight_numel = offset
         self.num_paths = offset // self.num_channels
+        self.layout = check_layout(layout)
+        self.factors_layout = feature_layout(
+            self.irreps_in, self.layout, "mul_ir", self.backend
+        )
+        self.output_layout = feature_layout(
+            self.irreps_out, self.layout, "mul_ir", self.backend
+        )
 
     def forward(self, inputs, weight):
         """Contract a sequence of factors with broadcastable leading dimensions."""
+        if self.factors_layout is not None:
+            inputs = tuple(self.factors_layout(x) for x in inputs)
         if isinstance(inputs, torch.Tensor) or len(inputs) != self.correlation:
             raise ValueError(f"Expected a sequence of {self.correlation} factors.")
         if (
@@ -166,7 +186,12 @@ class AsymmetricContraction(torch.nn.Module):
                 if self.path_mode == "expand"
                 else (value.sum(-3) * (1 / math.sqrt(paths))).flatten(-2)
             )
-        return torch.cat(outputs, -1) if len(outputs) > 1 else outputs[0]
+        result = torch.cat(outputs, -1) if len(outputs) > 1 else outputs[0]
+        return (
+            self.output_layout.inverse(result)
+            if self.output_layout is not None
+            else result
+        )
 
 
 class SymmetricContraction(AsymmetricContraction):
@@ -175,7 +200,7 @@ class SymmetricContraction(AsymmetricContraction):
     Parameters
     ----------
     irreps_in, irreps_out : Irreps or str
-        Spherical input and requested output blocks in flat ``mul_ir`` layout.
+        Spherical input and requested output blocks in the selected layout.
         All blocks must have the same multiplicity.
     correlation : int
         Highest product order, including order one.

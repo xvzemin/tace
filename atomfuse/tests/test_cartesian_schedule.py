@@ -253,7 +253,7 @@ def test_nonlinear_ictd_automatic_scope(monkeypatch):
                 True,
                 True,
             ]
-        with rep.products[0].gate.register_forward_hook(lambda *args: None):
+        with rep.products[0].linear_up.register_forward_hook(lambda *args: None):
             assert [r.provider for r in products()] == [None, "eqx_cuda"]
         _, match = block_rules(
             model, backend="cuda", task="inference", automatic=True, rank_local=True
