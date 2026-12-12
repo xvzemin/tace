@@ -26,7 +26,7 @@ from tace.models.linear import (
     e3nnElementLinear,
     e3nnLinear,
     e3nnMoEElementLinear,
-    has_lora,
+    has_adapter,
     linear_weights,
 )
 from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
@@ -141,7 +141,9 @@ def spherical_bucket_product(module):
         return False
 
     def local_linear(op):
-        return type(op) is e3nnLinear and type(op.linear) is Linear and not has_lora(op)
+        return (
+            type(op) is e3nnLinear and type(op.linear) is Linear and not has_adapter(op)
+        )
 
     if not local_linear(module.linear):
         return False
@@ -180,7 +182,7 @@ def node_local_path_gates(module, local_linear, element_linear):
             and type(coef.linear) is type(module.linear.linear)
             and type(coef.eqx_linear) is element_linear
             and type(coef.torch_linear) is element_linear
-            and not has_lora(coef)
+            and not has_adapter(coef)
         )
 
     return (
@@ -316,8 +318,8 @@ class _ScheduledBilinearACE(BilinearACE):
             not node_feats.is_cuda
             or not _supported_precision(node_feats)
             or (not self.agnostic and node_type.dtype != torch.int64)
-            or has_lora(self.coefs[1])
-            or (hasattr(self, "shared_coefs") and has_lora(self.shared_coefs[1]))
+            or has_adapter(self.coefs[1])
+            or (hasattr(self, "shared_coefs") and has_adapter(self.shared_coefs[1]))
         ):
             return super().forward(node_feats, node_type, sc, batch)
         x, base, gates = self._linear_up_features(node_feats)
@@ -417,12 +419,12 @@ def _bilinear_rule(module, *, backend, automatic):
         or any(
             type(m.linear) is not (co3.Linear if cartesian else Linear)
             or m.linear.internal_weights
-            or has_lora(m)
+            or has_adapter(m)
             or (cartesian and m.linear.output_basis != "cartesian")
             for m in (coef, *shared[1:])
         )
     ):
-        return None, "preserved customized or LoRA expert coefficient maps"
+        return None, "preserved customized or low-rank expert coefficient maps"
     if not module.agnostic:
         if expected is e3nnMoEElementLinear:
             implementation = co3.MoEElementLinear if cartesian else MoEElementLinear
@@ -480,7 +482,7 @@ def host_product_provider(module):
         if (
             type(op) is not UuuFullyConnectedSymmetricContraction
             or module.use_generalized_cg
-            or any(has_lora(coef) for coef in module.coefs)
+            or any(has_adapter(coef) for coef in module.coefs)
         ):
             return None
     if next(module.parameters()).device.type == "cpu":
@@ -549,8 +551,8 @@ def product_rule(module, *, backend, task, automatic=False):
         return None, "time-reversal and generalized CG products retain native execution"
     if not module.aces or len(module.coefs) != len(module.aces) + 1:
         return None, "expected at least one recursive product with a map per order"
-    if any(has_lora(m) for m in module.modules()):
-        return None, "LoRA product weights retain native execution"
+    if any(has_adapter(m) for m in module.modules()):
+        return None, "low-rank product weights retain native execution"
     if getattr(module, "eqx_ace", None) is not None or (
         ref.is_cuda
         and hasattr(module, "eqx_metadata")

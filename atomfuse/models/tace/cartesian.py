@@ -17,7 +17,7 @@ from tace.models.cartesian.local import (
     use_streamed_convolution,
 )
 from tace.models.cartesian.prod import NonlinearIctdACE
-from tace.models.linear import e3nnElementLinear, e3nnLinear, has_lora
+from tace.models.linear import e3nnElementLinear, e3nnLinear, has_adapter
 from tace.models.spherical.fused import UuuTensorProduct
 from tace.models.spherical.inter import (
     O3CgtpInteraction,
@@ -687,7 +687,9 @@ def _select_ictd_factors(module, programs, *, backend):
 
 
 def _cartesian_linear(op):
-    return type(op) is e3nnLinear and type(op.linear) is co3.Linear and not has_lora(op)
+    return (
+        type(op) is e3nnLinear and type(op.linear) is co3.Linear and not has_adapter(op)
+    )
 
 
 def _measured_ictd_product(module):
@@ -813,7 +815,7 @@ def cartesian_product_rule(
             "preserved the host's generalized or time-reversal Cartesian product",
         )
     if custom_forward(module, recursive=True) or any(
-        has_lora(m) for m in module.modules()
+        has_adapter(m) for m in module.modules()
     ):
         return None, "preserved customized Cartesian product maps"
     if ref.is_cuda and (

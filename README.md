@@ -49,7 +49,7 @@ tace-train -cn tace.yaml
 
 - ✅ Freeze-parameter.
 
-- ✅ LoRA.
+- ✅ [FullFT, FreezeFT, LoRAFT and DoRAFT](docs/source/guide/finetune.rst).
 
 ## Overview
 

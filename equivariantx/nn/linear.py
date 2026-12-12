@@ -4,6 +4,8 @@ import math
 
 import torch
 
+from .finetune import AdaptableWeights
+
 
 def weight_matrices(weight, shapes):
     """View flat weights or independent matrices in instruction order."""
@@ -47,7 +49,7 @@ def flat_weights(weight, shapes, reference):
     return torch.cat(values, dim=-1)
 
 
-class TensorProductWeights:
+class TensorProductWeights(AdaptableWeights):
     """Store one parameter per weighted tensor-product instruction.
 
     A fully connected path stores the map from channel pairs to output channels
@@ -72,13 +74,17 @@ class TensorProductWeights:
                 for value in weight_matrices(flat, self.weight_shapes)
             )
 
+    def base_matrices(self):
+        return tuple(self.weight)
+
     def internal_path_weights(self):
+        weights = self.raw_matrices()
         if hasattr(self, "sigma_reparam"):
             return tuple(
                 scale(value) if scale is not None else value
-                for value, scale in zip(self.weight, self.sigma_reparam)
+                for value, scale in zip(weights, self.sigma_reparam)
             )
-        return tuple(self.weight)
+        return weights
 
     def path_matrices(self, weight):
         if not isinstance(weight, (tuple, list, torch.nn.ParameterList)):
@@ -198,7 +204,7 @@ def load_weight_layout(module, state_dict, prefix):
             )
 
 
-class LinearWeights:
+class LinearWeights(AdaptableWeights):
     """Store and expose independent instruction weights for a linear module."""
 
     def init_weights(self, weight_layout="list", leading_shape=()):
@@ -259,6 +265,18 @@ class LinearWeights:
             for value, (ci, co) in zip(weights, self.weight_shapes)
         )
 
+    def base_matrices(self):
+        if isinstance(self.weight, torch.nn.ParameterList):
+            return tuple(self.weight)
+        return self.channel_matrices(self.weight)
+
+    def internal_linear_weights(self):
+        if hasattr(self, "sigma_reparam"):
+            return self.sigma_reparam(self.raw_matrices())
+        if hasattr(self, "ft_adapters"):
+            return self.raw_matrices()
+        return self.weight
+
     def get_weights(self, weight=None, reference=None):
         """Return kernel weights from internal storage or either external layout."""
         if reference is None:
@@ -269,15 +287,10 @@ class LinearWeights:
                     "Weights must be provided when internal_weights=False."
                 )
             weight = (
-                self.weight
+                self.internal_linear_weights()
                 if self.internal_weights
                 else reference.new_empty(self.weight_shape)
             )
-            if self.internal_weights and hasattr(self, "sigma_reparam"):
-                weight = self.sigma_reparam(self.channel_matrices(weight))
-                return flat_weights(
-                    self.instruction_matrices(weight), self.weight_shapes, reference
-                )
         if getattr(self, "f_in", None) is not None and not isinstance(
             weight, torch.Tensor
         ):

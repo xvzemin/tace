@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from equivariantx.nn import LoRAFT
 from tace.dataset.statistics import balanced_element_weights
 from tace.utils.loss.common import (
     has_valid_labels,
@@ -807,7 +808,7 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
     from equivariantx.nn import MergeLayerNorm
     from tace.lightning.lit_model import LightningWrapperModel
     from tace.models.blocks import ScaleShift
-    from tace.models.linear import e3nnLinear, enable_lora
+    from tace.models.linear import e3nnLinear
     from tace.models.radial import (
         RadialBasis,
         ZBLBasis,
@@ -848,7 +849,8 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
             self.norm = MergeLayerNorm("2x0e + 2x1o")
             self.batch_norm = BatchNorm("2x0e+2x1o")
             self.density = DensityScatterNorm(2.0, 4, radial_bias=True)
-            enable_lora(self.density.edge_density.mlp[0], r=2, freeze_base=False)
+            self.density.edge_density.mlp[0].add_adapter(LoRAFT, rank=2)
+            self.density.edge_density.mlp[0].requires_grad_(True)
             self.radial = RadialBasis(trainable=True)
             self.j0 = j0SphericalBesselBasis(num_basis=2)
             self.j1 = jnSphericalBesselBasis(order=1, num_basis=2, trainable=True)
@@ -912,7 +914,6 @@ def test_optimizer_weight_decay_parameter_roles():
     )
     from tace.models.linear import (
         ElementEmbedding,
-        enable_lora,
     )
     from tace.models.spherical.edge import Element2EdgeUpdate
     from tace.models.spherical.node import ElementNodeUpdate
@@ -982,7 +983,8 @@ def test_optimizer_weight_decay_parameter_roles():
     lookup_maps = (model.initial,)
     # LoRA remains regularized even when the base is a lookup or final output map.
     for module in (*output_maps, *lookup_maps):
-        enable_lora(module, r=2, freeze_base=False)
+        module.add_adapter(LoRAFT, rank=2)
+        module.requires_grad_(True)
 
     excluded = {id(p) for name, p in model.named_parameters() if name.endswith("bias")}
     for module in (*output_maps, *lookup_maps):
@@ -1037,7 +1039,6 @@ def test_optimizer_semantic_muon_groups(muon_mode):
         e3nnElementLinear,
         e3nnLinear,
         e3nnMoEElementLinear,
-        enable_lora,
         mlpLinear,
         torchLinear,
     )
@@ -1086,7 +1087,9 @@ def test_optimizer_semantic_muon_groups(muon_mode):
     model.norm = MergeRmsNorm("4x0e + 4x1o")
     model.router = torch.nn.Linear(4, 4)
     model.density = DensityScatterNorm(2.0, 4, radial_bias=True)
-    model.adapter = enable_lora(mlpLinear(4, 6), r=2, freeze_base=False)
+    model.adapter = mlpLinear(4, 6)
+    model.adapter.add_adapter(LoRAFT, rank=2)
+    model.adapter.requires_grad_(True)
     model.initial = LinearNodeEmbedding(3, 4)
     model.node_update = ElementNodeUpdate(3, 4, 6)
     model.head = ScalarReadOut(

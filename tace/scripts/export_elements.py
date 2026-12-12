@@ -18,7 +18,7 @@ from tace.models.blocks import AtomicEnergy, ScaleShift
 from tace.models.linear import (
     e3nnElementLinear,
     e3nnMoEElementLinear,
-    has_lora,
+    has_adapter,
 )
 from tace.models.physical_basis import ExpWeightedjnSphericalBesselBasis
 from tace.models.spherical.base import EdgeEmbedding, EdgeUpdate, NodeEmbedding
@@ -35,7 +35,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
     Parameters
     ----------
     model : TensorModel
-        Uncompiled model with construction metadata. Merge active LoRA weights
+        Uncompiled model with construction metadata. Merge active low-rank weights
         before selecting elements.
     elements : sequence of str or int
         Chemical symbols or atomic numbers. The exported order is increasing
@@ -70,9 +70,9 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
         raise ValueError(
             "Element export requires an uncompiled .pt, .pth or .ckpt model."
         )
-    if any(has_lora(module) for module in model.modules()):
+    if any(has_adapter(module) for module in model.modules()):
         raise ValueError(
-            "Merge LoRA weights with tace-convert-lora before element export."
+            "Merge low-rank weights with tace-finetune --merge before element export."
         )
 
     old_numbers = model.get_atomic_numbers()

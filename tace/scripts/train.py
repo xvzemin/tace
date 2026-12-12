@@ -29,6 +29,7 @@ from tace.dataset.statistics import (
     prepare_atomic_energies,
 )
 from tace.lightning.atomfuse import atomfuse_source
+from tace.lightning.finetune import resolve_finetune
 from tace.lightning.lit_model import LightningWrapperModel, finetune, load_tace
 from tace.lightning.torch_model import create_model
 from tace.lightning.trainer import check_training_entry, train
@@ -51,6 +52,13 @@ def initialize(cfg):
             path = Path(hydra.utils.to_absolute_path(str(Path(cfg[key]).expanduser())))
             if key == "resume_from_model" or path.is_file():
                 cfg[key] = str(path)
+    if cfg.get("finetune_from_model"):
+        config = cfg.get("finetune")
+        if isinstance(config, str):
+            config = hydra.utils.to_absolute_path(config)
+        cfg["finetune"] = resolve_finetune(config)
+    elif cfg.get("finetune") and not cfg.get("resume_from_model"):
+        raise ValueError("finetune requires finetune_from_model.")
     set_logger(cfg["misc"].get("log_level", "info"))
     if cfg["misc"].get("ignore_warning", True):
         try:
@@ -150,22 +158,6 @@ def build(cfg: DictConfig):
         statistics = model.readout_fn.statistics
         atomic_numbers = statistics[0]["atomic_numbers"]
         _restore_loaded_model_config(cfg, model)
-        finetune_cfg = cfg.get("finetune", {})
-        if finetune_cfg:
-            logging.info("Using finetune_config from your main train config.")
-        else:
-            yaml_path = Path("finetune_config.yaml")
-            if yaml_path.exists():
-                logging.info(f"Using finetune_config from {yaml_path}.")
-                try:
-                    finetune_cfg = yaml.safe_load(yaml_path.read_text())
-                except Exception as e:
-                    logging.error(f"Failed to read {yaml_path}: {e}")
-            else:
-                logging.warning(
-                    f"{yaml_path} not found, skipping lora and parameter freezing."
-                )
-        cfg["finetune"] = finetune_cfg
     elif cfg.get("resume_from_model", None):
         model = load_tace(
             cfg["resume_from_model"],
@@ -177,7 +169,12 @@ def build(cfg: DictConfig):
         statistics = model.readout_fn.statistics
         atomic_numbers = statistics[0]["atomic_numbers"]
         _restore_loaded_model_config(cfg, model)
-        cfg["finetune"] = cfg.get("finetune", {})
+        restored = getattr(model, "finetune_config", None)
+        if cfg.get("finetune") and resolve_finetune(cfg["finetune"]) != restored:
+            raise ValueError(
+                "Resume must use the fine-tuning plan saved in the checkpoint."
+            )
+        cfg["finetune"] = restored
     else:  # From scratch
         with torch_default_dtype(getattr(torch, cfg["dtype"]["model"])):
             model = create_model(

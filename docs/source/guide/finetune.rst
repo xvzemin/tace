@@ -1,61 +1,75 @@
 Fine-tune a model
 =================
 
-Fine-tuning starts a new training run from the weights of :doc:`a released
-model <foundation>` or a local eager model. To continue the same optimization
-run, use :doc:`resume_from_model <details/resume>` with a full checkpoint instead.
+Start in a new run directory with the :download:`TACE training YAML
+<../../../examples/train/TACE/tace.yaml>`. Set ``dataset.train_file`` to your
+structures and check the element vocabulary, reference energies and
+:doc:`label keys <data>` against the :doc:`starting model <foundation>`.
 
-Full fine-tuning
-----------------
-
-In a fresh directory, prepare your training YAML for :doc:`the new dataset
-<data>`. Make sure its elements and labels are supported by the starting
-model. With no ``finetune`` mapping or ``finetune_config.yaml``, run:
-
-.. code-block:: bash
-
-   tace-train -cn tace.yaml finetune_from_model=TACE-OAM-7M
-
-This uses the starting model's architecture and statistics. The new run
-writes its own ``checkpoints_epoch/last.ckpt``.
-
-Freeze parameters or train low-rank adapters
---------------------------------------------
-
-For a small dataset, freezing most weights or fitting adapters limits how
-much the pretrained model can change. Replay of pretraining data is not
-automatic. From the same run directory, generate the template for the
-**same starting model**:
+Inspect the default plan
+------------------------
 
 .. code-block:: bash
 
    tace-finetune -m TACE-OAM-7M
+   tace-train -cn tace.yaml finetune_from_model=TACE-OAM-7M
 
-Edit ``finetune_config.yaml`` before launching training. It contains two
-independent sections:
+The first command prints the selected methods and trainable parameter
+counts without writing a file. The second starts a new optimizer using
+the pretrained architecture and statistics. With ``finetune: null``, the
+default is `LoRAFT <https://arxiv.org/abs/2106.09685>`__ in Interaction,
+`DoRAFT <https://proceedings.mlr.press/v235/liu24bn.html>`__ in Product
+and FullFT in Readout. All other parameters are frozen.
 
-* ``freeze`` lists parameter names from this model. ``true`` freezes that
-  parameter; set entries to ``false`` for parameters you want to fit. For
-  freeze-only training, remove the ``lora`` mapping and unfreeze at least
-  one parameter.
-* ``lora`` selects layer types for `LoRA <https://arxiv.org/abs/2106.09685>`__.
-  For example, ``torchLinear: {r: 4, alpha: 8}`` requests rank 4 for that
-  type. Remove types you do not want to adapt.
+Choose a method
+---------------
 
-The rank ``r`` sets the number of adapter channels; ``alpha`` scales their
-update. A starting range is ``r = 4–32`` and ``alpha`` between ``r`` and
-``2r``. Choose using held-out errors.
-
-Run the full fine-tuning command above. Check the log for the loaded
-fine-tuning config and, when using LoRA, the number of layers with adapters.
-To merge the trained adapters for inference:
+Set ``finetune: {type: full}`` in the training YAML to update all trainable
+parameters. To edit a separate LoRAFT template instead, run:
 
 .. code-block:: bash
 
-   tace-convert-lora -m checkpoints_epoch/last.ckpt --type merge_lora
+   tace-finetune -m TACE-OAM-7M --type lora
+   tace-finetune -m TACE-OAM-7M --config finetune_config.yaml --dry-run
+   tace-train -cn tace.yaml finetune_from_model=TACE-OAM-7M finetune=finetune_config.yaml
 
-This writes ``checkpoints_epoch/last.ckpt-merged_lora.pt``. Keep the
-unmerged checkpoint to continue training.
+The template contains the contents of ``finetune``, without an outer key.
+Training only reads a separate file when its path is specified.
+
+Mix methods and freeze parameters
+---------------------------------
+
+For example, edit ``finetune_config.yaml`` to keep the first Interaction
+fixed and freeze the Product magnitudes while learning the directions:
+
+.. code-block:: yaml
+
+   rules:
+     - {target: interaction, type: lora, rank: 4, alpha: 8}
+     - {target: product, type: dora, rank: 8, alpha: 16}
+     - {target: readout, type: full}
+     - {target: interaction, type: freeze, layers: [0]}
+     - {target: product, type: freeze, parameters: ["*.magnitude"]}
+
+Preview the file and verify that ``representation.interactions.0`` shows
+zero trainable parameters. See :doc:`fine-tuning options <details/finetune>`
+for targets and sharing.
+
+Resume or merge
+---------------
+
+Check the validation errors in the training log. To :doc:`resume <details/resume>`
+the same optimization, use the original checkpoint and leave both
+``finetune_from_model`` and ``finetune`` unset. To export ordinary model
+weights instead, run:
+
+.. code-block:: bash
+
+   tace-finetune -m checkpoints_epoch/last.ckpt --merge -o merged.pt
+   tace-eval -m merged.pt -i structures.xyz --device cpu
+
+Use the merged model for deployment. Keep the original checkpoint for
+optimizer state, EMA and adapter parameters.
 
 Different elements or reference energies
 ----------------------------------------

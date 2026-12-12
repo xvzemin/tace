@@ -494,7 +494,7 @@ def _stream_eligible(module):
         )
         and "forward_stream" not in conv.__dict__
         and not any(
-            custom_forward(m) or getattr(m, "use_lora", False)
+            custom_forward(m) or hasattr(m, "ft_adapters")
             for m in (module, *conv.modules(), *module.edge_info.modules())
         )
     )

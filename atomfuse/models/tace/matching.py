@@ -94,7 +94,7 @@ def streamable_activation(module):
 
 def streamable_radial_mlp(radial):
     """Whether the radial MLP can be evaluated from its live affine weights."""
-    from tace.models.linear import has_lora, mlpLinear
+    from tace.models.linear import has_adapter, mlpLinear
     from tace.models.mlp import MLPV1, MLPV2
 
     return (
@@ -112,7 +112,7 @@ def streamable_radial_mlp(radial):
             for m in radial.mlp
         )
         and not any(
-            has_lora(m) or "get_weight" in vars(m) or "weight_and_scale" in vars(m)
+            has_adapter(m) or "get_weight" in vars(m) or "weight_and_scale" in vars(m)
             for m in radial.mlp
         )
     )

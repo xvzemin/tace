@@ -7,14 +7,13 @@ import torch
 from e3nn import o3
 
 from equivariantx import o2
-from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
+from equivariantx.nn import LoRAFT, MergeLayerNorm, MergeRmsNorm
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.linear import (
     ElementEmbedding,
     e3nnElementLinear,
     e3nnLinear,
     e3nnMoEElementLinear,
-    enable_lora,
     mlpLinear,
 )
 from tace.models.merge import Add, LayerScale, ReZero, ScaledAdd, get_merge_layer
@@ -466,10 +465,12 @@ def test_element_embedding(lora, monkeypatch):
     module = ElementEmbedding(3, 4, bias=True).to(DEVICE)
     reference = e3nnLinear("3x0e", "4x0e", bias=True).to(DEVICE)
     if lora:
-        enable_lora(module, r=2, freeze_base=False)
-        enable_lora(reference, r=2, freeze_base=False)
+        module.add_adapter(LoRAFT, rank=2)
+        module.requires_grad_(True)
+        reference.add_adapter(LoRAFT, rank=2)
+        reference.requires_grad_(True)
         with torch.no_grad():
-            module.lora_B[0].normal_()
+            module.ft_adapters[0].B.normal_()
     reference.load_state_dict(module.state_dict())
     types = torch.tensor([2, 0, 1, 2], device=DEVICE)
     attrs = torch.nn.functional.one_hot(types, 3).to(dtype=DTYPE)
@@ -1471,7 +1472,6 @@ def test_element2_projects_nodes_before_gather(
     bias, lora, hidden, num_edges, use_eqx, memory_first, monkeypatch
 ):
     from equivariantx.ops.common.radial import materialize
-    from tace.models.linear import enable_lora
     from tace.models.mlp import MLP, convolution_radial
 
     if use_eqx and not torch.cuda.is_available():
@@ -1493,9 +1493,10 @@ def test_element2_projects_nodes_before_gather(
     ).to(device=device, dtype=DTYPE)
     mlp = MLP["mlp_v1"]([14, *hidden, 3], bias=bias).to(device=device, dtype=DTYPE)
     if lora:
-        enable_lora(mlp.mlp[0], r=2, freeze_base=False)
+        mlp.mlp[0].add_adapter(LoRAFT, rank=2)
+        mlp.mlp[0].requires_grad_(True)
         with torch.no_grad():
-            mlp.mlp[0].lora_B.normal_()
+            mlp.mlp[0].ft_adapters[0].B.normal_()
     with torch.no_grad():
         for name, parameter in (*module.named_parameters(), *mlp.named_parameters()):
             if name.endswith("bias"):
@@ -1847,10 +1848,11 @@ def test_tace_indexed_linear(monkeypatch, experts, lora, dtype, device, cartesia
 
     assert module.eqx_linear.backend == DEFAULT_BACKEND
     if lora:
-        enable_lora(module, r=2, freeze_base=False)
+        module.add_adapter(LoRAFT, rank=2)
+        module.requires_grad_(True)
         with torch.no_grad():
-            for parameter in module.lora_B:
-                parameter.normal_()
+            for adapter in module.ft_adapters:
+                adapter.B.normal_()
     with torch.no_grad():
         module.bias.normal_()
     x = torch.randn(5, module.irreps_in.dim, device=device, requires_grad=True)
@@ -1929,6 +1931,80 @@ def test_linear_layout_loads_legacy_state(kind):
     restored.load_state_dict(original.state_dict(), strict=True)
     for name, value in restored.state_dict().items():
         torch.testing.assert_close(value, original.state_dict()[name], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "elements,experts", [(True, False), (False, True), (False, False), (True, True)]
+)
+def test_moe_dora_sharing_and_sigma(elements, experts):
+    from tace.lightning import apply_finetune
+    from tace.lightning.optimizer import get_optimizer_param_groups
+    from tace.models.sigma_reparam import (
+        enable_sigma_reparam,
+        fold_sigma_reparam,
+        update_sigma_reparam,
+    )
+
+    layer = e3nnMoEElementLinear(
+        "8x0e+8x1o", "8x0e+8x1o", num_elements=3, num_experts=2
+    )
+    enable_sigma_reparam(layer)
+    apply_finetune(
+        layer,
+        {
+            "rules": [
+                {
+                    "type": "dora",
+                    "rank": 2,
+                    "element_aware": elements,
+                    "expert_aware": experts,
+                },
+                {"type": "freeze", "parameters": ["weight.1"]},
+            ]
+        },
+    )
+    adapter, skipped = layer.ft_adapters
+    assert skipped is None
+    assert adapter.A.shape == (3 if elements else 1, 2 if experts else 1, 4, 2)
+    assert adapter.magnitude.shape == (3, 2, 4)
+    groups = get_optimizer_param_groups(layer, 0.1, use_muon=True)
+    by_id = {id(p): g for g in groups for p in g["params"]}
+    assert all(not g["use_muon"] for g in by_id.values())
+    assert by_id[id(adapter.A)]["weight_decay"] == 0.1
+    assert by_id[id(adapter.magnitude)]["weight_decay"] == 0.0
+    with torch.no_grad():
+        adapter.B.normal_()
+    update_sigma_reparam(layer)
+    args = torch.randn(6, 32), torch.arange(6) % 3
+    expected = layer(*args)
+    torch.testing.assert_close(fold_sigma_reparam(deepcopy(layer))(*args), expected)
+
+
+def test_finetune_rules_and_freeze_only():
+    from tace.lightning import apply_finetune, merge_finetune
+    from tace.models.sigma_reparam import enable_sigma_reparam, update_sigma_reparam
+
+    model = torch.nn.Sequential(mlpLinear(8, 6), mlpLinear(6, 4))
+    apply_finetune(model, {"type": "freeze", "target": "0"})
+    assert not model[0].weight.requires_grad and model[1].weight.requires_grad
+    merge_finetune(model)
+    for config in (
+        {"rules": [{"type": "full"}, {"type": "lora", "target": "0"}]},
+        {"type": "freeze", "parameters": ["unknown"]},
+        {"type": "freeze", "target": ""},
+        {"type": "freeze"},
+        {"type": "dora", "rank": 0},
+        {"type": "full", "target": "missing"},
+    ):
+        with pytest.raises(ValueError):
+            apply_finetune(model, config)
+        assert all(p.requires_grad for p in model.parameters())
+        assert set(model.state_dict()) == {"0.weight", "1.weight"}
+    enable_sigma_reparam(model)
+    apply_finetune(model, {"type": "freeze", "target": "0"})
+    state = deepcopy(model[0].state_dict())
+    update_sigma_reparam(model)
+    torch.testing.assert_close(state, model[0].state_dict(), atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

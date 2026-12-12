@@ -7,6 +7,7 @@ from .activation import PolynomialActivation
 from .attention import StreamingGraphAttention
 from .bessel import SphericalBesselBasis, spherical_bessel_jn
 from .conv_weights import SampleConvWeights, SplineConvWeights
+from .finetune import DoRAFT, LoRAFT
 from .grouped_radial import GroupedRadialMLP
 from .layer_norm import (
     EquivariantLayerNorm,
@@ -18,6 +19,8 @@ from .sigma_reparam import IrrepSigmaReparam, SigmaReparam
 from .softmax import GraphSoftmax, graph_softmax
 
 __all__ = [
+    "LoRAFT",
+    "DoRAFT",
     "SigmaReparam",
     "IrrepSigmaReparam",
     "SplineConvWeights",

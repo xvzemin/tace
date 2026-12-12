@@ -59,7 +59,6 @@ def main(argv=None):
         "checkpoints_step",
         "_full_config.yaml",
         "out.txt",
-        "finetune_config.yaml",
     ]
     current_dir = Path.cwd()
     target_paths = [current_dir / t for t in targets]

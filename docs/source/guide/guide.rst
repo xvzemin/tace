@@ -35,7 +35,7 @@ Training and model recipes
   :doc:`Hydra defaults and overrides <details/defaults>` let you change one
   setting without copying the full configuration.
 * **Transfer:** :doc:`fine-tune <finetune>` all weights, freeze selected layers
-  or fit LoRA adapters. To continue the *same* optimizer instead, :ref:`resume
+  or fit LoRAFT and DoRAFT adapters. To continue the *same* optimizer instead, :ref:`resume
   the run <resume-training>`.
 * **Different physics:** :doc:`LES <les>` adds long-range electrostatics,
   :doc:`mTACE <mTACE>` fits magnetic energies and forces, and

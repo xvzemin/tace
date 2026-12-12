@@ -265,12 +265,10 @@ def run(module, features, node_type):
             owner = getattr(owner, name)
         value = getattr(owner, path[-1])
         rows = module.num_elements if path[0] == "coefs" and not module.agnostic else 1
-        if path[-1] == "weight" and hasattr(owner, "sigma_reparam"):
+        if path[-1] == "weight":
             value = torch.cat(
                 [part.reshape(rows, -1) for part in linear_weights(owner)], dim=-1
             )
-        elif isinstance(value, torch.nn.ParameterList):
-            value = torch.cat([part.reshape(rows, -1) for part in value], dim=-1)
         inputs.append(value.reshape(rows, -1))
     if module.agnostic:
         indices = torch.arange(features.shape[0], device=features.device)

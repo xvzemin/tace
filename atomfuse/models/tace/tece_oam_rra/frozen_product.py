@@ -3,7 +3,7 @@
 import torch
 
 from equivariantx.o3 import ElementLinear, Linear
-from tace.models.linear import has_lora
+from tace.models.linear import has_adapter
 from tace.models.spherical.tece_oam_rra import BilinearMoEACE
 
 from ..bilinear import BilinearContraction
@@ -108,7 +108,7 @@ class FrozenBilinearProduct(torch.nn.Module):
         ):
             raise ValueError("Expected a frozen quadratic shared-expert product.")
         if any(p.requires_grad for p in product.parameters()) or any(
-            has_lora(layer)
+            has_adapter(layer)
             for layer in (*product.coefs, *product.shared_coefs, product.linear)
         ):
             raise ValueError(

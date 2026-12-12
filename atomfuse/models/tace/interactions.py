@@ -490,7 +490,7 @@ def _mixed_o3_layer(layer, basis):
         )
         and "forward_stream" not in vars(conv)
         and "stream" not in vars(layer.edge_info)
-        and not any(getattr(m, "use_lora", False) for m in layer.edge_info.modules())
+        and not any(hasattr(m, "ft_adapters") for m in layer.edge_info.modules())
     )
 
 

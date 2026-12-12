@@ -37,7 +37,7 @@ from tace.utils.precision import (
 )
 
 from ..utils.loss.dens import add_gaussian_noise_to_position
-from .lora import to_lora_model
+from .finetune import apply_finetune, merge_finetune
 from .loss_skip import LossSkipController
 from .optimizer import clip_gradient_norm, get_optimizer_param_groups
 from .torch_model import create_model
@@ -73,10 +73,14 @@ class LightningWrapperModel(L.LightningModule):
     ):
         super().__init__()
         cfg = copy.deepcopy(cfg)
-        self.save_hyperparameters(ignore=["model"])
         self.cfg = cfg
         self.statistics = statistics
-        self.model = to_lora_model(cfg.get("finetune", {}), model)
+        self.model = model
+        if cfg.get("finetune") or cfg.get("finetune_from_model"):
+            apply_finetune(model, cfg.get("finetune"))
+        if hasattr(model, "finetune_config"):
+            cfg["finetune"] = model.finetune_config
+        self.save_hyperparameters(ignore=["model"])
 
         # === Loss ===
         loss_cls, loss_cfg = get_class_from_cfg(cfg["loss"])
@@ -471,7 +475,8 @@ class LightningWrapperModel(L.LightningModule):
                 embedding_property=None,
                 state_dict=state_dict,
             )
-            model = to_lora_model(cfg.get("finetune", {}), model)
+            if cfg.get("finetune"):
+                apply_finetune(model, cfg["finetune"])
         _load_model_state_dict(
             model,
             state_dict,
@@ -677,6 +682,7 @@ def load_tace(
         training = model.training
         model = {
             "state_dict": model.state_dict(),
+            "finetune": getattr(model, "finetune_config", None),
             "cfg": model_config,
             "statistics": statistics,
             "target_property": model.get_target_property(),
@@ -685,6 +691,7 @@ def load_tace(
 
     if isinstance(model, dict):
         state_dict = model["state_dict"]
+        plan = model.get("finetune")
         with torch_default_dtype(target_dtype):
             model = create_model(
                 model_config=saved_radial_config(model["cfg"], state_dict),
@@ -693,6 +700,8 @@ def load_tace(
                 embedding_property=model["embedding_property"],
                 state_dict=state_dict,
             )
+            if plan:
+                apply_finetune(model, plan)
         _load_model_state_dict(
             model,
             state_dict,
@@ -854,6 +863,11 @@ def export_tace(
     torch.save(
         {
             "state_dict": state,
+            **(
+                {"finetune": model.finetune_config}
+                if hasattr(model, "finetune_config")
+                else {}
+            ),
             **({"conv_weights": packed_heads} if packed_heads else {}),
             "cfg": model.readout_fn.model_config,
             "target_property": model.get_target_property(),
@@ -875,7 +889,9 @@ def finetune(cfg: Dict) -> torch.nn.Module:
         dtype=dtype,
     )
 
-    logging.info("Load model for Fine-tunning")
-    model.train()
-
-    return model
+    if hasattr(model, "compiled_model") or any(
+        hasattr(layer, "conv_weights") for layer in model.modules()
+    ):
+        raise ValueError("Fine-tuning requires the original eager model weights.")
+    merge_finetune(model)
+    return apply_finetune(model.train(), cfg.get("finetune"))

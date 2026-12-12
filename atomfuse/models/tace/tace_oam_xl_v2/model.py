@@ -477,12 +477,9 @@ def validate(source):
     ):
         raise ValueError("External-field embeddings are outside the OAM-v2 contract")
     for module in source.modules():
-        if (
-            getattr(module, "use_lora", False)
-            or type(module).__name__ == "GraphDropPath"
-        ):
+        if hasattr(module, "ft_adapters") or type(module).__name__ == "GraphDropPath":
             raise ValueError(
-                "LoRA and stochastic depth are outside the OAM-v2 contract"
+                "low-rank and stochastic depth are outside the OAM-v2 contract"
             )
         if isinstance(module, torch.nn.Dropout) and module.p:
             raise ValueError("Dropout is outside the OAM-v2 contract")

@@ -2926,6 +2926,55 @@ def test_foundation_cli_exports(
     foundation_model[1].assert_called_once()
 
 
+def test_mixed_finetune_freeze_and_merge(precision_model, tmp_path):
+    from equivariantx.nn import DoRAFT, LoRAFT
+    from tace.lightning import apply_finetune, merge_finetune
+
+    model = precision_model
+    sample = model_batch(model)
+    original = {k: p.detach().clone() for k, p in model.named_parameters()}
+    before = model(dict(sample))
+    config = {
+        "rules": [
+            {"target": "interaction", "type": "freeze", "layers": [0]},
+            {"target": "product", "type": "freeze", "parameters": ["*.magnitude"]},
+            {"target": "interaction", "type": "lora", "rank": 1},
+            {"target": "product", "type": "dora", "rank": 1},
+            {"target": "readout", "type": "full"},
+        ]
+    }
+    apply_finetune(model, config)
+    rep = model.readout_fn.representation
+    assert not any(p.requires_grad for p in rep.interactions[0].parameters())
+    assert not any(isinstance(m, LoRAFT) for m in rep.interactions[0].modules())
+    assert any(type(m) is LoRAFT for m in rep.interactions[1].modules())
+    adapters = [m for m in rep.products.modules() if isinstance(m, DoRAFT)]
+    assert adapters and all(not m.magnitude.requires_grad for m in adapters)
+    assert all(p.requires_grad for p in model.readout_fn.energy_readouts.parameters())
+    out = model.train()(dict(sample))
+    for key in model.get_target_property():
+        torch.testing.assert_close(out[key], before[key], atol=2e-5, rtol=2e-5)
+    params = [p for p in model.parameters() if p.requires_grad]
+    loss = sum(out[key].square().mean() for key in model.get_target_property())
+    loss.backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in params)
+    torch.optim.AdamW(params, lr=1e-3).step()
+    path = tmp_path / "mixed.pt"
+    export_tace(model, str(path))
+    restored = load_tace(path, device=DEVICE, strict=True)
+    assert restored.finetune_config == config
+    apply_finetune(restored, config)
+    expected = model.eval()(dict(sample))
+    merged = merge_finetune(restored).eval()
+    actual = merged(dict(sample))
+    assert set(dict(merged.named_parameters())) == set(original)
+    for name, value in merged.named_parameters():
+        if ".interactions.0." in name:
+            assert torch.equal(value, original[name])
+    for key in model.get_target_property():
+        torch.testing.assert_close(actual[key], expected[key], atol=2e-5, rtol=2e-5)
+
+
 def test_foundation_ase_and_finetune(foundation_model):
     from ase import Atoms
 
@@ -2949,6 +2998,11 @@ def test_foundation_ase_and_finetune(foundation_model):
     )
     assert model.training
     assert model.get_model_dtype() == torch.float64
+    assert [r["type"] for r in model.finetune_config["rules"]] == [
+        "lora",
+        "dora",
+        "full",
+    ]
     foundation_model[1].assert_called_once()
 
 

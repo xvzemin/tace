@@ -161,8 +161,7 @@ def test_bilinear_host_selection(monkeypatch, existing):
                 m.setattr(p.coefs[1], "torch_linear", torch.nn.Identity())
                 assert product_rule(p, backend="cuda", task="training")[0] is None
             with monkeypatch.context() as m:
-                m.setattr(p.shared_coefs[1], "use_lora", True, raising=False)
-                m.setattr(p.shared_coefs[1], "lora_A", object(), raising=False)
+                m.setattr(p.shared_coefs[1], "ft_adapters", object(), raising=False)
                 assert product_rule(p, backend="cuda", task="training")[0] is None
         p.aces[0].register_forward_hook(lambda module, args, output: 2 * output)
         assert product_rule(p, backend="cuda", task="training")[0] is None

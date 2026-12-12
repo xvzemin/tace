@@ -319,7 +319,7 @@ def enable_frozen_expansion(model):
 
 def validate_rra(model):
     """Validate the alternating CGTP and full-order rotary-attention architecture."""
-    from tace.models.linear import has_lora
+    from tace.models.linear import has_adapter
     from tace.models.spherical.edge import Element2EdgeUpdate, NonLinearEdgeEmbedding
     from tace.models.spherical.node import LinearNodeEmbedding
 
@@ -331,7 +331,7 @@ def validate_rra(model):
         and type(rep.node_embedding) is LinearNodeEmbedding
         and type(rep.edge_embedding) is NonLinearEdgeEmbedding
         and all(type(edge) is Element2EdgeUpdate for edge in rep.edge_updates)
-        and not any(has_lora(module) for module in rep.modules())
+        and not any(has_adapter(module) for module in rep.modules())
         and not rep.use_dens
         and not rep.use_magnetic_interaction
         and not hasattr(rep, "uie_embedding")

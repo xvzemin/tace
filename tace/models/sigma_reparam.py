@@ -16,7 +16,6 @@ def enable_sigma_reparam(model):
         e3nnLinear,
         e3nnMoEElementLinear,
         mlpLinear,
-        raw_linear_weights,
         torchLinear,
     )
     from .spherical.base import ReadOut
@@ -46,17 +45,13 @@ def enable_sigma_reparam(model):
             type(layer) in (e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear)
             and layer.weight is not None
         ):
-            layer.sigma_reparam = IrrepSigmaReparam(
-                layer.linear, raw_linear_weights(layer)
-            )
+            layer.sigma_reparam = IrrepSigmaReparam(layer.linear, layer.raw_matrices())
         elif (
             isinstance(layer, LinearWeights)
             and layer.internal_weights
             and layer.weight_numel
         ):
-            layer.sigma_reparam = IrrepSigmaReparam(
-                layer, layer.channel_matrices(layer.weight)
-            )
+            layer.sigma_reparam = IrrepSigmaReparam(layer, layer.raw_matrices())
     for layer in model.modules():
         config = getattr(layer, "model_config", None)
         if isinstance(config, dict):
@@ -67,30 +62,29 @@ def enable_sigma_reparam(model):
 @torch.no_grad()
 def update_sigma_reparam(model, iterations=1):
     """Update spectral buffers once after an optimizer step or an EMA swap."""
-    from .linear import raw_linear_weights
-
+    finetuning = hasattr(model, "finetune_config")
     for layer in model.modules():
         reparam = getattr(layer, "sigma_reparam", None)
-        if isinstance(layer, TensorProductWeights) and reparam is not None:
-            for scale, weight in zip(reparam, layer.weight):
+        if reparam is None or (
+            finetuning and not any(p.requires_grad for p in layer.parameters())
+        ):
+            continue
+        if isinstance(layer, TensorProductWeights):
+            for scale, weight in zip(reparam, layer.raw_matrices()):
                 if scale is not None:
                     scale.update(weight, iterations)
         elif isinstance(reparam, SigmaReparam):
             reparam.update(layer.raw_weight() * layer.alpha, iterations)
         elif isinstance(reparam, IrrepSigmaReparam):
-            weights = (
-                raw_linear_weights(layer)
-                if hasattr(layer, "linear")
-                else layer.channel_matrices(layer.weight)
-            )
-            reparam.update(weights, iterations)
+            reparam.update(layer.raw_matrices(), iterations)
 
 
 @torch.no_grad()
 def fold_sigma_reparam(model):
     """Fold spectral scales into ordinary weights for inference, in place."""
-    from .linear import linear_weights, merge_lora
+    from tace.lightning.finetune import merge_finetune
 
+    merge_finetune(model)
     for layer in tuple(model.modules()):
         reparam = getattr(layer, "sigma_reparam", None)
         if isinstance(layer, TensorProductWeights) and reparam is not None:
@@ -99,23 +93,13 @@ def fold_sigma_reparam(model):
                     weight.copy_(scale(weight))
             del layer.sigma_reparam
         elif isinstance(reparam, (SigmaReparam, IrrepSigmaReparam)):
-            if hasattr(layer, "lora_A"):
-                merge_lora(layer)
             if isinstance(reparam, SigmaReparam):
                 layer.weight.mul_(
                     reparam.factor(layer.weight * layer.alpha)[..., None, None]
                 )
             else:
-                parameters = (
-                    layer.weight
-                    if hasattr(layer, "linear")
-                    else layer.channel_matrices(layer.weight)
-                )
-                weights = (
-                    linear_weights(layer)
-                    if hasattr(layer, "linear")
-                    else reparam(parameters)
-                )
+                parameters = layer.base_matrices()
+                weights = reparam(parameters)
                 if getattr(layer, "f_in", None) is not None and isinstance(
                     layer.weight, torch.Tensor
                 ):

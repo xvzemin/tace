@@ -383,7 +383,7 @@ def magnetic_rule(module, *, backend, task, automatic=False):
     ):
         return None, "kept the host outside the measured full-order spin-orbit schedule"
     if any(
-        custom_forward(child) or getattr(child, "use_lora", False)
+        custom_forward(child) or hasattr(child, "ft_adapters")
         for child in conv.modules()
     ):
         return None, "preserved customized local magnetic frames, gate or channel maps"

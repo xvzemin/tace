@@ -33,6 +33,10 @@ def launch(cfg, *, schedule=None):
 
     if schedule is None:
         schedule = select_schedule(cfg)
+    if schedule == "oam_v2" and (cfg.get("finetune_from_model") or cfg.get("finetune")):
+        raise ValueError(
+            "Use tace-train for fine-tuning. AtomFuse requires merged weights."
+        )
     require_cuda()
     from omegaconf import open_dict
 

@@ -22,7 +22,7 @@ from equivariantx.o3.generalized import HornerContraction
 from equivariantx.ops import config as eqx_config
 from tace.utils.env import acceleration_enabled, eqx_backend
 
-from ..linear import e3nnElementLinear, e3nnLinear, has_lora, linear_weights
+from ..linear import e3nnElementLinear, e3nnLinear, linear_weights
 from ..mlp import ACTIVATION
 from .base import Product
 from .fused import UuuSymmetricContraction, UuuTensorProduct
@@ -386,13 +386,9 @@ class FullyConnectedSymmetricContraction(PathProduct):
 
         node_feats = self.linear_up(node_feats)
         corr_feats = node_feats
-        if (
-            hasattr(self, "eqx_ace")
-            and (
-                not self.use_generalized_cg
-                or (self.eqx_ace.backend == "cuda" and node_feats.is_cuda)
-            )
-            and not any(has_lora(coef) for coef in self.coefs)
+        if hasattr(self, "eqx_ace") and (
+            not self.use_generalized_cg
+            or (self.eqx_ace.backend == "cuda" and node_feats.is_cuda)
         ):
             weights = []
             for coef in self.coefs:
@@ -594,15 +590,6 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             and acceleration_enabled("eqx", kernel="product")
             # Inductor reuses the native factors across force derivatives.
             and not (self.training and acceleration_enabled("compile"))
-            and not any(
-                has_lora(layer)
-                for layer in (
-                    self.linear_up,
-                    self.linear_gate,
-                    *self.coefs,
-                    self.linear,
-                )
-            )
         ):
             from atomfuse.models.tace.nonlinear_ace import run
 

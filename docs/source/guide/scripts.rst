@@ -33,11 +33,9 @@ Script Overview
    * - ``tace-split``
      - Split an ASE-readable dataset into train/validation/test files
    * - ``tace-finetune``
-     - Generate a fine-tuning and LoRA configuration
+     - Inspect trainable parameters, generate a method template or merge adapters
    * - ``tace-export-elements``
      - Export a model with the requested element vocabulary
-   * - ``tace-convert-lora``
-     - Merge trained LoRA parameters into the base model
    * - ``tace-convert-cgtp``
      - Replace supported CGTP convolution implementations (not a model basis conversion)
    * - ``tace-update``
@@ -95,7 +93,7 @@ Other common commands
    tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt
    tace-average -m epoch-90.ckpt epoch-95.ckpt epoch-100.ckpt -e 0
 
-Use :doc:`checkpoint` for model export, :doc:`finetune` for LoRA and atomic
+Use :doc:`checkpoint` for model export, :doc:`finetune` for adapters and atomic
 reference energies, and :doc:`conversion` for spherical ↔ Cartesian model
 conversion. ``tace-clean`` removes generated outputs **including checkpoints**
 from the current run directory; run it only if you intend to discard them.

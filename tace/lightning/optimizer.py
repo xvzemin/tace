@@ -11,6 +11,7 @@ import torch
 from e3nn.nn import BatchNorm
 
 from equivariantx.nn import EquivariantLayerNorm, SigmaReparam, SphericalBesselBasis
+from equivariantx.nn.finetune import DoRAFT, LoRAFT
 from equivariantx.nn.linear import TensorProductWeights
 from equivariantx.utils.autograd import clip_gradient_norm as clip_gradient_norm
 from tace.models.blocks import ScaleShift
@@ -82,6 +83,7 @@ NO_WEIGHT_DECAY_NAMES = (
 # Relative names select output maps and physical parameters.
 # Qualified names keep external model packages optional.
 NO_WEIGHT_DECAY_PARAMETERS = {
+    DoRAFT: ("magnitude",),
     ElementEmbedding: ("weight*",),
     ReadOut: lambda module: (
         f"linear2.{len(module.linear2) - 1}.weight*"
@@ -117,6 +119,7 @@ NO_WEIGHT_DECAY_PARAMETERS = {
 
 # These subtrees use Adam independently of their weight-decay setting.
 NO_MUON_MODULES = (
+    LoRAFT,
     Merge,
     SigmaReparam,
     torch.nn.LayerNorm,
@@ -152,14 +155,12 @@ NO_MUON_NAMES = (
     "*.biases.*",
     "*.temperature_logit",
     "*.router.*",
-    "*lora_A*",
-    "*lora_B*",
 )
 
 
 def linear_parameter_roles(module: torch.nn.Module) -> dict[str, str]:
     """Describe independent channel matrices without changing their storage."""
-    roles = {"bias": "adam", "lora_A.*": "adam", "lora_B.*": "adam"}
+    roles = {"bias": "adam"}
     weight = module.weight
     if not getattr(module, "internal_weights", True):
         return roles

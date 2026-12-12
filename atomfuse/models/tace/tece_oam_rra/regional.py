@@ -3,7 +3,7 @@
 import torch
 
 from equivariantx import o2
-from tace.models.linear import has_lora
+from tace.models.linear import has_adapter
 from tace.models.spherical.tece_oam_rra import Convolution, UvSO2Interaction
 from tace.utils.env import acceleration_enabled, memory_first
 
@@ -131,7 +131,7 @@ def rotary_rule(layer, *, backend, task, automatic=False):
         return None, "unsupported rotary expression or radial network"
     if (
         custom_forward(layer, recursive=True)
-        or any(has_lora(m) for m in layer.modules())
+        or any(has_adapter(m) for m in layer.modules())
         or any(
             k in vars(layer)
             for k in ("_compute_messages", "_rotary_radial", "_convolution_radial")

@@ -20,7 +20,7 @@ from atomfuse.models.tace.nonlinear_ace import product_metadata
 from equivariantx.ops.common.channel_product import channel_product
 from equivariantx.utils.layout import permute
 from equivariantx.utils.metadata import numeric_rows
-from tace.models.linear import e3nnElementLinear, has_lora
+from tace.models.linear import e3nnElementLinear, has_adapter
 from tace.models.spherical.prod import FullyConnectedSymmetricContraction
 from tace.models.spherical.representation import NodeRepresentation
 
@@ -311,7 +311,7 @@ def _validate(rep):
         and not hasattr(rep, "final_norm"),
         "extra embeddings/normalization",
     )
-    require(not any(has_lora(m) for m in rep.modules()), "LoRA adapters")
+    require(not any(has_adapter(m) for m in rep.modules()), "low-rank adapters")
     require_native_messages(rep)
     for i, (inter, product) in enumerate(zip(rep.interactions, rep.products)):
         require(

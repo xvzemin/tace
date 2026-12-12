@@ -11,29 +11,16 @@ import torch.nn.functional as F
 from e3nn import o3
 
 import equivariantx as eqx
+from equivariantx.nn.finetune import AdaptableWeights, has_adapter
 from equivariantx.nn.linear import LinearWeights, load_weight_layout
 from tace.utils.env import acceleration_enabled, eqx_backend
 
 IndexedFeatures = tuple[tuple[torch.Tensor, torch.Tensor | None], ...]
 
 
-def raw_linear_weights(module):
-    """Return independent channel matrices before spectral reparameterization."""
-    weights = tuple(module.weight)
-    if has_lora(module):
-        weights = tuple(
-            weight + _lora_path_delta(module, index)
-            for index, weight in enumerate(weights)
-        )
-    return weights
-
-
 def linear_weights(module):
-    """Return channel matrices with live low-rank and spectral parameters."""
-    weights = raw_linear_weights(module)
-    if hasattr(module, "sigma_reparam"):
-        weights = module.sigma_reparam(weights)
-    return weights
+    """Return channel matrices after adaptation and spectral scaling."""
+    return module.internal_linear_weights()
 
 
 def radial_features(features):
@@ -46,190 +33,7 @@ def radial_features(features):
     return features
 
 
-def _lora_scaling(module: torch.nn.Module) -> float:
-    return float(module.lora_alpha) / float(module.lora_r)
-
-
-def _lora_dtype_device(module: torch.nn.Module) -> tuple[torch.device, torch.dtype]:
-    if isinstance(getattr(module, "weight", None), torch.nn.ParameterList):
-        param = module.weight[0]
-    else:
-        param = module.weight
-    return param.device, param.dtype
-
-
-def _freeze_lora_base(module: torch.nn.Module, train_bias: bool) -> None:
-    weight = getattr(module, "weight", None)
-    if isinstance(weight, torch.nn.ParameterList):
-        for param in weight:
-            param.requires_grad_(False)
-    elif weight is not None:
-        weight.requires_grad_(False)
-
-    bias = getattr(module, "bias", None)
-    if bias is not None:
-        bias.requires_grad_(bool(train_bias))
-
-
-def _init_lora_parameter(
-    shape: tuple[int, ...],
-    *,
-    zero: bool = False,
-    device: torch.device | None = None,
-    dtype: torch.dtype | None = None,
-) -> torch.nn.Parameter:
-    param = torch.nn.Parameter(torch.empty(shape, device=device, dtype=dtype))
-    if zero:
-        torch.nn.init.zeros_(param)
-    else:
-        fan_in = max(int(shape[-2]), 1)
-        bound = 1.0 / math.sqrt(fan_in)
-        torch.nn.init.uniform_(param, -bound, bound)
-    return param
-
-
-def _make_lora_path_parameters(
-    module: torch.nn.Module,
-    r: int,
-    element_aware: bool,
-    expert_aware: bool,
-) -> tuple[torch.nn.ParameterList, torch.nn.ParameterList]:
-    device, dtype = _lora_dtype_device(module)
-    prefix = []
-    if hasattr(module, "num_elements") and element_aware:
-        prefix.append(int(module.num_elements))
-    if hasattr(module, "num_experts") and expert_aware:
-        prefix.append(int(module.num_experts))
-
-    lora_A = torch.nn.ParameterList()
-    lora_B = torch.nn.ParameterList()
-    for path_shape in module._path_shapes:
-        left_dim = int(path_shape[0])  # in
-        right_dim = int(math.prod(path_shape[1:]))  # out
-        lora_A.append(
-            _init_lora_parameter((*prefix, left_dim, r), device=device, dtype=dtype)
-        )
-        lora_B.append(
-            _init_lora_parameter(
-                (*prefix, r, right_dim),
-                zero=True,
-                device=device,
-                dtype=dtype,
-            )
-        )
-    return lora_A, lora_B
-
-
-def _lora_path_delta(module: torch.nn.Module, path_index: int) -> torch.Tensor:
-    delta = module.lora_A[path_index] @ module.lora_B[path_index]
-    return delta.reshape(
-        *delta.shape[:-2], *module._path_shapes[path_index]
-    ) * _lora_scaling(module)
-
-
-def enable_lora(
-    module: torch.nn.Module,
-    *,
-    r: int = 4,
-    alpha: float | None = None,
-    element_aware: bool = True,
-    expert_aware: bool = True,
-    freeze_base: bool = True,
-    train_bias: bool = False,
-) -> torch.nn.Module:
-    if r <= 0:
-        return module
-
-    module.lora_r = int(r)
-    module.lora_alpha = float(alpha if alpha is not None else r)
-    module.use_lora = True
-
-    if isinstance(module, torchLinear):
-        device, dtype = _lora_dtype_device(module)
-        module.lora_A = _init_lora_parameter(
-            (r, module.in_features),
-            device=device,
-            dtype=dtype,
-        )
-        module.lora_B = _init_lora_parameter(
-            (module.out_features, r),
-            zero=True,
-            device=device,
-            dtype=dtype,
-        )
-    elif isinstance(module, mlpLinear):
-        device, dtype = _lora_dtype_device(module)
-        module.lora_A = _init_lora_parameter(
-            (module.in_dim, r),
-            device=device,
-            dtype=dtype,
-        )
-        module.lora_B = _init_lora_parameter(
-            (r, module.out_dim),
-            zero=True,
-            device=device,
-            dtype=dtype,
-        )
-    elif isinstance(module, (e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear)):
-        module.lora_element_aware = bool(element_aware)
-        module.lora_expert_aware = bool(expert_aware)
-        module.lora_A, module.lora_B = _make_lora_path_parameters(
-            module,
-            r,
-            element_aware=element_aware,
-            expert_aware=expert_aware,
-        )
-    else:
-        raise TypeError(f"Unsupported LoRA module type: {type(module)}")
-
-    if freeze_base:
-        _freeze_lora_base(module, train_bias=train_bias)
-
-    return module
-
-
-def has_lora(module: torch.nn.Module) -> bool:
-    return bool(getattr(module, "use_lora", False)) and hasattr(module, "lora_A")
-
-
-def disable_lora(module: torch.nn.Module) -> torch.nn.Module:
-    if hasattr(module, "use_lora"):
-        module.use_lora = False
-    return module
-
-
-def merge_lora(module: torch.nn.Module, remove_lora: bool = True) -> torch.nn.Module:
-    if not has_lora(module):
-        return module
-
-    with torch.no_grad():
-        if isinstance(module, torchLinear):
-            module.weight.add_((module.lora_B @ module.lora_A) * _lora_scaling(module))
-        elif isinstance(module, mlpLinear):
-            module.weight.add_((module.lora_A @ module.lora_B) * _lora_scaling(module))
-        elif isinstance(module, (e3nnLinear, e3nnElementLinear, e3nnMoEElementLinear)):
-            for path_index, weight in enumerate(module.weight):
-                weight.add_(_lora_path_delta(module, path_index))
-        else:
-            raise TypeError(f"Unsupported LoRA module type: {type(module)}")
-
-    if remove_lora:
-        for name in (
-            "lora_A",
-            "lora_B",
-            "lora_r",
-            "lora_alpha",
-            "lora_element_aware",
-            "lora_expert_aware",
-        ):
-            if hasattr(module, name):
-                delattr(module, name)
-        module.use_lora = False
-
-    return module
-
-
-class torchLinear(torch.nn.Module):
+class torchLinear(AdaptableWeights, torch.nn.Module):
     __constants__ = ["in_features", "out_features"]
     in_features: int
     out_features: int
@@ -256,12 +60,11 @@ class torchLinear(torch.nn.Module):
             self.register_parameter("bias", None)
         self.alpha = 1.0 / math.sqrt(in_features)
 
+    def base_matrices(self):
+        return (self.weight.mT,)
+
     def raw_weight(self) -> torch.Tensor:
-        """Return the matrix including an active low-rank update."""
-        weight = self.weight
-        if has_lora(self):
-            weight = weight + (self.lora_B @ self.lora_A) * _lora_scaling(self)
-        return weight
+        return self.raw_matrices()[0].mT if has_adapter(self) else self.weight
 
     def get_weight(self) -> torch.Tensor:
         """Return the effective output-by-input matrix."""
@@ -277,7 +80,7 @@ class torchLinear(torch.nn.Module):
         return f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}"
 
 
-class mlpLinear(torch.nn.Module):
+class mlpLinear(AdaptableWeights, torch.nn.Module):
     def __init__(
         self,
         in_dim: int,
@@ -302,12 +105,11 @@ class mlpLinear(torch.nn.Module):
         weight, scale = self.weight_and_scale()
         return weight * scale
 
+    def base_matrices(self):
+        return (self.weight,)
+
     def raw_weight(self) -> torch.Tensor:
-        """Return the matrix including an active low-rank update."""
-        weight = self.weight
-        if has_lora(self):
-            weight = weight + (self.lora_A @ self.lora_B) * _lora_scaling(self)
-        return weight
+        return self.raw_matrices()[0] if has_adapter(self) else self.weight
 
     def weight_and_scale(self) -> tuple[torch.Tensor, float]:
         """Return the effective matrix and its constant gain for grouped projections."""
@@ -521,10 +323,7 @@ class ElementEmbedding(e3nnLinear):
         self.path_weight = self.linear.instructions[0].path_weight
 
     def forward(self, node_type: torch.Tensor) -> torch.Tensor:
-        weight = self.weight[0]
-        weight = weight.reshape(self.num_embeddings, self.num_channels)
-        if has_lora(self):
-            weight = weight + _lora_path_delta(self, 0).reshape_as(weight)
+        weight = linear_weights(self)[0]
         output = weight[node_type] * self.path_weight
         if self.bias is not None:
             output = output + self.bias

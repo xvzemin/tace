@@ -30,6 +30,10 @@ from .lit_model import LightningWrapperModel
 
 def check_training_entry(cfg, *, fast):
     """Validate the selected training route before dataset preparation."""
+    if fast and (cfg.get("finetune_from_model") or cfg.get("finetune")):
+        raise ValueError(
+            "Use tace-train for fine-tuning. AtomFuse requires merged weights."
+        )
     if not fast and cfg.get("fast_schedule") is not None:
         raise ValueError("fast_schedule is only supported by tace-fast-train")
     if cfg.get("trainer", {}).get("callbacks"):
@@ -287,6 +291,8 @@ def train(
     fast: bool = False,
 ):
     resolve_precision(cfg, training=True).apply()
+    if fast and hasattr(model, "finetune_config"):
+        raise ValueError("Resume fine-tuning with tace-train, not tace-fast-train.")
     lit_model = module_type(
         cfg,
         model,

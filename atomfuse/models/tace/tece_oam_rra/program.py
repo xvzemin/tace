@@ -17,17 +17,19 @@ def program_parameters(module):
     replacements = {}
     for name in LINEARS:
         linear = getattr(module, name, None)
-        if linear is not None and hasattr(linear, "sigma_reparam"):
+        if linear is not None and (
+            hasattr(linear, "sigma_reparam") or hasattr(linear, "ft_adapters")
+        ):
             replacements.update(
                 (f"{name}.weight.{i}", weight)
-                for i, weight in enumerate(linear.sigma_reparam(linear.weight))
+                for i, weight in enumerate(linear.internal_linear_weights())
             )
     if not replacements:
         return tuple(module.parameters())
     return tuple(
         replacements.get(name, param)
         for name, param in module.named_parameters()
-        if ".sigma_reparam." not in name
+        if ".sigma_reparam." not in name and ".ft_adapters." not in name
     )
 
 
@@ -59,7 +61,7 @@ def metadata(module):
     parameters = [
         (name, p)
         for name, p in module.named_parameters()
-        if ".sigma_reparam." not in name
+        if ".sigma_reparam." not in name and ".ft_adapters." not in name
     ]
     names = tuple(name for name, _ in parameters)
     linears = []

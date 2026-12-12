@@ -211,12 +211,10 @@ class Linear(LinearWeights, torch.nn.Module):
                     "Weights must be provided when internal_weights=False."
                 )
             weight = (
-                self.weight
+                self.internal_linear_weights()
                 if self.internal_weights
                 else features.new_empty(self.weight_shape)
             )
-            if self.internal_weights and hasattr(self, "sigma_reparam"):
-                weight = self.sigma_reparam(self.channel_matrices(weight))
         if self.f_in is None or isinstance(weight, torch.Tensor):
             matrices = weight_matrices(weight, self.weight_shapes)
         elif weight is self.weight:

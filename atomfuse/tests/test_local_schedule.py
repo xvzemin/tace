@@ -680,7 +680,7 @@ def test_nosoc_scalar_spin_frames_and_independent_rotations(
                 mp.setattr(conv.eqx_tp, "degree", 3)
                 assert magnetic_rule(layer, backend="cuda", task="training")[0] is None
             with monkeypatch.context() as mp:
-                mp.setattr(conv, "use_lora", True, raising=False)
+                mp.setattr(conv, "ft_adapters", object(), raising=False)
                 assert magnetic_rule(layer, backend="cuda", task="training")[0] is None
             with conv.linear_up.register_forward_hook(lambda *_: None):
                 assert magnetic_rule(layer, backend="cuda", task="training")[0] is None

@@ -9,7 +9,7 @@ from atomfuse.models.tace.matching import (
     require_native_messages,
 )
 from atomfuse.models.tace.tace_oam_l.convolution import bias_convolution
-from tace.models.linear import has_lora
+from tace.models.linear import has_adapter
 from tace.models.spherical.representation import NodeRepresentation
 from tace.models.spherical.tece_oam_rra import BilinearACE
 
@@ -213,7 +213,7 @@ def validate_representation(rep):
         and not hasattr(rep, "final_norm")
         and not rep.radial_basis.apply_cutoff
         and not rep.radial_basis.scales_conv_weights
-        and not any(has_lora(module) for module in rep.modules())
+        and not any(has_adapter(module) for module in rep.modules())
     ):
         raise ValueError("Expected the released TACE-7M architecture")
     if not plain_element_lookups(rep):
