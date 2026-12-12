@@ -10,25 +10,20 @@ from .element_grouped import grouping
 from .model import _OAMLRepresentation
 from .projection import project
 from .radial import prepare_radial
-from .radial_rows import row_plan, row_project, segment_rows, topology_rows
+from .radial_rows import FrozenRows, row_plan, row_project, segment_rows
 from .tangent import embedding, message, stream_message
 
 
-class RadialTangentRepresentation(_OAMLRepresentation):
-    saved_edge_limit = 0
+class RadialTangentRepresentation(FrozenRows, _OAMLRepresentation):
+    projection_edge_limit = 0
     stream_heads = False
-    group_radial_rows = False
-    fixed_rows = None
 
-    def bind_topology(self, data):
-        """Prepare a frozen edge order for a position and lattice replay."""
-        if self.group_radial_rows:
-            self.fixed_rows = topology_rows(
-                data["edge_index"],
-                data["edge_shifts"],
-                data["node_type"],
-                self.saved_edge_limit,
-            )
+    def prepare_force_tables(self):
+        from .element import OAMLElementLinear
+
+        for module in tuple(self.modules()):
+            if isinstance(module, OAMLElementLinear):
+                module.prepare_force_tables()
 
     @torch.no_grad()
     def prepare_tables(self):
@@ -54,8 +49,8 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         src, dst = index.long().contiguous()
         st, tt = types[src].contiguous(), types[dst].contiguous()
         length = graph.edge_length
-        reuse_projection = self.saved_edge_limit and (
-            not self.stream_heads or length.shape[0] <= self.saved_edge_limit
+        reuse_projection = self.projection_edge_limit and (
+            not self.stream_heads or length.shape[0] <= self.projection_edge_limit
         )
         if length.dtype != torch.float64:
             raise ValueError("Radial-tangent OAM-L requires FP64 edge geometry.")
@@ -63,14 +58,16 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         if (
             rows is None
             and self.group_radial_rows
-            and self.saved_edge_limit
+            and self.projection_edge_limit
             and (
                 reuse_projection
-                or (not graph.lmp and length.size(0) <= 2 * self.saved_edge_limit)
+                or (not graph.lmp and length.size(0) <= 2 * self.projection_edge_limit)
             )
         ):
             if graph.lmp:
-                rows = list(row_plan(length.detach(), st, tt, self.saved_edge_limit))
+                rows = list(
+                    row_plan(length.detach(), st, tt, self.projection_edge_limit)
+                )
             else:
                 rows = list(
                     segment_rows(
@@ -80,7 +77,7 @@ class RadialTangentRepresentation(_OAMLRepresentation):
                         src,
                         dst,
                         types.size(0),
-                        self.saved_edge_limit,
+                        self.projection_edge_limit,
                     )
                 )
         basis = self.radial_basis.radial_fn
@@ -119,10 +116,10 @@ class RadialTangentRepresentation(_OAMLRepresentation):
                 *inter.radial_eps,
                 compact_metadata(conv.eqx_tp.kernel_metadata),
             )
-            if i and rows is not None:
-                z, d = row_project(*operands, self.saved_edge_limit, rows)[:2]
+            if rows is not None and (i or not graph.lmp):
+                z, d = row_project(*operands, self.projection_edge_limit, rows)[:2]
             elif i and reuse_projection:
-                z, d = project(*operands, self.saved_edge_limit)[:2]
+                z, d = project(*operands, self.projection_edge_limit)[:2]
             else:
                 z, d = (
                     stream_message

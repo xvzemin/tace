@@ -158,12 +158,48 @@ class FrozenBilinearProduct(torch.nn.Module):
             total_bias[:, product.linear._0e_slices[0]] += product.linear.bias.detach()
         self.register_buffer("bias", total_bias)
 
-    def forward(self, node_feats, node_type, sc, batch):
-        x, y, gates = BilinearMoEACE._linear_up_features(self, node_feats)
-        out = self.first(x, self.coefficient0, node_type)
-        out = (
-            out
-            + self.second(x, y, gates, self.coefficient1, node_type)
-            + self.bias[node_type]
+    def prepare_force_tables(self):
+        from ..tace_oam_7m.product import angular_plan
+        from ..tace_oam_l.element import frozen_plan, transpose_table
+
+        self.angular_plan = angular_plan(self.second.tensor_products[0])
+        self.first_plan = frozen_plan(self.first)
+        self.second_plan = frozen_plan(self.second.coefficients)
+        self.register_buffer(
+            "first_transpose",
+            transpose_table(self.coefficient0, self.first_plan[-1]),
+            persistent=False,
         )
-        return self.merge(out, sc)
+        self.register_buffer(
+            "second_transpose",
+            transpose_table(self.coefficient1, self.second_plan[-1]),
+            persistent=False,
+        )
+
+    def forward(self, node_feats, node_type, sc, batch, groups=None):
+        x, y, gates = BilinearMoEACE._linear_up_features(self, node_feats)
+        if groups is None:
+            first = self.first(x, self.coefficient0, node_type)
+            second = self.second(x, y, gates, self.coefficient1, node_type)
+        else:
+            from ..tace_oam_7m.product import angular
+            from ..tace_oam_l.element import FrozenMap
+
+            z = angular(x, y, gates, self.angular_plan, self.second_plan[2])
+            first = FrozenMap.apply(
+                x,
+                self.coefficient0,
+                node_type,
+                self.first_plan,
+                *groups,
+                self.first_transpose,
+            )
+            second = FrozenMap.apply(
+                z,
+                self.coefficient1,
+                node_type,
+                self.second_plan,
+                *groups,
+                self.second_transpose,
+            )
+        return self.merge(first + second + self.bias[node_type], sc)

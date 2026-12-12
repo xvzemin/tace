@@ -77,7 +77,30 @@ def transpose_table(table, blocks):
     )
 
 
-class _FrozenMap(torch.autograd.Function):
+def frozen_plan(linear):
+    rev = tuple(
+        (sy, sw, sx, co, ci, dim, scale)
+        for sx, sw, sy, ci, co, dim, scale in linear.paths
+    )
+    return (
+        linear.metadata,
+        repr(
+            (
+                linear.output_dim,
+                linear.input_dim,
+                linear.weight_numel,
+                1,
+                rev,
+                linear.layout,
+            )
+        ),
+        linear.input_dim,
+        linear.output_dim,
+        tuple((sw, ci, co) for _, sw, _, ci, co, _, _ in linear.paths),
+    )
+
+
+class FrozenMap(torch.autograd.Function):
     """Apply the transposed per-species matrix as a coalesced forward GEMV.
 
     Unlike a training VJP, the input-only transpose need not retain any primal
@@ -140,26 +163,7 @@ class OAMLElementLinear(e3nnElementLinear):
             and bool(self._0e_slices)
             and (self._0e_slices[-1].stop == self.bias.numel() // self.num_elements)
         )
-        rev = tuple(
-            (sy, sw, sx, co, ci, dim, scale)
-            for sx, sw, sy, ci, co, dim, scale in linear.paths
-        )
-        self.frozen_plan = (
-            linear.metadata,
-            repr(
-                (
-                    linear.output_dim,
-                    linear.input_dim,
-                    linear.weight_numel,
-                    1,
-                    rev,
-                    linear.layout,
-                )
-            ),
-            linear.input_dim,
-            linear.output_dim,
-            tuple((sw, ci, co) for _, sw, _, ci, co, _, _ in linear.paths),
-        )
+        self.frozen_plan = frozen_plan(linear)
 
     def forward(self, x, node_type, groups=None):
         trainable = any(weight.requires_grad for weight in self.weight)
@@ -182,7 +186,7 @@ class OAMLElementLinear(e3nnElementLinear):
             if hasattr(self, "force_tables")
             else (flat_weights(linear_weights(self), self.weight_shapes, x), None)
         )
-        out = _FrozenMap.apply(
+        out = FrozenMap.apply(
             x, weight, node_type, self.frozen_plan, rows, owners, transpose
         )
         if self.bias is not None:

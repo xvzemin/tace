@@ -384,18 +384,14 @@ def _tangent_from_frozen(base, *, save_projection=False, keep_base=False):
     rep.__class__ = RadialTangentRepresentation
     rep.prepare_tables()
     rep.stream_heads = not save_projection
-    rep.saved_edge_limit = (
+    rep.projection_edge_limit = (
         edge_limit(rep, next(model.parameters()).device) if save_projection else 0
     )
     rep.group_radial_rows = save_projection and supports_row_plan(
         embedding_weight.device
     )
     if save_projection:
-        from .element import OAMLElementLinear
-
-        for module in tuple(rep.modules()):
-            if isinstance(module, OAMLElementLinear):
-                module.prepare_force_tables()
+        rep.prepare_force_tables()
     from .product_kernels import square_metadata
 
     for product in rep.products:

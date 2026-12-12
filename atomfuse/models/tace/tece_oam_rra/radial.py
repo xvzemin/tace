@@ -12,12 +12,13 @@ from atomfuse.models.tace.tace_oam_7m.model import (
     radial_parameters,
     update_node,
 )
+from atomfuse.models.tace.tace_oam_l.radial_rows import FrozenRows
 from equivariantx.utils.autograd import forward_ad_active
 from tace.models.lammps import AOTI_LAMMPS_GHOST_EXCHANGE
 from tace.models.spherical.representation import NodeRepresentation
 
 
-class RRARepresentation(NodeRepresentation):
+class RRARepresentation(FrozenRows, NodeRepresentation):
     """Project the alternating CG and rotary radial heads in one matrix product."""
 
     @staticmethod
@@ -62,6 +63,37 @@ class RRARepresentation(NodeRepresentation):
                 radial.append(radial_parameters(inter, update))
         return radial
 
+    def tangent_parameters(self, heads):
+        mlps = [inter.edge_info.mlp for inter in self.interactions]
+        density = [
+            inter.scatter_norm.edge_density.mlp for inter in self.interactions[::2]
+        ]
+        norms = [
+            a
+            for i, d in enumerate(density)
+            for a in (mlps[2 * i][1], d[1], mlps[2 * i + 1][1])
+        ]
+        return [
+            torch.cat([v[0] for v in heads], 1),
+            *(
+                torch.stack(
+                    [
+                        torch.cat((a[j], b[j]), -1)
+                        for a, b in zip(heads[::2], heads[1::2])
+                    ]
+                )
+                for j in range(1, 4)
+            ),
+            torch.cat([a.weight for a in norms]),
+            torch.cat([a.bias for a in norms]),
+            torch.stack([m[3].get_weight() for m in mlps]),
+            torch.stack([m[3].bias for m in mlps]),
+            torch.stack([m[4].weight for m in mlps]),
+            torch.stack([m[4].bias for m in mlps]),
+            torch.stack([d[-1].get_weight() for d in density]),
+            torch.stack([d[-1].bias for d in density]),
+        ]
+
     def forward(self, data, graph):
         if (
             (not self.training and not hasattr(self, "radial_pack"))
@@ -79,21 +111,41 @@ class RRARepresentation(NodeRepresentation):
             graph.edge_length, types, index, self.atomic_numbers
         )
         basis, cut = basis.to(self.model_dtype), cut.to(self.model_dtype)
-        feat = self.edge_embedding(None, types, basis, index, cut)
         attrs = self.o3_angular_basis(
             graph.edge_vector / graph.edge_length.clamp_min(1e-12)
         ).to(self.model_dtype)
         matrix = self.o2_angular_basis.forward_packed(graph.edge_vector).to(
             self.model_dtype
         )
-        src, dst = types[index[0]], types[index[1]]
-        if hasattr(self, "radial_pack") and not self.training:
-            heads = apply_radial_heads(
-                feat, self.radial_pack(), src, dst, self.head_widths
-            )
-        else:
-            heads = project_radial_heads(feat, self.radial_heads(), src, dst)
         angular = attrs * cut
+        rows = (
+            None
+            if graph.lmp or self.training
+            else self.radial_rows(graph.edge_length, types, index)
+        )
+        groups = None
+        if rows is not None:
+            from ..tace_oam_7m.frozen import grouped_radial, projected_message
+            from ..tace_oam_7m.tangent import distance_inputs
+            from ..tace_oam_l.element_grouped import grouping
+
+            groups = grouping(types, self.num_elements)
+            r = graph.edge_length
+            f, dt = distance_inputs(self, r, self.distance_matrix)
+            geometry = grouped_radial(
+                self, angular, r, f, dt, cut, types, index, rows, self.tangent_pack()
+            )
+            heads = geometry[2]
+            delta = (r - r.detach()).to(heads.dtype)
+        else:
+            feat = self.edge_embedding(None, types, basis, index, cut)
+            src, dst = types[index[0]], types[index[1]]
+            if hasattr(self, "radial_pack") and not self.training:
+                heads = apply_radial_heads(
+                    feat, self.radial_pack(), src, dst, self.head_widths
+                )
+            else:
+                heads = project_radial_heads(feat, self.radial_heads(), src, dst)
         features = F.embedding(
             types, self.interactions[0].linear_up(self.node_embedding.embedding.weight)
         )
@@ -113,6 +165,15 @@ class RRARepresentation(NodeRepresentation):
                     features = inter.handle_lammps(
                         features, graph.lmp_data, graph.lmp_natoms, i
                     )
+            if i % 2:
+                layers = inter.edge_info.mlp
+                if rows is not None:
+                    h = h.index_select(0, rows[1]) + delta * geometry[4][
+                        i
+                    ].index_select(0, rows[1])
+                else:
+                    for j in range(1, len(layers) - 1):
+                        h = layers[j](h)
             if (
                 i % 2
                 and streamed
@@ -120,9 +181,6 @@ class RRARepresentation(NodeRepresentation):
             ):
                 from .interaction import stream
 
-                layers = inter.edge_info.mlp
-                for j in range(1, len(layers) - 1):
-                    h = layers[j](h)
                 msg = stream(
                     inter.rejector,
                     features,
@@ -137,8 +195,7 @@ class RRARepresentation(NodeRepresentation):
                 )
                 msg = inter.linear_down(msg[:n] if graph.lmp else msg)
             elif i % 2:
-                for j in range(1, len(inter.edge_info.mlp)):
-                    h = inter.edge_info.mlp[j](h)
+                h = layers[-1](h)
                 msg = inter._compute_messages(
                     features,
                     types,
@@ -153,10 +210,12 @@ class RRARepresentation(NodeRepresentation):
                     projected_weights=h,
                 )
                 msg = inter.linear_down(msg[:n] if graph.lmp else msg)
+            elif rows is not None:
+                msg = projected_message(inter, features, geometry, index, n, i, i // 2)
             else:
                 hidden, den = radial_activations(inter, h)
                 msg = message(inter, features, angular, hidden, den, cut, index, n)
-            x = update_node(inter, product, msg, x, local_types, data["batch"])
+            x = update_node(inter, product, msg, x, local_types, data["batch"], groups)
             if i == len(self.interactions) - 1 and hasattr(self, "final_norm"):
                 x = self.final_norm(x)
             descriptors.append(x)

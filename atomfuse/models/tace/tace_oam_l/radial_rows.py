@@ -1,4 +1,4 @@
-"""Exact radial-row reuse for single-rank frozen OAM-L force graphs."""
+"""Shared radial rows and incoming CG segments for frozen TACE force graphs."""
 
 import torch
 
@@ -17,6 +17,48 @@ from .tangent_kernels import adjoint_plan, heads, image_plan
 
 MIN_SEGMENT_EDGES = 16_384
 MIN_IMAGE_ADJOINT_EDGES = 30_000
+
+
+class FrozenRows:
+    """Reuse the edge order only while species and periodic topology are fixed."""
+
+    group_radial_rows = False
+    fixed_rows = None
+    min_radial_edges = MIN_SEGMENT_EDGES
+
+    def bind_topology(self, data):
+        if self.group_radial_rows:
+            self.fixed_rows = topology_rows(
+                data["edge_index"],
+                data["edge_shifts"],
+                data["node_type"],
+                self.projection_edge_limit,
+            )
+
+    def radial_rows(self, length, types, index):
+        if not self.group_radial_rows or length.dtype != torch.float64:
+            return None
+        if self.fixed_rows is not None:
+            return self.fixed_rows
+        n = length.size(0)
+        if (
+            isinstance(n, int)
+            and not self.min_radial_edges <= n <= self.projection_edge_limit
+        ):
+            return None
+        src, dst = index.long().contiguous()
+        return list(
+            segment_rows(
+                length.detach(),
+                types[src].long(),
+                types[dst].long(),
+                src,
+                dst,
+                types.size(0),
+                self.projection_edge_limit,
+                self.min_radial_edges,
+            )
+        )
 
 
 def tile_size(n):
@@ -109,10 +151,20 @@ def segment_rows(
     dst: torch.Tensor,
     nodes: int,
     limit: int,
+    dense_min: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Plan the deep interactions once for the current geometry."""
     n = src.numel()
     capture = torch.cuda.is_current_stream_capturing()
+    if dense_min and not dense_min <= n <= limit:
+        ids = torch.arange(n, device=r.device)
+        return (
+            ids,
+            ids.clone(),
+            ids[:0].clone(),
+            st.new_empty(0, dtype=torch.int32),
+            st.new_empty((0, 0), dtype=torch.int32),
+        )
     rows = (
         unique_rows(r, st, tt)
         if not capture and MIN_SEGMENT_EDGES <= n <= 2 * limit
@@ -140,12 +192,12 @@ def segment_rows(
 
 
 @segment_rows.register_fake
-def segment_shapes(r, st, tt, src, dst, nodes, limit):
+def segment_shapes(r, st, tt, src, dst, nodes, limit, dense_min=0):
     size = torch.library.get_ctx().new_dynamic_size
     edges = size()
     return (
         st.new_empty(size()),
-        st.new_empty(edges),
+        st.new_empty(src.size(0) if dense_min else edges),
         st.new_empty(edges),
         st.new_empty(size(), dtype=torch.int32),
         st.new_empty((size(), size(max=2)), dtype=torch.int32),
@@ -194,6 +246,36 @@ def plan_shapes(r, st, tt, limit):
     )
 
 
+def segment_forward(meta, src, x, y, w, shape, rows):
+    inverse, order, offsets, owners = rows
+    if owners.size(1):
+        # Replays use a fixed row count even if the input topology changes.
+        segment_plan(
+            meta, (x.size(1), w.size(1), y.size(1), shape.size(1)), 0, x.device
+        )
+    z = x.new_zeros(shape.shape) if owners.size(1) else x.new_empty(shape.shape)
+    contract_segments(meta, src, x, y, w, z, inverse, order, offsets, owners)
+    return z
+
+
+def segment_backward(meta, src, dst, x, y, cache, g, dx, dy, dr, dot, rows):
+    inverse, order, offsets, owners = rows
+    dims = x.size(1), cache.size(1), y.size(1), g.size(1)
+    if owners.size(1) == 2 and len(src) >= MIN_IMAGE_ADJOINT_EDGES:
+        adjoint_plan(meta, dims, x.device, True, True, paired=True, ordered=True)
+        plan = image_plan(meta, dims, x.device)
+        a, b, n = owners, offsets, len(owners)
+    else:
+        plan = adjoint_plan(meta, dims, x.device, True, True, paired=True, ordered=True)
+        a, b, n = src, dst, len(src)
+    args = [v.data_ptr() for v in (x, y, cache, g, dx, dy, dr, a, b)]
+    args.extend((n, dot.data_ptr(), inverse.data_ptr(), order.data_ptr()))
+    runtime().launch(
+        [(k, args, (n + 3) // 4, warps, 128, 0) for k, warps in plan],
+        torch.cuda.current_stream(x.device).cuda_stream,
+    )
+
+
 @torch.library.custom_op(
     "eqx_oam_l_rows::project", mutates_args=(), device_types="cuda"
 )
@@ -225,13 +307,7 @@ def row_project(
     w = x.new_empty((padded_rows(len(h)), p.projection.size(1)))[: len(h)]
     torch.addmm(p.projection_bias, h, p.projection, out=w)
     if len(rows) == 5:
-        if rows[-1].size(1):
-            # Replays use a fixed row count even if the input topology changes.
-            segment_plan(
-                meta, (x.size(1), w.size(1), y.size(1), shape.size(1)), 0, x.device
-            )
-        z = x.new_zeros(shape.shape) if rows[-1].size(1) else x.new_empty(shape.shape)
-        contract_segments(meta, src, x, y, w, z, inverse, *rows[2:])
+        z = segment_forward(meta, src, x, y, w, shape, rows[1:])
         return z, d[inverse], w
     z = x.new_zeros(shape.shape)
     contract_direct(
@@ -304,22 +380,8 @@ def row_vjp(
     g = g.contiguous()
     dims = x.size(1), cache.size(1), y.size(1), g.size(1)
     if len(rows) == 5:
-        owners = rows[-1]
-        if owners.size(1) == 2 and len(src) >= MIN_IMAGE_ADJOINT_EDGES:
-            adjoint_plan(meta, dims, x.device, True, True, paired=True, ordered=True)
-            plan = image_plan(meta, dims, x.device)
-            a, b, n = owners, offsets, len(owners)
-        else:
-            plan = adjoint_plan(
-                meta, dims, x.device, True, True, paired=True, ordered=True
-            )
-            a, b, n = src, dst, len(src)
-        dot = dh @ p.projection
-        args = [v.data_ptr() for v in (x, y, cache, g, dx, dy, dr, a, b)]
-        args.extend((n, dot.data_ptr(), inverse.data_ptr(), order.data_ptr()))
-        runtime().launch(
-            [(k, args, (n + 3) // 4, warps, 128, 0) for k, warps in plan],
-            torch.cuda.current_stream(x.device).cuda_stream,
+        segment_backward(
+            meta, src, dst, x, y, cache, g, dx, dy, dr, dh @ p.projection, rows[1:]
         )
         return dx, dy, dr.to(r.dtype)
     plan = adjoint_plan(meta, dims, x.device, True, True, paired=True, row_tiles=True)

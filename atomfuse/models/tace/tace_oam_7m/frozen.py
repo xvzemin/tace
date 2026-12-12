@@ -5,6 +5,7 @@ import torch
 from equivariantx.utils.metadata import compact_metadata
 from tace.models.spherical.tece_oam_rra import BilinearACE
 
+from ..tace_oam_l.radial_rows import FrozenRows
 from .model import SevenRepresentation
 from .product import angular, angular_plan, matrix_blocks
 from .radial_batch import batch_radial
@@ -92,9 +93,10 @@ class SevenDistanceTangent(SevenRepresentation):
         )
 
 
-class BatchedSeven(SevenDistanceTangent):
+class BatchedSeven(FrozenRows, SevenDistanceTangent):
     """Evaluate all five frozen radial heads together before message passing."""
 
+    min_radial_edges = 98_304
     save_projection = False
     reciprocal = False
     projection_edge_limit = None
@@ -123,40 +125,75 @@ class BatchedSeven(SevenDistanceTangent):
             h, d, dh, dd, inverse = reciprocal_heads(
                 f, dt, index[0], index[1], types, p, layer[1].eps, layer[4].eps
             )
-            return y, r, h, d, dh, dd, cut, inverse
+            return y, r, h, d, dh, dd, cut, (inverse,)
+        rows = self.radial_rows(r, types, index)
+        if rows is not None:
+            return grouped_radial(self, y, r, f, dt, cut, types, index, rows, p)
         h, d, dh, dd = batch_radial(
             f, dt, types[index[0]], types[index[1]], p, layer[1].eps, layer[4].eps
         )
-        return y, r, h, d, dh, dd, cut
+        return y, r, h, d, dh, dd, cut, None
 
     def edge_message(self, inter, edge, features, geometry, index, n, src, dst):
-        y, r, h, d, dh, dd, cut = geometry[:7]
-        i = inter.layer
-        d = d[i] + (r - r.detach()).to(d.dtype) * dd[i]
-        c = inter.rejector
-        x = c.reshape_in(features).contiguous()
-        w = inter.edge_info.mlp[-1]
-        args = (
-            x,
-            y.contiguous(),
-            r,
-            h[i],
-            dh[i],
-            index[0].contiguous(),
-            index[1].contiguous(),
-            x.new_empty(1).expand(n, c.eqx_tp.output_dim),
-            w.get_weight().contiguous(),
-            w.bias.contiguous(),
-            compact_metadata(c.eqx_tp.kernel_metadata),
+        save = self.save_projection and (
+            self.projection_edge_limit is None
+            or index.size(1) <= self.projection_edge_limit
         )
-        if self.reciprocal:
-            z = reciprocal_projection(*args[:-1], geometry[7], args[-1])[0]
-        else:
-            save = self.save_projection and (
-                self.projection_edge_limit is None
-                or r.size(0) <= self.projection_edge_limit
-            )
-            z = projected(*args)[0] if save else encoded(*args)
-        norm = inter.scatter_norm
-        denom = d.new_zeros((n, 1)).index_add_(0, index[1], d * cut)
-        return inter.linear_down(c.reshape_out(z)) / (norm.alpha + norm.beta * denom)
+        return projected_message(
+            inter, features, geometry, index, n, inter.layer, inter.layer, save
+        )
+
+
+def grouped_radial(rep, y, r, f, dt, cut, types, index, rows, params):
+    reps, inverse = rows[:2]
+    layer = rep.interactions[0].edge_info.mlp
+    src, dst = index[:, reps]
+    h, d, dh, dd = batch_radial(
+        f[reps],
+        dt[reps],
+        types[src].long(),
+        types[dst].long(),
+        params,
+        layer[1].eps,
+        layer[4].eps,
+    )
+    return (
+        y,
+        r,
+        h,
+        d.index_select(1, inverse),
+        dh,
+        dd.index_select(1, inverse),
+        cut,
+        rows[1:],
+    )
+
+
+def projected_message(inter, features, geometry, index, n, i, j, save=True):
+    y, r, h, d, dh, dd, cut, rows = geometry
+    d = d[j] + (r - r.detach()).to(d.dtype) * dd[j]
+    c = inter.rejector
+    x = c.reshape_in(features).contiguous()
+    w = inter.edge_info.mlp[-1]
+    args = (
+        x,
+        y.contiguous(),
+        r,
+        h[i],
+        dh[i],
+        index[0].long().contiguous(),
+        index[1].long().contiguous(),
+        x.new_empty(1).expand(n, c.eqx_tp.output_dim),
+        w.get_weight().contiguous(),
+        w.bias.contiguous(),
+        compact_metadata(c.eqx_tp.kernel_metadata),
+    )
+    if rows is not None and len(rows) == 1:
+        z = reciprocal_projection(*args[:-1], rows[0], args[-1])[0]
+    elif rows is not None:
+        z = encoded(*args, *rows)
+    else:
+        z = projected(*args)[0] if save else encoded(*args)
+    norm = inter.scatter_norm
+    denom = d.new_zeros((n, 1)).index_add_(0, index[1], d * cut)
+    return inter.linear_down(c.reshape_out(z)) / (norm.alpha + norm.beta * denom)

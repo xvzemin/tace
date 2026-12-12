@@ -1,4 +1,4 @@
-"""Tile the five frozen distance heads as a single batched matrix program."""
+"""Tile the frozen CG and rotary distance heads as a single batched matrix program."""
 
 from functools import lru_cache
 
@@ -8,19 +8,22 @@ from equivariantx.ops.common.cuda.pointwise import launch
 
 
 @lru_cache(maxsize=4)
-def kernel(first, eps):
+def kernel(first, eps, layers, densities):
+    # One density head follows each CG head. TECE adds one rotary head per pair.
+    stride = 1 + layers // densities
+    width = 64 * stride
     bias = (
-        "float av0=bias[l*128+ch],av1=bias[l*128+ch+32];"
+        f"float av0=bias[l*{width}+ch],av1=bias[l*{width}+ch+32];"
         if first
         else "float av0=bias[l*64+ch],av1=bias[l*64+ch+32];"
     )
     ind = (
-        "I xi=i*640+l*128+ch, xd=xi+rows*640; I p=l*128+ch;"
+        f"I p=l*{width}+ch, xi=i*{width * densities}+p, xd=xi+rows*{width * densities};"
         if first
         else "I xi=(l*rows*2+i)*64+ch,xd=xi+rows*64;I p=l*64+ch;"
     )
     if first:
-        src = "((x[xi]+av0)+dst[(l*nt+t[i])*128+ch])+src[(l*nt+s[i])*128+ch]"
+        src = f"((x[xi]+av0)+dst[(l*nt+t[i])*{width}+ch])+src[(l*nt+s[i])*{width}+ch]"
         src2 = (
             src.replace("xi]", "xi+32]").replace("av0", "av1").replace("ch]", "ch+32]")
         )
@@ -39,16 +42,16 @@ def kernel(first, eps):
     float db=(v-mean-b*cov)*inv*gain[p+32]*sb*(1.f+zb*(1.f-sb));
     """
     if first:
-        ids = (
-            "I block=warp/2,i=block%rows,l=block/rows;int half=warp%2,ch=lane+half*64;"
-        )
+        ids = f"""I block=warp/{stride},i=block%rows,l=block/rows;
+        int head=warp%{stride},ch=lane+head*64;
+        I layer=l*{stride - 1}+(head==2);"""
         end = """
-        if(half){
+        if(head==1){
           float raw=sum(ha*dw[l*64+lane]+hb*dw[l*64+lane+32])+dbias[l];
           float dot=sum(da*dw[l*64+lane]+db*dw[l*64+lane+32]);
           if(!lane){float d=tanhf(raw*raw); D[l*total+offset+i]=d; DD[l*total+offset+i]=dot*(2.f*raw)*(1.f-d*d);}
         }else{
-          I k=(l*2*rows+i)*64+lane;
+          I k=(layer*2*rows+i)*64+lane;
           stage[k]=ha;stage[k+32]=hb;stage[k+rows*64]=da;stage[k+rows*64+32]=db;
         }"""
     else:
@@ -67,7 +70,7 @@ def kernel(first, eps):
       float* stage,float* H,float* DH,float* D,float* DD,I rows,I total,I offset,I nt){
       int lane=threadIdx.x%32;
       for(I warp=(I(blockIdx.x)*blockDim.x+threadIdx.x)/32;warp<rows*"""
-        + str(10 if first else 5)
+        + str(layers + densities if first else layers)
         + """;
           warp+=I(gridDim.x)*blockDim.x/32){"""
         + ids
@@ -90,32 +93,34 @@ def batch_radial(
     eps2: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     w, src, dst, bias, g1, b1, w2, b2, g2, s2, dw, db = p
-    n = len(f)
-    h, dh = (f.new_empty((5, n, 64)) for _ in range(2))
-    d, dd = (f.new_empty((5, n, 1)) for _ in range(2))
+    n, layers, densities = len(f), len(w2), len(dw)
+    h, dh = (f.new_empty((layers, n, 64)) for _ in range(2))
+    d, dd = (f.new_empty((densities, n, 1)) for _ in range(2))
     for lo in range(0, n, 16384):
         sl = slice(lo, lo + 16384)
         r = len(f[sl])
         pre = torch.cat((f[sl], df[sl]), 0) @ w
-        buf = f.new_empty((5, 2 * r, 64))
+        buf = f.new_empty((layers, 2 * r, 64))
         outputs = (buf, h, dh, d, dd)
         extra = (r, n, lo, src.shape[1])
         launch(
-            kernel(True, eps1),
+            kernel(True, eps1, layers, densities),
             (pre, s[sl], t[sl], src, dst, bias, g1, b1, dw, db, *outputs),
             extra,
-            r * 320,
+            r * 32 * (layers + densities),
         )
         mid = torch.bmm(buf, w2)
         launch(
-            kernel(False, eps2),
+            kernel(False, eps2, layers, densities),
             (mid, s[sl], t[sl], src, dst, b2, g2, s2, dw, db, *outputs),
             extra,
-            r * 160,
+            r * 32 * layers,
         )
     return h, d, dh, dd
 
 
 @batch_radial.register_fake
 def fake_batch(f, df, s, t, p, eps1, eps2):
-    return tuple(f.new_empty((5, f.size(0), k)) for k in (64, 1, 64, 1))
+    return tuple(
+        f.new_empty((p[j].size(0), f.size(0), k)) for j, k in ((6, 64), (10, 1)) * 2
+    )

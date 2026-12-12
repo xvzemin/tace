@@ -80,10 +80,15 @@ fidelity, neighbor indices or periodic image shifts change.
    evaluate = calc.model.fixed_topology(graph)
    results = evaluate(graph["positions"], graph["lattice"])
 
-On SM 12.0, frozen TACE-OAM-L groups incoming messages by destination
-or ordered site pair. Each image retains its own coordinate derivative.
-Set ``TACE_MEMORY_FIRST=1`` before creating the calculator to keep the
-streaming schedule for large graphs.
+On SM 12.0, frozen TACE-OAM-7M, TACE-OAM-L and TECE-OAM-RRA-1.0 can
+group incoming CG messages by destination or ordered site pair. Equal
+distances share radial rows only for identical ordered species. Each
+periodic image keeps its own coordinate derivative. Fixed-topology replay
+reuses the edge order and same-species reverse pairs, not the distances.
+TECE retains separate rotary attention scores for every directed edge.
+
+Set ``TACE_MEMORY_FIRST=1`` before creating the calculator or exporting a
+package to skip this schedule and its additional projection caches.
 
 Export a conservative inference package
 ---------------------------------------

@@ -216,21 +216,27 @@ def tangent_embedding(rep):
     if weight is None:
         return None
     for inter in rep.interactions:
-        m, d = inter.edge_info.mlp, inter.scatter_norm.edge_density.mlp
+        m = inter.edge_info.mlp
+        norms, activations, linears = [m[1], m[4]], [m[2], m[5]], [m[3]]
+        if hasattr(inter.scatter_norm, "edge_density"):
+            d = inter.scatter_norm.edge_density.mlp
+            norms.append(d[1])
+            activations.append(d[2])
+            linears.append(d[-1])
         if not (
-            all(type(act) is torch.nn.SiLU for act in (m[2], d[2], m[5]))
+            all(type(act) is torch.nn.SiLU for act in activations)
             and all(
                 type(norm) is torch.nn.LayerNorm
                 and norm.normalized_shape == (64,)
                 and norm.weight is not None
                 and norm.bias is not None
-                for norm in (m[1], d[1], m[4])
+                for norm in norms
             )
             and all(
                 type(affine) is mlpLinear and affine.bias is not None
-                for affine in (m[3], d[-1])
+                for affine in linears
             )
-            and m[1].eps == d[1].eps
+            and (len(norms) == 2 or norms[0].eps == norms[2].eps)
         ):
             return None
     return weight
@@ -284,12 +290,28 @@ def encoded(
     w: torch.Tensor,
     b: torch.Tensor,
     meta: str,
+    inverse: torch.Tensor | None = None,
+    order: torch.Tensor | None = None,
+    offsets: torch.Tensor | None = None,
+    owners: torch.Tensor | None = None,
 ) -> torch.Tensor:
+    if order is not None and order.numel():
+        from ..tace_oam_l.radial_rows import segment_forward
+
+        return segment_forward(
+            meta,
+            src,
+            x,
+            y,
+            torch.addmm(b, h, w),
+            shape,
+            (inverse, order, offsets, owners),
+        )
     return _affine(x, y, h, w, b, src, dst, shape, meta)
 
 
 @encoded.register_fake
-def fake_encoded(x, y, r, h, dh, src, dst, shape, w, b, meta):
+def fake_encoded(x, y, r, h, dh, src, dst, shape, w, b, meta, *rows):
     return x.new_empty(shape.shape)
 
 
@@ -308,7 +330,31 @@ def encoded_vjp(
     w: torch.Tensor,
     b: torch.Tensor,
     meta: str,
+    inverse: torch.Tensor | None = None,
+    order: torch.Tensor | None = None,
+    offsets: torch.Tensor | None = None,
+    owners: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    if order is not None and order.numel():
+        from ..tace_oam_l.radial_rows import segment_backward
+
+        dx, dy, dr = torch.zeros_like(x), torch.zeros_like(y), x.new_zeros((len(y), 1))
+        # Regenerate the wide projection for one layer, retaining only the 64-channel heads.
+        segment_backward(
+            meta,
+            src,
+            dst,
+            x,
+            y,
+            torch.addmm(b, h, w),
+            g.contiguous(),
+            dx,
+            dy,
+            dr,
+            dh @ w,
+            (inverse, order, offsets, owners),
+        )
+        return dx, dy, dr.to(r.dtype)
     return projection_adjoint(x, y, r, h, dh, src, dst, g, w, b, meta)
 
 
@@ -335,19 +381,19 @@ def projection_adjoint(x, y, r, h, dh, src, dst, g, w, b, meta, coeff=None):
 
 
 @encoded_vjp.register_fake
-def fake_encoded_vjp(x, y, r, h, dh, src, dst, g, w, b, meta):
+def fake_encoded_vjp(x, y, r, h, dh, src, dst, g, w, b, meta, *rows):
     return torch.empty_like(x), torch.empty_like(y), torch.empty_like(r)
 
 
 def encoded_setup(ctx, inputs, output):
-    x, y, r, h, dh, src, dst, _, w, b, ctx.meta = inputs
-    ctx.save_for_backward(x, y, r, h, dh, src, dst, w, b)
+    x, y, r, h, dh, src, dst, _, w, b, ctx.meta, *rows = inputs
+    ctx.save_for_backward(x, y, r, h, dh, src, dst, w, b, *rows)
 
 
 def encoded_reverse(ctx, g):
-    x, y, r, h, dh, src, dst, w, b = ctx.saved_tensors
-    dx, dy, dr = encoded_vjp(x, y, r, h, dh, src, dst, g, w, b, ctx.meta)
-    return dx, dy, dr, None, None, None, None, None, None, None, None
+    x, y, r, h, dh, src, dst, w, b, *rows = ctx.saved_tensors
+    dx, dy, dr = encoded_vjp(x, y, r, h, dh, src, dst, g, w, b, ctx.meta, *rows)
+    return (dx, dy, dr) + (None,) * 12
 
 
 encoded.register_autograd(encoded_reverse, setup_context=encoded_setup)

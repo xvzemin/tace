@@ -119,7 +119,7 @@ def message(inter, features, attrs, h, density, cutoff, index, count):
     return inter.linear_down(out) / (norm.alpha + norm.beta * denom)
 
 
-def update_node(inter, product, message, previous, types, batch):
+def update_node(inter, product, message, previous, types, batch, groups=None):
     m = inter.linear_nonlinearity(inter.nonlinearity(message))
     sc = None
     if previous is not None:
@@ -128,6 +128,8 @@ def update_node(inter, product, message, previous, types, batch):
         m = inter.merge(m, inter.resnetBA(previous))
         sc = inter.resnetAB(m)
         m = inter.norm2(m)
+    if groups is not None:
+        return product(m, types, sc, batch, groups)
     return product(m, types, sc, batch)
 
 
