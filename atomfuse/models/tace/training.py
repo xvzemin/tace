@@ -38,7 +38,6 @@ def _magnetic_bucket_stages(rep):
         and not rep.reciprocal_radial
         and not rep.use_magnetic_wigner6j
         and rep.use_magnetic_edge_attrs
-        and rep.magnetic_edge_updates is None
         and type(rep.o2_angular_basis) is WignerD
         and rep.o2_angular_basis.backend == "torch"
         and canonical_component_harmonics(rep.o3_angular_basis, 2)
@@ -57,7 +56,6 @@ def _magnetic_bucket_stages(rep):
         and type(basis.magnetic_edge_tensor_product) is UuuTensorProduct
         and type(basis.magnetic_edge_tensor_product.tp)
         in (o3.TensorProduct, EqxTensorProduct)
-        and rep.node_updates is None
         and all(
             type(m) is O2MagneticInteraction
             and type(m.rejector) is _MagneticUvFrames

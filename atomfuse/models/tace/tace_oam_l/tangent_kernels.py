@@ -5,6 +5,8 @@ from functools import lru_cache
 
 import torch
 
+from equivariantx.ops.common.cuda.o3.segmented import dot as expression
+from equivariantx.ops.common.cuda.o3.segmented import path_groups
 from equivariantx.ops.common.cuda.pointwise import launch, scalar_type
 from equivariantx.ops.common.cuda.runtime import kernels, runtime
 from equivariantx.utils.metadata import parse_metadata
@@ -90,13 +92,6 @@ def encode_tangent(length, roots, prefactor, weight, scale, *, dual=True):
     return feat, tangent
 
 
-def expression(terms):
-    result = "0.f"
-    for a, b in terms:
-        result = f"fmaf({a},{b},{result})"
-    return result
-
-
 def harmonic_reduction(columns):
     """Generate channel sums with consecutive angular outputs in consecutive lanes."""
     code = []
@@ -130,8 +125,86 @@ def harmonic_reduction(columns):
     return code
 
 
+def image_adjoint(paths, dims):
+    """Reuse the angular cotangent across images, keeping each edge derivative."""
+    features, weights, harmonics, outputs = dims
+    width = paths[0][3]
+    yo, b = paths[0][1], paths[0][6]
+    head = [
+        f"""
+extern "C" __global__ void run(const float* X, const float* Y, const float* W,
+    const float* G, float* DX, float* DY, float* DR, const int* idx, const int* ptr,
+    long long n,const float* WD, const long long* row, const long long* order) {{
+    const int id=blockIdx.x*(blockDim.x/32)+threadIdx.x/32;
+    if(id>=n) return;
+    const int lane=threadIdx.x%32, c=lane+32*blockIdx.y;
+    const int i=idx[2*id],j=idx[2*id+1];
+    const float* x=X+{features}LL*j+c; const float* g=G+{outputs}LL*i+c;
+    float* dx=DX+{features}LL*j+c;
+    """
+    ]
+    loop = [
+        f"""for(int k=ptr[id];k<ptr[id+1];k++){{
+    long long e=order[k];
+    const float* y=Y+{harmonics}LL*e+{yo}; float* dy=DY+{harmonics}LL*e+{yo};
+    const float* w=W+{weights}LL*row[e]+c;
+    const float* wd=WD+{weights}LL*row[e]+c;
+    float dr=0.f;"""
+    ]
+    loop.extend(f"float dy{m}=0.f;" for m in range(b))
+    tail = defaultdict(list)
+    for t, p in enumerate(paths):
+        xo, _, zo, _, _, a, _, o, wo, scale, terms = p
+        for m in range(b):
+            vec = expression(
+                [
+                    (f"({v * scale:.15e}f*g[{zo + width * l}])", f"x[{xo + width * h}]")
+                    for h, k, l, v in terms
+                    if k == m
+                ]
+            )
+            head.append(f"float v{t}_{m}={vec}, u{t}_{m}=0.f;")
+            loop.append(
+                f"dy{m}=fmaf(w[{wo}],v{t}_{m},dy{m}); u{t}_{m}=fmaf(w[{wo}],y[{m}],u{t}_{m});"
+            )
+        vec = expression([(f"y[{m}]", f"v{t}_{m}") for m in range(b)])
+        loop.append(f"dr=fmaf(wd[{wo}],{vec},dr);")
+        for m in range(a):
+            tail[xo + width * m].extend(
+                (f"({v * scale:.15e}f*g[{zo + width * l}])", f"u{t}_{k}")
+                for h, k, l, v in terms
+                if h == m
+            )
+    loop.extend(harmonic_reduction(list(range(b))))
+    loop.extend(f"dr+=__shfl_down_sync(0xffffffff,dr,{s});" for s in (16, 8, 4, 2, 1))
+    loop.append("if(lane==0) atomicAdd(DR+e,dr);}")
+    return "\n".join(
+        [
+            *head,
+            *loop,
+            *(f"atomicAdd(dx+{m},{expression(expr)});" for m, expr in tail.items()),
+            "}",
+        ]
+    )
+
+
+@lru_cache(maxsize=32)
+def image_plan(metadata, dims, device):
+    groups = list(path_groups(parse_metadata(metadata)[0], 1, 8))
+    code = [image_adjoint(paths, dims) for paths in groups]
+    compiled = kernels(code, device)
+    return [(compiled[s], g[0][3] // 32) for s, g in zip(code, groups, strict=True)]
+
+
 def adjoint_source(
-    paths, columns, tangent=True, node_grad=True, *, paired=False, row_tiles=False
+    paths,
+    columns,
+    tangent=True,
+    node_grad=True,
+    *,
+    paired=False,
+    row_tiles=False,
+    ordered=False,
 ):
     features, weights, harmonics, outputs = columns
     offset, size = paths[0][0], paths[0][5]
@@ -145,10 +218,13 @@ def adjoint_source(
         entry = f"__device__ __forceinline__ void edge({signature}, long long begin, long long e) {{"
         dot_row = "(pair[e]-begin)"
     else:
+        if ordered:
+            signature += ", const long long* order"
         entry = f"""
 extern "C" __global__ void run({signature}) {{
- const long long e = (long long)blockIdx.x*(blockDim.x/32) + threadIdx.x/32;
- if(e>=n) return;"""
+ const long long idx = (long long)blockIdx.x*(blockDim.x/32) + threadIdx.x/32;
+ if(idx>=n) return;
+ const long long e = {"order[idx]" if ordered else "idx"};"""
         dot_row = row
     body = [
         entry
@@ -214,19 +290,26 @@ extern "C" __global__ void run({signature}, long long begin, const long long* or
 
 @lru_cache(maxsize=32)
 def adjoint_plan(
-    metadata, columns, device, tangent, node_grad, *, paired=False, row_tiles=False
+    metadata,
+    columns,
+    device,
+    tangent,
+    node_grad,
+    *,
+    paired=False,
+    row_tiles=False,
+    ordered=False,
 ):
-    grouped = defaultdict(list)
-    for path in parse_metadata(metadata)[0]:
-        grouped[path[0]].append(path)
-    groups = [
-        group[i : i + 16]
-        for group in grouped.values()
-        for i in range(0, len(group), 16)
-    ]
+    groups = list(path_groups(parse_metadata(metadata)[0], 0, 16))
     code = [
         adjoint_source(
-            p, columns, tangent, node_grad, paired=paired, row_tiles=row_tiles
+            p,
+            columns,
+            tangent,
+            node_grad,
+            paired=paired,
+            row_tiles=row_tiles,
+            ordered=ordered,
         )
         for p in groups
     ]

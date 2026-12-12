@@ -124,6 +124,8 @@ class TACEAseCalc(Calculator):
         Enable the corresponding acceleration backend when loading the model.
     enable_compile : bool, optional
         Enable the compiled model path.
+    enable_atomfuse : bool, optional
+        Use AtomFuse for frozen CUDA inference with native radial weights.
     conv_weights : str, pathlib.Path or dict, optional
         Frozen radial evaluator: ``"spline"``, ``"sample"``, or its YAML settings.
         Omit for native weights or an already prepared model.
@@ -134,6 +136,7 @@ class TACEAseCalc(Calculator):
     --------
     >>> from tace.interface.ase import TACEAseCalc
     >>> calc = TACEAseCalc("TACE-OAM-L", dtype="float32")  # doctest: +SKIP
+    >>> calc = TACEAseCalc("TACE-OAM-L", device="cuda", matmul="ieee", enable_atomfuse=True)  # doctest: +SKIP
     """
 
     def __init__(
@@ -152,10 +155,24 @@ class TACEAseCalc(Calculator):
         enable_compile: bool = False,
         enable_eqx: bool | None = None,
         enable_luna: bool = False,
+        enable_atomfuse: bool = False,
         conv_weights: str | Path | dict | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        if enable_atomfuse:
+            if (
+                enable_eqx is False
+                or enable_oeq
+                or enable_cue
+                or enable_luna
+                or enable_compile
+                or conv_weights is not None
+            ):
+                raise ValueError(
+                    "AtomFuse requires native EQX weights without other backends."
+                )
+            enable_eqx = True
         enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
@@ -204,6 +221,10 @@ class TACEAseCalc(Calculator):
             from tace.models.conv_weights import prepare_conv_weights
 
             prepare_conv_weights(model, conv_weights)
+        if enable_atomfuse:
+            from atomfuse import optimize
+
+            model = optimize(model, family="tace", frozen=True)
         self.keySpecification = KeySpecification()
         update_keyspec_from_kwargs(self.keySpecification, KEYS)
         self.model = model

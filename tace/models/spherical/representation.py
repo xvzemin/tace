@@ -38,7 +38,7 @@ from .inter import (
     UvO2Interaction,
 )
 from .mtace import MagneticBasis, O2MagneticInteraction, O3MagneticWigner6jInteraction
-from .node import NODE_EMBEDDING, ElementNodeUpdate
+from .node import NODE_EMBEDDING
 from .prod import PRODUCT, FullyConnectedSymmetricContraction, PathProduct
 from .residual import get_resnet_layer
 from .scatter_norm import CutoffScatterNorm
@@ -336,42 +336,6 @@ class NodeRepresentation(torch.nn.Module):
                 for layer in range(num_layers)
             ]
         )
-        self.magnetic_edge_updates = (
-            torch.nn.ModuleList(
-                [
-                    EDGE_UPDATE["identity"](
-                        layer=layer,
-                        num_layers=num_layers,
-                        num_elements=self.num_elements,
-                        num_radial_basis=radial_basis["num_mag_radial_basis"],
-                        edge_embedding_channel=num_channel,
-                        num_channel=num_channel,
-                    )
-                    if issubclass(cls, O3MagneticWigner6jInteraction)
-                    else torch.nn.Identity()
-                    for layer, cls in enumerate(interaction_classes)
-                ]
-            )
-            if self.use_magnetic_wigner6j
-            else None
-        )
-        self.node_updates = (
-            torch.nn.ModuleList(
-                [
-                    ElementNodeUpdate(
-                        num_elements=self.num_elements,
-                        num_radial_basis=radial_basis["num_mag_radial_basis"],
-                        num_channel=num_channel,
-                        bias=radial_basis["bias"],
-                    )
-                    if issubclass(cls, O3MagneticWigner6jInteraction)
-                    else None
-                    for cls in interaction_classes
-                ]
-            )
-            if self.use_magnetic_wigner6j
-            else None
-        )
 
         # === Interaction ===
         for_interactions = {
@@ -426,13 +390,6 @@ class NodeRepresentation(torch.nn.Module):
                     layer=layer,
                     num_hidden_channel=atomic_basis["num_hidden_channel"][layer],
                     edge_feats_channel=self.edge_updates[layer].out_dim,
-                    magnetic_edge_feats_channel=(
-                        self.magnetic_edge_updates[layer].out_dim
-                        if issubclass(
-                            interaction_classes[layer], O3MagneticWigner6jInteraction
-                        )
-                        else 0
-                    ),
                     nonlinear=atomic_basis["nonlinear"][layer],
                     edge_nonlinear=atomic_basis["edge_nonlinear"][layer],
                     irreps_in=self.node_embedding.irreps_out
@@ -789,19 +746,7 @@ class NodeRepresentation(torch.nn.Module):
             if pairs is not None:
                 interaction_inputs["edge_pairs"] = pairs
             if isinstance(inter, O3MagneticWigner6jInteraction):
-                source_info, _ = self.node_updates[idx](
-                    magnetic_radial_basis, node_types
-                )
-                interaction_inputs = {
-                    "magnetic_node_attrs": magnetic_node_attrs,
-                    "magnetic_edge_feats": self.magnetic_edge_updates[idx](
-                        node_feats,
-                        node_types,
-                        source_info[data["edge_index"][0]],
-                        data["edge_index"],
-                        edge_cutoff,
-                    ),
-                }
+                interaction_inputs["magnetic_node_attrs"] = magnetic_node_attrs
             if isinstance(self.edge_embedding, ElementEdgeEmbedding):
                 interaction_inputs["element"] = (
                     self.edge_embedding.layer_weights(idx),

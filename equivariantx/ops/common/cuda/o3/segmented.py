@@ -1,0 +1,176 @@
+"""Segmented sparse O(3) convolutions with independent radial rows."""
+
+from collections import defaultdict
+from functools import lru_cache
+
+import torch
+
+from .....utils.metadata import parse_metadata
+from ..reduction import prepare_graph
+from ..runtime import kernels, runtime
+
+
+@lru_cache(maxsize=128)
+def independent_paths(metadata, output_dim):
+    """Check that every output component is written by exactly one path."""
+    paths, _, unweighted, *geometry = parse_metadata(metadata)
+    if unweighted or geometry or not paths:
+        return False
+    end = 0
+    for path in sorted(paths, key=lambda p: p[2]):
+        if path[2] != end or path[3] % 32 or path[4] != 1 or path[8] < 0:
+            return False
+        end += path[3] * path[7]
+    return end == output_dim
+
+
+def incoming_segments(source, target, num_nodes, *, split=0, min_images=0):
+    """Group incoming edges by destination or by ordered pairs of sites."""
+    keys, order = torch.sort(target * num_nodes + source)
+    if min_images:
+        pairs, counts = keys.unique_consecutive(return_counts=True)
+        if pairs.numel() * min_images <= keys.numel():
+            owners = torch.stack((pairs // num_nodes, pairs % num_nodes), dim=1)
+            ptr = torch.nn.functional.pad(counts.cumsum(0), (1, 0))
+            return order, ptr.int(), owners.int()
+    nodes = torch.arange(num_nodes + 1, device=keys.device)
+    ptr = torch.searchsorted(keys, nodes * num_nodes)
+    if split:
+        counts = (ptr.diff() + split - 1) // split
+        owners = nodes[:-1].repeat_interleave(counts)
+        first = counts.cumsum(0) - counts
+        part = torch.arange(len(owners), device=keys.device) - first[owners]
+        start = ptr[owners] + part * split
+        return order, torch.cat((start, ptr[-1:])).int(), owners.int()[:, None]
+    return order, ptr.int(), ptr.new_empty((num_nodes, 0), dtype=torch.int32)
+
+
+def try_segmented(metadata, source, target, call, pair_index):
+    """Select a destination warp for large, independent FP32 CG paths."""
+    roles, values, outputs, _ = call
+    if (
+        roles != (4,)
+        or source is None
+        or not 65_536 <= source.numel() < 2**31
+        or values[0].dtype != torch.float32
+        or outputs[0].size(0) < 768
+        or values[3].size(0) != source.numel()
+        or values[1].size(0) == 1
+        or (pair_index is not None and pair_index.ndim != 1)
+        or torch.are_deterministic_algorithms_enabled()
+        or torch.cuda.get_device_capability(source.device) != (12, 0)
+    ):
+        return False
+    x, w, _, y = values[:4]
+    z = outputs[0]
+    paths = parse_metadata(metadata)[0]
+    if (
+        len(paths) < 32
+        or any(path[3] != 64 or max(path[5:8]) > 11 for path in paths)
+        or not independent_paths(metadata, z.size(1))
+    ):
+        return False
+    order, ptr = prepare_graph(source, target, 1, z.size(0))
+    owners = ptr.new_empty((z.size(0), 0), dtype=torch.int32)
+    contract_segments(
+        metadata, source, x, y, w, z, pair_index, order, ptr.int(), owners
+    )
+    return True
+
+
+def dot(terms):
+    acc = "0.f"
+    for a, b in terms:
+        acc = f"fmaf({a},{b},{acc})"
+    return acc
+
+
+def sparse(path, x, y):
+    *_, size, _, scale, terms = path
+    return [
+        dot(
+            (f"({val * scale:.15e}f*{x[a]})", y[b])
+            for a, b, k, val in terms
+            if k == out
+        )
+        for out in range(size)
+    ]
+
+
+def segment_source(paths, dims, mode):
+    features, weights, harmonics, outputs = dims
+    images = mode == 2
+    start = [
+        f"""
+extern "C" __global__ void run(
+ const float* X, const float* Y, const float* W, const long long* src,
+ const long long* order, const int* ptr, const int* owners, const long long* row,
+ float* Z, long long n) {{
+ const int c=threadIdx.x%32+32*blockIdx.y;
+ for(int id=blockIdx.x*(blockDim.x/32)+threadIdx.x/32; id<n; id+=gridDim.x*(blockDim.x/32)) {{
+ const int i={"owners[2*id]" if images else "owners[id]" if mode else "id"};
+ float* out=Z+{outputs}LL*i+c;"""
+    ]
+    loop = [
+        f"""for(int k=ptr[id];k<ptr[id+1];++k){{
+ const long long e=order[k];
+ const float* y=Y+{harmonics}LL*e;
+ const float* w=W+{weights}LL*(row ? row[e] : e)+c;"""
+    ]
+    edge = "owners[2*id+1]" if images else "src[e]"
+    (start if images else loop).append(f"const float* x=X+{features}LL*{edge}+c;")
+    end = []
+    for t, path in enumerate(paths):
+        xo, yo, zo, width, _, a, b, d, wo, _, _ = path
+        x = [f"x[{xo + width * m}]" for m in range(a)]
+        y = [f"y[{yo + m}]" for m in range(b)]
+        acc = [f"a{t}_{m}" for m in range(b if images else d)]
+        start.extend(f"float {v}=0.f;" for v in acc)
+        loop.append(f"float w{t}=w[{wo}];")
+        for u, v in zip(acc, y if images else sparse(path, x, y), strict=True):
+            loop.append(f"{u}=fmaf(w{t},{v},{u});")
+        for m, v in enumerate(sparse(path, x, acc) if images else acc):
+            dest = zo + width * m
+            end.append(f"atomicAdd(out+{dest},{v});" if mode else f"out[{dest}]={v};")
+    return "\n".join([*start, *loop, "}", *end, "}}"])
+
+
+def path_groups(paths, column, size):
+    groups = defaultdict(list)
+    for path in paths:
+        groups[path[3], path[column]].append(path)
+    for group in groups.values():
+        for i in range(0, len(group), size):
+            yield group[i : i + size]
+
+
+@lru_cache(maxsize=64)
+def segment_plan(metadata, dims, mode, device):
+    paths = parse_metadata(metadata)[0]
+    if not independent_paths(metadata, dims[-1]):
+        raise ValueError(
+            "Expected separate weighted channel-wise paths with whole warps."
+        )
+    groups = list(path_groups(paths, int(mode == 2), 4))
+    code = [segment_source(group, dims, mode) for group in groups]
+    compiled = kernels(code, device)
+    return [(compiled[s], g[0][3] // 32) for s, g in zip(code, groups, strict=True)]
+
+
+def contract_segments(metadata, source, x, y, w, z, rows, order, ptr, owners):
+    """Write independent FP32 path outputs, summing images before coupling."""
+    count, mode = owners.shape
+    if not count:
+        return
+    dims = x.size(1), w.size(1), y.size(1), z.size(1)
+    args = [
+        v.data_ptr() if v is not None else 0
+        for v in (x, y, w, source, order, ptr, owners, rows, z)
+    ]
+    args.append(count)
+    blocks = min(65535, (count + 3) // 4)
+    plan = segment_plan(metadata, dims, mode, x.device)
+    runtime().launch(
+        [(kernel, args, blocks, warps, 128, 0) for kernel, warps in plan],
+        torch.cuda.current_stream(x.device).cuda_stream,
+    )

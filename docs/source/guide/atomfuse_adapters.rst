@@ -44,7 +44,14 @@ plan on a model or on a TorchSim calculator's ``model``:
 The same call accepts a raw TACE model after ``.eval().requires_grad_(False)``.
 Eligible plans precompute weight projections. Keep the weights and matmul
 precision fixed. TF32 and unsupported architectures retain the ordinary
-plan. ASE's ``optimize_calculator`` already selects this path.
+plan. For ASE, use ``enable_atomfuse=True`` or apply ``optimize_calculator`` to
+an existing calculator.
+
+.. code-block:: python
+
+   from tace.interface.ase import TACEAseCalc
+
+   calc = TACEAseCalc("TACE-OAM-L", device="cuda", matmul="ieee", enable_atomfuse=True)
 
 For repeated IEEE FP32 inference with the three released potentials, keep
 one CUDA graph for energy, forces and stress. From an initialized ASE or
@@ -63,6 +70,20 @@ can be kept across calls. Run it on the same thread and CUDA stream.
 The first eligible frame captures the program and reserves extra device
 memory. Large batches, empty edge lists and batches outside its capacity
 use the frozen model without replay.
+
+For a fixed neighbor list, bind the CUDA graph once and pass only positions
+and lattice in angstroms. Rebind if the atom order, species, graph boundaries,
+fidelity, neighbor indices or periodic image shifts change.
+
+.. code-block:: python
+
+   evaluate = calc.model.fixed_topology(graph)
+   results = evaluate(graph["positions"], graph["lattice"])
+
+On SM 12.0, frozen TACE-OAM-L groups incoming messages by destination
+or ordered site pair. Each image retains its own coordinate derivative.
+Set ``TACE_MEMORY_FIRST=1`` before creating the calculator to keep the
+streaming schedule for large graphs.
 
 Export a conservative inference package
 ---------------------------------------

@@ -11,6 +11,7 @@ from ..radial import project
 from ..reduction import prepare_graph
 from ..runtime import SOURCE_SIZE_LIMIT, kernels, runtime
 from .codegen import convolution_source, fused_source
+from .segmented import try_segmented
 
 CHUNK_SIZE = 131072
 WORKSPACE_BYTES = 8 << 30
@@ -432,6 +433,12 @@ def contract(
                 for outputs, values, destinations, weighted in direct
                 if any(role != 2 for role in outputs)
             ]
+            if (
+                len(direct) == 1
+                and not projected
+                and try_segmented(metadata, source, target, direct[0], pair_index)
+            ):
+                return
             if direct:
                 contract_direct(
                     metadata,

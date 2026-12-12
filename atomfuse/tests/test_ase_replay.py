@@ -132,13 +132,25 @@ def test_frozen_ase_energy_forces_stress(frozen_release, monkeypatch):
     assert optimize_calculator(calc, family="tace", backend="cuda").model is fast
     results = [predictions()]
     rep = fast.readout_fn.representation
+    from atomfuse.targets.torch import ReplayPotential
+
     if frozen_release.stem == "TACE-OAM-7M":
         monkeypatch.setattr(rep, "projection_edge_limit", 0)
         results.append(predictions())
     elif frozen_release.stem == "TACE-OAM-L":
+        data = graph("cuda")
+        bound = ReplayPotential(fast).fixed_topology(data)
+        data["positions"][1, 0] += 0.002
+        data["lattice"][0, 0, 0] += 0.01
+        expected = initial(data)
+        data["edge_index"].zero_()
+        observed = bound(data["positions"], data["lattice"])
+        for key, atol in (("energy", 3e-5), ("forces", 3e-4), ("stress", 3e-6)):
+            torch.testing.assert_close(
+                observed[key], expected[key], atol=atol, rtol=2e-5
+            )
         monkeypatch.setattr(rep, "saved_edge_limit", 0)
         results.append(predictions())
-    from atomfuse.targets.torch import ReplayPotential
 
     calc.model = ReplayPotential(fast)
     results.append(predictions())

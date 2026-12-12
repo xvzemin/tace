@@ -1595,7 +1595,6 @@ def test_magnetic_info_is_independent_per_interaction():
     )
 
     num_mag_radial_basis = config["radial_basis"]["num_mag_radial_basis"]
-    assert representation.node_updates is None
     assert representation.magnetic_edge_irreps_out.num_irreps == 2
     assert all(
         ir.l == 0 and ir.p == 1 for _, ir in representation.magnetic_edge_irreps_out

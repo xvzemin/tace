@@ -3,12 +3,20 @@
 import torch
 
 from equivariantx.ops.common.cuda.o3.convolution import contract_direct
+from equivariantx.ops.common.cuda.o3.segmented import (
+    contract_segments,
+    incoming_segments,
+    segment_plan,
+)
 from equivariantx.ops.common.cuda.pointwise import launch
 from equivariantx.ops.common.cuda.runtime import runtime
 
 from .projection import padded_rows, project, project_vjp, saved_rows
 from .radial import RadialParameters, radial_heads
-from .tangent_kernels import adjoint_plan, heads
+from .tangent_kernels import adjoint_plan, heads, image_plan
+
+MIN_SEGMENT_EDGES = 16_384
+MIN_IMAGE_ADJOINT_EDGES = 30_000
 
 
 def tile_size(n):
@@ -40,6 +48,110 @@ extern "C" __global__ void run(const unsigned long long* r, const long long* st,
 }"""
 
 
+def unique_rows(r, st, tt):
+    n = len(st)
+    capacity = 1 << (2 * n - 1).bit_length()
+    table = torch.full((capacity,), -1, dtype=torch.int32, device=r.device)
+    slots = torch.empty(n, dtype=torch.int32, device=r.device)
+    launch(
+        ROW_HASH,
+        (r.contiguous(), st.contiguous(), tt.contiguous(), table, slots),
+        (n, capacity - 1),
+        n,
+    )
+    first = table[slots]
+    keep = first == torch.arange(n, dtype=torch.int32, device=r.device)
+    reps = keep.nonzero(as_tuple=True)[0]
+    if reps.numel() * 8 <= n * 7:
+        inverse = (keep.cumsum(0) - 1)[first]
+        return reps, inverse
+    return None
+
+
+def topology_rows(index, shifts, types, limit):
+    """Share reverse radial rows only for identical ordered endpoint types."""
+    from equivariantx.utils import undirected_edge_pairs
+
+    src, dst = index
+    if not src.numel() or src.numel() > 2 * limit:
+        return None
+    pairs = undirected_edge_pairs(index, shifts, num_nodes=len(types))
+    edges = torch.arange(len(src), device=src.device)
+    first = torch.where(
+        types[src] == types[dst], pairs.representatives[pairs.inverse], edges
+    )
+    keep = first == edges
+    reps = edges[keep]
+    if len(reps) > limit:
+        return None
+    inverse = (keep.cumsum(0) - 1)[first]
+    return [
+        reps,
+        inverse,
+        *incoming_segments(
+            src,
+            dst,
+            len(types),
+            split=8 if len(types) < 768 else 0,
+            min_images=3,
+        ),
+    ]
+
+
+@torch.library.custom_op(
+    "eqx_oam_l_rows::segments", mutates_args=(), device_types="cuda"
+)
+def segment_rows(
+    r: torch.Tensor,
+    st: torch.Tensor,
+    tt: torch.Tensor,
+    src: torch.Tensor,
+    dst: torch.Tensor,
+    nodes: int,
+    limit: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Plan the deep interactions once for the current geometry."""
+    n = src.numel()
+    capture = torch.cuda.is_current_stream_capturing()
+    rows = (
+        unique_rows(r, st, tt)
+        if not capture and MIN_SEGMENT_EDGES <= n <= 2 * limit
+        else None
+    )
+    if n < MIN_SEGMENT_EDGES or (len(rows[0]) if rows is not None else n) > limit:
+        return (
+            st.new_empty(padded_rows(saved_rows(n, limit))),
+            st.new_empty(0),
+            st.new_empty(0),
+            st.new_empty(0, dtype=torch.int32),
+            st.new_empty((0, 0), dtype=torch.int32),
+        )
+    if rows is None:
+        ids = torch.arange(n, device=r.device)
+        rows = ids, ids.clone()
+    segments = incoming_segments(
+        src,
+        dst,
+        nodes,
+        split=8 if nodes < 768 and not capture else 0,
+        min_images=0 if capture else 3,
+    )
+    return *rows, *segments
+
+
+@segment_rows.register_fake
+def segment_shapes(r, st, tt, src, dst, nodes, limit):
+    size = torch.library.get_ctx().new_dynamic_size
+    edges = size()
+    return (
+        st.new_empty(size()),
+        st.new_empty(edges),
+        st.new_empty(edges),
+        st.new_empty(size(), dtype=torch.int32),
+        st.new_empty((size(), size(max=2)), dtype=torch.int32),
+    )
+
+
 @torch.library.custom_op("eqx_oam_l_rows::plan", mutates_args=(), device_types="cuda")
 def row_plan(
     r: torch.Tensor, st: torch.Tensor, tt: torch.Tensor, limit: int
@@ -56,20 +168,9 @@ def row_plan(
         and r.dtype == torch.float64
         and st.dtype == tt.dtype == torch.int64
     ):
-        capacity = 1 << (2 * n - 1).bit_length()
-        table = torch.full((capacity,), -1, dtype=torch.int32, device=r.device)
-        slots = torch.empty(n, dtype=torch.int32, device=r.device)
-        launch(
-            ROW_HASH,
-            (r.contiguous(), st.contiguous(), tt.contiguous(), table, slots),
-            (n, capacity - 1),
-            n,
-        )
-        first = table[slots]
-        keep = first == torch.arange(n, dtype=torch.int32, device=r.device)
-        reps = keep.nonzero(as_tuple=True)[0]
-        if reps.numel() * 8 <= n * 7:
-            inverse = (keep.cumsum(0) - 1)[first]
+        rows = unique_rows(r, st, tt)
+        if rows is not None:
+            reps, inverse = rows
             tile = tile_size(len(reps))
             keys, order = torch.sort((inverse // tile).int(), stable=True)
             bounds = torch.arange(
@@ -114,7 +215,7 @@ def row_project(
     limit: int,
     rows: list[torch.Tensor],
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    reps, inverse, _, _ = rows
+    reps, inverse = rows[:2]
     if not inverse.numel():
         return project(
             x, y, r, f, df, st, tt, src, dst, shape, packed, eps1, eps2, meta, limit
@@ -123,6 +224,15 @@ def row_project(
     h, d = radial_heads(p, f[reps], st[reps], tt[reps])
     w = x.new_empty((padded_rows(len(h)), p.projection.size(1)))[: len(h)]
     torch.addmm(p.projection_bias, h, p.projection, out=w)
+    if len(rows) == 5:
+        if rows[-1].size(1):
+            # Replays use a fixed row count even if the input topology changes.
+            segment_plan(
+                meta, (x.size(1), w.size(1), y.size(1), shape.size(1)), 0, x.device
+            )
+        z = x.new_zeros(shape.shape) if rows[-1].size(1) else x.new_empty(shape.shape)
+        contract_segments(meta, src, x, y, w, z, inverse, *rows[2:])
+        return z, d[inverse], w
     z = x.new_zeros(shape.shape)
     contract_direct(
         meta,
@@ -167,7 +277,7 @@ def row_vjp(
     limit: int,
     rows: list[torch.Tensor],
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    reps, inverse, order, offsets = rows
+    reps, inverse, order, offsets = rows[:4]
     if not inverse.numel():
         return project_vjp(
             x,
@@ -193,6 +303,25 @@ def row_vjp(
     dx, dy, dr = torch.zeros_like(x), torch.zeros_like(y), gd * dd[inverse]
     g = g.contiguous()
     dims = x.size(1), cache.size(1), y.size(1), g.size(1)
+    if len(rows) == 5:
+        owners = rows[-1]
+        if owners.size(1) == 2 and len(src) >= MIN_IMAGE_ADJOINT_EDGES:
+            adjoint_plan(meta, dims, x.device, True, True, paired=True, ordered=True)
+            plan = image_plan(meta, dims, x.device)
+            a, b, n = owners, offsets, len(owners)
+        else:
+            plan = adjoint_plan(
+                meta, dims, x.device, True, True, paired=True, ordered=True
+            )
+            a, b, n = src, dst, len(src)
+        dot = dh @ p.projection
+        args = [v.data_ptr() for v in (x, y, cache, g, dx, dy, dr, a, b)]
+        args.extend((n, dot.data_ptr(), inverse.data_ptr(), order.data_ptr()))
+        runtime().launch(
+            [(k, args, (n + 3) // 4, warps, 128, 0) for k, warps in plan],
+            torch.cuda.current_stream(x.device).cuda_stream,
+        )
+        return dx, dy, dr.to(r.dtype)
     plan = adjoint_plan(meta, dims, x.device, True, True, paired=True, row_tiles=True)
     tile = tile_size(len(reps))
     scratch = x.new_empty((min(len(reps), tile), dims[1]))
@@ -245,15 +374,14 @@ def context(ctx, inputs, output):
         ctx.limit,
         rows,
     ) = inputs
+    ctx.num_rows = len(rows)
     ctx.mark_non_differentiable(output[2])
     ctx.save_for_backward(x, y, r, f, df, st, tt, src, dst, output[2], *rows, *packed)
 
 
 def reverse(ctx, g, gd, unused):
-    x, y, r, f, df, st, tt, src, dst, cache, rep, inv, order, offsets, *p = (
-        ctx.saved_tensors
-    )
-    rows = [rep, inv, order, offsets]
+    x, y, r, f, df, st, tt, src, dst, cache, *extra = ctx.saved_tensors
+    rows, p = extra[: ctx.num_rows], extra[ctx.num_rows :]
     grads = row_vjp(
         x,
         y,

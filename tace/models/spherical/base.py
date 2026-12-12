@@ -28,28 +28,6 @@ class NodeEmbedding(torch.nn.Module):
         raise NotImplementedError
 
 
-class NodeUpdate(torch.nn.Module):
-    """Base class for source and target node updates."""
-
-    def __init__(
-        self,
-        num_elements: int,
-        num_radial_basis: int,
-        num_channel: int,
-        bias: bool = False,
-    ) -> None:
-        super().__init__()
-        self.num_elements = num_elements
-        self.num_radial_basis = num_radial_basis
-        self.num_channel = num_channel
-        self.use_bias = bias
-        self._setup()
-
-    @abc.abstractmethod
-    def _setup(self) -> None:
-        raise NotImplementedError
-
-
 class EdgeEmbedding(torch.nn.Module):
     def __init__(
         self,
@@ -184,7 +162,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         num_mag_radial_basis: int = 8,
         magnetic_edge_irreps: o3.Irreps = None,
         magnetic_node_irreps: o3.Irreps | None = None,
-        magnetic_edge_feats_channel: int = 0,
         mlp_type: str = "mlp_v1",
         radial_mlp_norm: str | None = None,
         path_irreps: o3.Irreps | None = None,
@@ -259,7 +236,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.num_mag_radial_basis = num_mag_radial_basis
         self.magnetic_edge_irreps = magnetic_edge_irreps
         self.magnetic_node_irreps = magnetic_node_irreps
-        self.magnetic_edge_feats_channel = magnetic_edge_feats_channel
 
         self.irreps_in = irreps_in
         self.irreps_sh = o3.Irreps.spherical_harmonics(lmax=self.lmax, p=-1)

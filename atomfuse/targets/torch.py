@@ -268,6 +268,50 @@ class ReplayPotential(_GraphReplay):
             persistent=False,
         )
 
+    @torch.inference_mode(False)
+    @torch.no_grad()
+    def fixed_topology(self, data):
+        """Capture inference for fixed species, neighbor indices and image shifts.
+
+        Parameters
+        ----------
+        data : dict of str to torch.Tensor
+            TACE graph on the replay device. Rebind after neighbor-list changes.
+
+        Returns
+        -------
+        TensorProgramReplay
+            Callable accepting positions and lattice in angstroms with the
+            original shapes and returning the requested property dictionary.
+
+        Examples
+        --------
+        >>> replay = ReplayPotential(model).fixed_topology(graph)  # doctest: +SKIP
+        >>> result = replay(graph["positions"], graph["lattice"])  # doctest: +SKIP
+        """
+        from ..models.tace.common import shared_parameter_copy
+
+        self.context.check()
+        model = shared_parameter_copy(self.model)
+        fields = model.prepare_property_data(data)
+        fixed = {
+            key: fields[key].detach().clone()
+            for key in self.keys
+            if key not in ("positions", "lattice") and fields.get(key) is not None
+        }
+        rep = model.readout_fn.representation
+        if hasattr(rep, "bind_topology"):
+            rep.bind_topology(fixed)
+
+        def run(positions, lattice):
+            with torch.enable_grad():
+                result = model(dict(fixed, positions=positions, lattice=lattice))
+            return {key: result[key].detach() for key in self.properties}
+
+        return TensorProgramReplay(
+            run, (data["positions"], data["lattice"]), context=self.context
+        )
+
     def _run(self, *inputs):
         with torch.enable_grad():
             result = self.model(dict(zip(self.keys, inputs, strict=True)))

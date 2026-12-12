@@ -30,13 +30,13 @@ Rules accept the following fields:
    parameters. In mixed plans, unselected parameters stay frozen.
 ``target``
    ``node_embedding``, ``edge_embedding``, ``edge_update``, ``interaction``,
-   ``node_update``, ``product``, ``readout``, or a module path pattern relative
+   ``product``, ``readout``, or a module path pattern relative
    to the model inside ``readout_fn``, such as
    ``representation.interactions.*.linear_down``. Defaults to ``"*"`` for
    the entire model.
 ``layers``
-   Zero-based layer indices for Interaction, Product, EdgeUpdate or
-   NodeUpdate. Defaults to all layers.
+   Zero-based layer indices for Interaction, Product or EdgeUpdate.
+   Defaults to all layers.
 ``rank``, ``alpha``
    Positive low-rank dimension (default 4) and numerator of the update
    scale ``alpha / rank`` (default ``alpha = rank``).

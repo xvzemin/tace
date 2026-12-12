@@ -73,7 +73,6 @@ def main():
         "edge_embedding",
         "edge_update",
         "interaction",
-        "node_update",
         "product",
         "readout",
     ):

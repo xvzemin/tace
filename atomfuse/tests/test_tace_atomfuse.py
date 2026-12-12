@@ -191,6 +191,23 @@ def test_streamed_heads_cross_tiles_and_match_released_message(monkeypatch):
     for got, ref in zip(actual, expected, strict=True):
         torch.testing.assert_close(got, ref, rtol=1e-4, atol=5e-5)
 
+    # Repeated image endpoints do not imply repeated radial or angular values.
+    monkeypatch.setattr(radial_rows, "MIN_SEGMENT_EDGES", 1)
+    monkeypatch.setattr(radial_rows, "MIN_IMAGE_ADJOINT_EDGES", 1)
+    src, dst = idx % 3
+    args = (*args[:7], src, dst, *args[9:])
+    expected = evaluate(tangent.message)
+    for limit in (37, 28):
+        rows = list(radial_rows.segment_rows(r.detach(), *args[5:9], 11, limit))
+        if limit == 37:
+            assert len(rows[0]) == 29
+            assert rows[-1].size(1) == 2
+        else:
+            assert not rows[1].numel()
+        actual = evaluate(lambda *a: radial_rows.row_project(*a, limit, rows)[:2])
+        for got, ref in zip(actual, expected, strict=True):
+            torch.testing.assert_close(got, ref, rtol=1e-4, atol=5e-5)
+
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA radial row plan")
 def test_radial_rows_require_exact_distance_and_ordered_species():

@@ -10,7 +10,7 @@ from .element_grouped import grouping
 from .model import _OAMLRepresentation
 from .projection import project
 from .radial import prepare_radial
-from .radial_rows import row_plan, row_project
+from .radial_rows import row_plan, row_project, segment_rows, topology_rows
 from .tangent import embedding, message, stream_message
 
 
@@ -18,6 +18,17 @@ class RadialTangentRepresentation(_OAMLRepresentation):
     saved_edge_limit = 0
     stream_heads = False
     group_radial_rows = False
+    fixed_rows = None
+
+    def bind_topology(self, data):
+        """Prepare a frozen edge order for a position and lattice replay."""
+        if self.group_radial_rows:
+            self.fixed_rows = topology_rows(
+                data["edge_index"],
+                data["edge_shifts"],
+                data["node_type"],
+                self.saved_edge_limit,
+            )
 
     @torch.no_grad()
     def prepare_tables(self):
@@ -40,7 +51,7 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         local = graph.lmp_natoms[0] if graph.lmp else None
         local_types = types[:local]
         groups = grouping(local_types, self.num_elements)
-        src, dst = index
+        src, dst = index.long().contiguous()
         st, tt = types[src].contiguous(), types[dst].contiguous()
         length = graph.edge_length
         reuse_projection = self.saved_edge_limit and (
@@ -48,11 +59,30 @@ class RadialTangentRepresentation(_OAMLRepresentation):
         )
         if length.dtype != torch.float64:
             raise ValueError("Radial-tangent OAM-L requires FP64 edge geometry.")
-        rows = (
-            list(row_plan(length.detach(), st, tt, self.saved_edge_limit))
-            if self.group_radial_rows and reuse_projection
-            else None
-        )
+        rows = self.fixed_rows
+        if (
+            rows is None
+            and self.group_radial_rows
+            and self.saved_edge_limit
+            and (
+                reuse_projection
+                or (not graph.lmp and length.size(0) <= 2 * self.saved_edge_limit)
+            )
+        ):
+            if graph.lmp:
+                rows = list(row_plan(length.detach(), st, tt, self.saved_edge_limit))
+            else:
+                rows = list(
+                    segment_rows(
+                        length.detach(),
+                        st,
+                        tt,
+                        src,
+                        dst,
+                        types.size(0),
+                        self.saved_edge_limit,
+                    )
+                )
         basis = self.radial_basis.radial_fn
         feats, fdot = embedding(
             length.detach(),
@@ -82,8 +112,8 @@ class RadialTangentRepresentation(_OAMLRepresentation):
                 fdot,
                 st,
                 tt,
-                src.contiguous(),
-                dst.contiguous(),
+                src,
+                dst,
                 dummy,
                 list(inter.radial_pack()),
                 *inter.radial_eps,

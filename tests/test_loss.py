@@ -916,7 +916,6 @@ def test_optimizer_weight_decay_parameter_roles():
         ElementEmbedding,
     )
     from tace.models.spherical.edge import Element2EdgeUpdate
-    from tace.models.spherical.node import ElementNodeUpdate
     from tace.models.spherical.readout import (
         DirectHessianReadout,
         EdgeReadOut,
@@ -936,7 +935,6 @@ def test_optimizer_weight_decay_parameter_roles():
         model.add_module(name, torch.nn.Linear(3, 4))
     model.initial = ElementEmbedding(3, 4, bias=True)
     model.endpoints = Element2EdgeUpdate(0, 1, 3, 4, 4, 4, bias=True)
-    model.node_update = ElementNodeUpdate(3, 4, 4, bias=True)
     model.invariant = UniversalInvariantEmbedding(
         4, {"energy": {}, "fidelity_idx": {"num_embeddings": 3}}, bias=True
     )
@@ -1042,7 +1040,7 @@ def test_optimizer_semantic_muon_groups(muon_mode):
         mlpLinear,
         torchLinear,
     )
-    from tace.models.spherical.node import ElementNodeUpdate, LinearNodeEmbedding
+    from tace.models.spherical.node import LinearNodeEmbedding
     from tace.models.spherical.prod import (
         AsymmetricContraction,
         FullyConnectedAsymmetricContraction,
@@ -1091,7 +1089,6 @@ def test_optimizer_semantic_muon_groups(muon_mode):
     model.adapter.add_adapter(LoRAFT, rank=2)
     model.adapter.requires_grad_(True)
     model.initial = LinearNodeEmbedding(3, 4)
-    model.node_update = ElementNodeUpdate(3, 4, 6)
     model.head = ScalarReadOut(
         layer=0,
         num_layers=1,
@@ -1139,11 +1136,7 @@ def test_optimizer_semantic_muon_groups(muon_mode):
         for module in (model.dense, model.torch_dense, model.mlp_dense, model.adapter)
     }
     expected.update(id(p) for p in model.fully_connected.parameters())
-    for module in (
-        model.head.linear2[0],
-        model.edge_head.linear_down,
-        model.node_update.embedding,
-    ):
+    for module in (model.head.linear2[0], model.edge_head.linear_down):
         expected.update(id(p) for p in module.weight)
     expected.add(id(model.mace.weight))
     for product in (

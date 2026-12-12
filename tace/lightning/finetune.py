@@ -66,7 +66,6 @@ LAYER_TARGETS = {
     "interaction": "interactions",
     "product": "products",
     "edge_update": "edge_updates",
-    "node_update": "node_updates",
 }
 
 

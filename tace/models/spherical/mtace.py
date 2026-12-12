@@ -626,20 +626,15 @@ class O3MagneticWigner6jInteraction(O3CgtpInteraction):
         )
 
     def _setup_additional_modules(self) -> None:
-        radial_norm = self.radial_mlp_norm
-        if radial_norm is None and self.mlp_type == "mlp_v1":
-            radial_norm = (
-                "layer_norm"
-                if self.magnetic_edge_feats_channel != self.num_mag_radial_basis
-                else None
-            )
         self.magnetic_edge_info = MLP[self.mlp_type](
-            [self.magnetic_edge_feats_channel]
-            + self.radial_mlp
-            + [self.rejector.magnetic_weight_numel],
+            [
+                self.num_mag_radial_basis,
+                *self.radial_mlp,
+                self.rejector.magnetic_weight_numel,
+            ],
             bias=self.radial_bias,
-            layer_norm=radial_norm == "layer_norm",
-            rms_norm=radial_norm == "rms_norm",
+            layer_norm=self.radial_mlp_norm == "layer_norm",
+            rms_norm=self.radial_mlp_norm == "rms_norm",
             act="silu",
         )
 
@@ -659,14 +654,14 @@ class O3MagneticWigner6jInteraction(O3CgtpInteraction):
         graph=None,
         *,
         magnetic_node_attrs=None,
-        magnetic_edge_feats=None,
     ) -> torch.Tensor:
-        if magnetic_node_attrs is None or magnetic_edge_feats is None:
-            raise ValueError("w6j_mag requires magnetic harmonics and edge features.")
+        if magnetic_node_attrs is None or magnetic_node_info is None:
+            raise ValueError("w6j_mag requires magnetic harmonics and radial features.")
         weights = self.conv_network(edge_feats)
         if edge_cutoff is not None:
             weights = weights * edge_cutoff
-        magnetic_weights = self.magnetic_edge_info(magnetic_edge_feats)
+        source_radial, _ = magnetic_node_info
+        magnetic_weights = self.magnetic_edge_info(source_radial)[edge_index[0]]
         return self.rejector(
             node_feats,
             edge_attrs,

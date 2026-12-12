@@ -21,7 +21,6 @@ from tace.models.spherical.fused import (
     UvuTensorProduct,
 )
 from tace.models.spherical.mtace import MagneticBasis
-from tace.models.spherical.node import ElementNodeUpdate
 from tace.models.spherical.nonlinear import get_nonlinear_layer
 from tace.models.spherical.paths import generate_paths
 from tace.models.spherical.readout import TensorReadOut
@@ -74,8 +73,6 @@ def _time_reversal_model_config() -> dict:
 
 @pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
 def test_magnetic_wigner6j_model(mlp_type, monkeypatch, double_precision):
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is unavailable")
     config = _model_config()
     config.update(num_layers=2, parity=True, mlp_type=mlp_type)
     config["statistics"][0].update(
@@ -88,61 +85,58 @@ def test_magnetic_wigner6j_model(mlp_type, monkeypatch, double_precision):
     config["radial_basis"]["apply_cutoff"] = False
     config["edge_embedding"]["type"] = "linear"
     config["edge_update"]["type"] = "element2"
-    model = TensorModel(SphericalTACE(**config)).cuda().train()
+    model = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
     representation = model.readout_fn.representation
-    assert not hasattr(representation, "magnetic_edge_embedding")
-    for node_update, spatial, magnetic in zip(
-        representation.node_updates,
-        representation.edge_updates,
-        representation.magnetic_edge_updates,
-    ):
-        assert isinstance(node_update, ElementNodeUpdate)
+    for spatial in representation.edge_updates:
         assert isinstance(spatial, EDGE_UPDATE["element2"])
-        assert isinstance(magnetic, EDGE_UPDATE["identity"])
-        assert magnetic.out_dim == config["num_channel"]
     data = {
         "positions": torch.tensor(
-            [[0.0, 0.0, 0.0], [1.0, 0.2, 0.1], [-0.3, 1.1, 0.4]], device="cuda"
+            [[0.0, 0.0, 0.0], [1.0, 0.2, 0.1], [-0.3, 1.1, 0.4]], device=DEVICE
         ),
-        "node_type": torch.tensor([0, 1, 0], device="cuda"),
+        "node_type": torch.tensor([0, 1, 0], device=DEVICE),
         "edge_index": torch.tensor(
-            [[0, 1, 0, 2, 1, 2], [1, 0, 2, 0, 2, 1]], device="cuda"
+            [[0, 1, 0, 2, 1, 2], [1, 0, 2, 0, 2, 1]], device=DEVICE
         ),
-        "edge_shifts": torch.zeros(6, 3, device="cuda"),
-        "lattice": torch.eye(3, device="cuda").unsqueeze(0) * 10,
-        "batch": torch.zeros(3, dtype=torch.long, device="cuda"),
-        "ptr": torch.tensor([0, 3], device="cuda"),
-        "initial_noncollinear_magmoms": torch.randn(3, 3, device="cuda") / 2,
+        "edge_shifts": torch.zeros(6, 3, device=DEVICE),
+        "lattice": torch.eye(3, device=DEVICE).unsqueeze(0) * 10,
+        "batch": torch.zeros(3, dtype=torch.long, device=DEVICE),
+        "ptr": torch.tensor([0, 3], device=DEVICE),
+        "initial_noncollinear_magmoms": torch.randn(3, 3, device=DEVICE) / 2,
     }
     properties = config["target_property"]
     radial, _, _ = representation.magnetic_basis(
         data["initial_noncollinear_magmoms"],
         data["node_type"],
         data["edge_index"],
-        torch.zeros(3, dtype=torch.long, device="cuda"),
+        data["batch"],
+        compute_edge=False,
     )
-    radial = radial.detach().requires_grad_()
-    captured = []
-    hooks = [
-        interaction.magnetic_edge_info.register_forward_hook(
-            lambda module, args, output: captured.append((args[0], output))
+    node_inputs, edge_weights, hooks = [], [], []
+    for interaction in representation.interactions:
+        hooks.append(
+            interaction.magnetic_edge_info.register_forward_pre_hook(
+                lambda module, args: node_inputs.append(args[0])
+            )
         )
-        for interaction in representation.interactions
-    ]
+        hooks.append(
+            interaction.rejector.register_forward_pre_hook(
+                lambda module, args: edge_weights.append(args[4])
+            )
+        )
     model(dict(data))
     for hook in hooks:
         hook.remove()
     source = data["edge_index"][0]
-    for node_update, interaction, (features, weights) in zip(
-        representation.node_updates, representation.interactions, captured
+    for interaction, features, weights in zip(
+        representation.interactions, node_inputs, edge_weights, strict=True
     ):
-        node_features = node_update(radial, data["node_type"])[0]
-        expected_weights = interaction.magnetic_edge_info(node_features)[source]
-        torch.testing.assert_close(features, node_features[source])
-        torch.testing.assert_close(weights, expected_weights)
+        torch.testing.assert_close(features, radial)
+        torch.testing.assert_close(
+            weights, interaction.magnetic_edge_info(radial[source])
+        )
         # Outgoing edges with different targets use the same source weights.
         torch.testing.assert_close(weights[0], weights[2])
-        gradients = torch.autograd.grad(expected_weights[0].sum(), radial)[0]
+        gradients = torch.autograd.grad(weights[0].sum(), features)[0]
         assert gradients[1:].count_nonzero() == 0
         assert gradients[0].count_nonzero() > 0
     with monkeypatch.context() as patch:
@@ -181,9 +175,9 @@ def test_magnetic_wigner6j_model(mlp_type, monkeypatch, double_precision):
     # An axial magnetic moment is unchanged by spatial inversion.
     baseline = model(dict(data))["energy"]
     for rotation, reverse_time in (
-        (o3.rand_matrix().cuda(), False),
-        (-torch.eye(3, device="cuda"), False),
-        (torch.eye(3, device="cuda"), True),
+        (o3.rand_matrix().to(DEVICE), False),
+        (-torch.eye(3, device=DEVICE), False),
+        (torch.eye(3, device=DEVICE), True),
     ):
         transformed = dict(data)
         transformed["positions"] = data["positions"] @ rotation.T

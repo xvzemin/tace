@@ -45,16 +45,24 @@ def frozen_force_model(model):
         memory = torch.cuda.get_device_properties(distance_matrix.device).total_memory
         rep.projection_edge_limit = min(8 << 30, memory // 8) // (widths * 4)
     elif type(rep) is _OAMLRepresentation:
+        from tace.utils.env import memory_first
+
         from .tace_oam_l.projection import edge_limit
+        from .tace_oam_l.radial_rows import supports_row_plan
         from .tace_oam_l.tangent import _tangent_from_frozen, supports_radial_embedding
 
         if not supports_radial_embedding(rep):
             return model
         model = _tangent_from_frozen(frozen_export_copy(model))
         rep = model.readout_fn.representation
-        rep.saved_edge_limit = edge_limit(
-            rep, next(rep.parameters()).device, max_bytes=1 << 30
+        device = next(rep.parameters()).device
+        rep.group_radial_rows = supports_row_plan(device) and not memory_first()
+        budget = (
+            min(16 << 30, torch.cuda.mem_get_info(device)[0] // 4)
+            if rep.group_radial_rows
+            else 1 << 30
         )
+        rep.saved_edge_limit = edge_limit(rep, device, max_bytes=budget)
     else:
         from .tece_oam_rra.force import enable_saved_primals
         from .tece_oam_rra.frozen_product import FrozenBilinearProduct

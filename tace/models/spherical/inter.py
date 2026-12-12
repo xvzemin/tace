@@ -318,7 +318,6 @@ class O3CgtpInteraction(Interaction):
         batch: torch.Tensor,
         graph: Graph,
         magnetic_node_attrs: torch.Tensor | None = None,
-        magnetic_edge_feats: torch.Tensor | IndexedFeatures | None = None,
         message_cutoff: torch.Tensor | None = None,
         element: tuple[torch.Tensor, torch.Tensor | None] | None = None,
         edge_pairs=None,
@@ -386,14 +385,9 @@ class O3CgtpInteraction(Interaction):
         node_feats = self.linear_up(node_feats)
         node_feats = self.handle_lammps(node_feats, lmp_data, lmp_natoms, self.layer)
 
-        message_inputs = (
-            {
-                "magnetic_node_attrs": magnetic_node_attrs,
-                "magnetic_edge_feats": magnetic_edge_feats,
-            }
-            if magnetic_node_attrs is not None
-            else {}
-        )
+        message_inputs = {}
+        if magnetic_node_attrs is not None:
+            message_inputs["magnetic_node_attrs"] = magnetic_node_attrs
         if element is not None:
             message_inputs["element"] = element
         if message_cutoff is None:

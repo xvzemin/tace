@@ -708,6 +708,41 @@ def test_cuda_degrees_and_channels(channels, dtype, double_precision):
         torch.testing.assert_close(value, target, atol=tolerance, rtol=tolerance)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA segmented CGTP")
+def test_segmented_paths_keep_periodic_edges_and_empty_nodes():
+    from equivariantx.ops.common.cuda.o3.segmented import (
+        contract_segments,
+        incoming_segments,
+    )
+
+    tp = (
+        o3.TensorProduct(
+            "32x1o",
+            "1o",
+            "32x0e+32x2e",
+            [(0, 0, 0, "uvu", True), (0, 0, 1, "uvu", True)],
+            internal_weights=False,
+            shared_weights=False,
+        )
+        .float()
+        .cuda()
+    )
+    conv = eqx.o3.O3TensorProductConv(tp, backend="cuda").cuda()
+    index = torch.tensor([[1, 0, 1, 1, 0, 0], [0, 1, 0, 0, 1, 1]], device="cuda")
+    rows = torch.tensor([0, 1, 2, 2, 0, 3], device="cuda")
+    x = torch.randn(3, 96, device="cuda", dtype=torch.float32)
+    y = x.new_empty(6, 3).normal_()
+    w = x.new_empty(4, tp.weight_numel).normal_()
+    expected = conv(x, y, w[rows], w.new_empty(0, tp.weight_numel), index)
+    for split, images in ((0, 0), (2, 0), (0, 3)):
+        segments = incoming_segments(*index, len(x), split=split, min_images=images)
+        result = torch.zeros_like(expected)
+        contract_segments(
+            conv.kernel_metadata, index[0], x, y, w, result, rows, *segments
+        )
+        torch.testing.assert_close(result, expected, rtol=2e-5, atol=2e-5)
+
+
 @pytest.mark.parametrize("edge_count", [35, 1031])
 def test_cuda_unequal_channels(edge_count, double_precision):
     if not torch.cuda.is_available():

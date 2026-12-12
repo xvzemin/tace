@@ -8,8 +8,7 @@ from bisect import bisect_left
 import torch
 from e3nn import o3
 
-from ..linear import e3nnElementLinear
-from .base import NodeEmbedding, NodeUpdate
+from .base import NodeEmbedding
 
 
 class LinearNodeEmbedding(NodeEmbedding):
@@ -142,27 +141,6 @@ class PeriodicTableNodeEmbedding(LinearNodeEmbedding):
             + self.block(self.block_index)
         ) * 0.5
         return torch.nn.functional.embedding(node_type, weight)
-
-
-class ElementNodeUpdate(NodeUpdate):
-    """Apply one shared element-dependent map to both endpoints."""
-
-    def _setup(self) -> None:
-        self.out_dim = self.num_channel
-        self.embedding = e3nnElementLinear(
-            f"{self.num_radial_basis}x0e",
-            f"{self.num_channel}x0e",
-            num_elements=self.num_elements,
-            bias=self.use_bias,
-        )
-
-    def forward(
-        self,
-        magnetic_radial_basis: torch.Tensor,
-        node_type: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        node_info = self.embedding(magnetic_radial_basis, node_type)
-        return node_info, node_info
 
 
 NODE_EMBEDDING = {
