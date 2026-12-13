@@ -58,6 +58,8 @@ class TACETorchSimCalc(ModelInterface):
         Enable the corresponding acceleration backend when loading the model.
     enable_compile : bool, optional
         Enable the compiled model path.
+    optimize : bool, optional
+        Select an execution plan for native CUDA models. Defaults to True.
 
     Examples
     --------
@@ -85,6 +87,7 @@ class TACETorchSimCalc(ModelInterface):
         enable_compile: bool = False,
         enable_eqx: bool | None = None,
         enable_luna: bool = False,
+        optimize: bool = True,
     ) -> None:
         super().__init__()
         enable_acceleration(
@@ -136,7 +139,12 @@ class TACETorchSimCalc(ModelInterface):
                 target_property.remove(name)
         model.reset_target_property(target_property)
         model.reset_fidelity_idx(fidelity_idx)
-        self.model = model.eval().requires_grad_(False)
+        model.eval().requires_grad_(False)
+        if optimize and self._device.type == "cuda":
+            from tace.execution.inference import prepare_inference
+
+            model = prepare_inference(model)
+        self.model = model
         self.r_max = model.get_cutoff()
         self.torch_element = model.get_torch_element()
         self.atomic_numbers = None

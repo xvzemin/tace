@@ -10,8 +10,9 @@ does not create a deployable package.
 Train with EQX
 --------------
 
-EQX is enabled by default. Start with ``tace-train -cn tace.yaml``. To
-additionally compile supported training operations, use the same YAML:
+EQX is enabled by default. Start with ``tace-train -cn tace.yaml``.
+TACE selects eligible fusions and CUDA Graphs automatically. To request
+compilation explicitly, use the same YAML:
 
 .. code-block:: bash
 
@@ -33,14 +34,13 @@ of EQX, install the :doc:`extra </install/install>` and set
 ``TACE_USE_EQX=0 TACE_USE_OEQ=1``. See :doc:`environment_variables` for
 other backends and precision controls.
 
-For a model-specific CUDA plan, see :doc:`atomfuse_adapters`.
-Unlike ``tace-train``, ``tace-fast-train`` always enables EQX, matrix weights
-and compilation.
+To inspect selected backends, use ``tace-train -cn tace.yaml misc.log_level=debug``.
+See :doc:`execution` for training, Python inference and export.
 
 .. toctree::
    :hidden:
 
-   atomfuse_adapters
+   execution
 
 .. _tace-export-tutorial:
 

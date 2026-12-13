@@ -35,8 +35,8 @@ pytestmark = pytest.mark.usefixtures("double_precision")
 
 
 def test_cartesian_stage_requires_stf_projection():
-    from atomfuse.models.tace.nonlinear_ace import build_product
     from equivariantx import co3
+    from tace.execution.fusion.nonlinear_ace import build_product
 
     product = co3.TensorProduct(
         "1o", "1o", "2e", [(0, 0, 0, "uuu", False)], backend="torch"
@@ -50,7 +50,7 @@ def test_cartesian_stage_requires_stf_projection():
 
 
 def test_cartesian_high_rank_keeps_factored_projector(monkeypatch):
-    from atomfuse.models.tace.nonlinear_ace import projector_matrix
+    from tace.execution.fusion.nonlinear_ace import projector_matrix
     from tace.models.cartesian.prod import NonlinearIctdACE
 
     monkeypatch.setenv("TACE_USE_EQX", "1")
@@ -164,9 +164,9 @@ def test_cartesian_compiled_training_product_stages(monkeypatch, correlation):
     not torch.cuda.is_available(), reason="CUDA joint ICTD training graph"
 )
 def test_joint_cartesian_nonlinear_training_efs(monkeypatch):
+    from tace.execution.compile.aot import synthetic_graph_sample
     from tace.lightning.torch_model import create_model
     from tace.models.adapter import TensorModel
-    from tace.models.compile.aot import synthetic_graph_sample
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
     from tace.utils.loss.normal import NormalLoss
 
@@ -808,7 +808,9 @@ def test_nonlinear_product_without_eqx(monkeypatch):
     from tace.models.cartesian.layers import cartesian_modules
 
     def unexpected(*args):
-        pytest.fail("native product setup attempted to prepare a AtomFuse program")
+        pytest.fail(
+            "native product setup attempted to prepare a TACE execution program"
+        )
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
     monkeypatch.setattr(
@@ -873,7 +875,9 @@ def test_native_full_model_trains_on_cpu(
         for p in host.readout_fn.representation.products
     )
     assert host.readout_fn.representation.interactions[-1].use_eqx
-    assert not any(type(p).__module__.startswith("atomfuse") for p in host.modules())
+    assert not any(
+        type(p).__module__.startswith("tace.execution.fusion") for p in host.modules()
+    )
     path = tmp_path / "standard.pt"
     torch.save(host, path)
 

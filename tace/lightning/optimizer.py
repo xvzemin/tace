@@ -92,8 +92,6 @@ NO_WEIGHT_DECAY_PARAMETERS = {
     ),
     EdgeReadOut: ("linear_nonlinearity.weight*",),
     DirectHessianReadout: ("node_readout.weight*",),
-    "atomfuse.adapters.sevennet.conversion.IrrepsConvolution": ("denominator",),
-    "atomfuse.adapters.equflash.conversion.FullConv": ("denominator",),
     "sevenn.nn.convolution.IrrepsConvolution": ("denominator",),
     "sevenn.nn.convolution.IrrepsScatterGatterFusedConvolution": ("denominator",),
     "GGNN.model.EquFlashV2.nn.convolution.FullConv": ("denominator",),
@@ -207,7 +205,7 @@ PARAMETER_RULES = {
     e3nnLinear: linear_parameter_roles,
     e3nnElementLinear: linear_parameter_roles,
     e3nnMoEElementLinear: linear_parameter_roles,
-    "atomfuse.models.tace.tace_oam_xl_v2.model.LinearMap": linear_parameter_roles,
+    "tace.execution.fusion.cgtp.model.LinearMap": linear_parameter_roles,
     "e3nn.nn._fc._Layer": {"weight": "matrix"},
     "e3nn.o3._linear.Linear": {"weight": "packed", "bias": "adam"},
     "e3nn.o3._tensor_product._tensor_product.TensorProduct": {"weight": "packed"},
@@ -220,7 +218,7 @@ PARAMETER_RULES = {
     },
     SymmetricContraction: {"weight": "batched_matrix"},
     "equivariantx.o2.linear.Linear": linear_parameter_roles,
-    "atomfuse.models.tace.tece_oam_rra.model.OrderLinear": linear_parameter_roles,
+    "tace.execution.fusion.rotary.model.OrderLinear": linear_parameter_roles,
     "equivariantx.co2.linear.Linear": linear_parameter_roles,
     "equivariantx.co3.linear.Linear": linear_parameter_roles,
     "equivariantx.o3.linear.Linear": linear_parameter_roles,
@@ -229,15 +227,6 @@ PARAMETER_RULES = {
     "equivariantx.o3.wigner6j.tensor_product.Wigner6jTensorProduct": {
         "weight1.*": "adam",
         "weight2.*": "adam",
-    },
-    "atomfuse.adapters.mace.symmetric_contraction.UuuSymmetricContraction": {
-        "weight": "batched_matrix",
-        "contractions.*.weights_max": "batched_matrix",
-        "contractions.*.weights.*": "batched_matrix",
-    },
-    "mace.modules.symmetric_contraction.Contraction": {
-        "weights_max": "batched_matrix",
-        "weights.*": "batched_matrix",
     },
 }
 

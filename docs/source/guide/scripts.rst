@@ -17,9 +17,7 @@ Script Overview
    * - Command
      - Purpose
    * - ``tace-train``
-     - Standard training, including generic EQX and joint AOTInductor training
-   * - ``tace-fast-train``
-     - Train with an :doc:`AtomFuse execution plan <atomfuse_adapters>`
+     - Train, resume or fine-tune with :doc:`automatic execution planning <execution>`
    * - ``tace-eval``
      - Predict from structures or cached graph shards
    * - ``tace-export-train``

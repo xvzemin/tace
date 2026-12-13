@@ -3,7 +3,7 @@
 Installation
 ============
 
-EQX and AtomFuse are included in the TACE distribution:
+EQX is included in the TACE distribution:
 
 .. code-block:: bash
 

@@ -93,8 +93,8 @@ BECs require autograd-enabled positions. Enable ``compute_bec`` in
 to 0, 1 or 2 to select a polarization component.
 
 Live compilation and joint energy, force and stress training accept prepared
-per-structure Ewald topology, including on the matching OAM-XL-v2 fast-training
-schedule. Born effective charges require eager execution. Frozen inference
+per-structure Ewald topology, including with :doc:`automatic execution planning
+</guide/execution>`. Born effective charges require eager execution. Frozen inference
 ``.pt2`` and LAMMPS deployment do not provide the required topology inputs.
 
 Solver API

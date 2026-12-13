@@ -71,7 +71,6 @@ assert not torch.cuda.is_initialized()
 assert "tace" not in sys.modules
 from equivariantx.ops.common.cuda.runtime import runtime
 assert runtime.cache_info().currsize == 0
-assert "atomfuse" not in sys.modules
 """
     result = subprocess.run(
         [sys.executable, "-B", "-c", script],

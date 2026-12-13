@@ -15,12 +15,12 @@ from torch_geometric.data import Batch
 
 from tace.dataset.graph import from_atoms
 from tace.dataset.quantity import KEYS, KeySpecification, update_keyspec_from_kwargs
+from tace.execution.compile import export_aotinductor
 from tace.foundations import tace_foundations
 from tace.lightning import export_tace, load_tace
-from tace.models.compile import export_aotinductor
 from tace.utils.env import enable_acceleration
 
-ALLOWED_BACKEND = ["state_dict", "full_model", "aoti", "atomfuse"]
+ALLOWED_BACKEND = ["state_dict", "full_model", "aoti", "optimized"]
 
 
 def parse_args():
@@ -40,12 +40,12 @@ def parse_args():
     scope.add_argument(
         "--domains",
         action="store_true",
-        help="Export a dynamic AtomFuse package for spatially partitioned inference.",
+        help="Export a dynamic TACE package for spatially partitioned inference.",
     )
     scope.add_argument(
         "--exchange",
         action="store_true",
-        help="Export a rank-local AtomFuse package for per-layer NCCL ghost exchange.",
+        help="Export a rank-local TACE package for per-layer NCCL ghost exchange.",
     )
     parser.add_argument(
         "--conv-weights", help="Frozen radial weights: spline, sample, or a YAML file"
@@ -105,21 +105,21 @@ def parse_args():
         help="Neighbor-list backend for --sample",
     )
     args = parser.parse_args()
-    if args.domains and (args.backend != "atomfuse" or args.fixed_shapes):
-        parser.error("--domains requires --backend atomfuse and dynamic shapes")
+    if args.domains and (args.backend != "optimized" or args.fixed_shapes):
+        parser.error("--domains requires --backend optimized and dynamic shapes")
     if args.exchange and (
-        args.backend != "atomfuse" or args.fixed_shapes or args.sample
+        args.backend != "optimized" or args.fixed_shapes or args.sample
     ):
         parser.error(
-            "--exchange requires --backend atomfuse and uses its own dynamic trace"
+            "--exchange requires --backend optimized and uses its own dynamic trace"
         )
     if args.fixed_shapes and (
-        args.backend not in ("aoti", "atomfuse") or not args.sample
+        args.backend not in ("aoti", "optimized") or not args.sample
     ):
-        parser.error("--fixed-shapes requires --backend aoti or atomfuse and --sample")
-    if args.backend == "atomfuse" and (args.conv_weights or args.dtype == "float64"):
+        parser.error("--fixed-shapes requires --backend aoti or optimized and --sample")
+    if args.backend == "optimized" and (args.conv_weights or args.dtype == "float64"):
         parser.error(
-            "--backend atomfuse requires FP32 weights and the original radial functions"
+            "--backend optimized requires FP32 weights and the original radial functions"
         )
     return args
 
@@ -190,7 +190,7 @@ def main():
     )
     if args.backend == "aoti":
         enable_acceleration(enable_compile=True)
-    elif args.backend == "atomfuse":
+    elif args.backend == "optimized":
         enable_acceleration(enable_eqx=True)
     model = load_tace(
         args.model,
@@ -200,7 +200,7 @@ def main():
         dtype=args.dtype,
         **(
             {"matmul": "ieee", "target_property": ["energy", "forces", "stress"]}
-            if args.backend == "atomfuse"
+            if args.backend == "optimized"
             else {}
         ),
     )
@@ -217,7 +217,7 @@ def main():
         prepare_conv_weights(model, args.conv_weights)
 
     sample_data = None
-    if args.backend in ("aoti", "atomfuse") and args.sample:
+    if args.backend in ("aoti", "optimized") and args.sample:
         sample_data = _build_sample_data(
             model,
             args.sample,
@@ -235,10 +235,14 @@ def main():
         output_path = args.output or _default_full_model_output_path(args.model)
         torch.save(model, output_path)
         print(f"[Done] full_model saved to: {output_path}")
-    elif args.backend in ("aoti", "atomfuse"):
+    elif args.backend in ("aoti", "optimized"):
         export_graph = export_aotinductor
-        if args.backend == "atomfuse":
-            from atomfuse.targets.torch import export as export_graph
+        if args.backend == "optimized":
+            from tace.execution.inference.torch import export as export_graph
+        elif args.conv_weights is None and torch.device(args.device).type == "cuda":
+            from tace.execution.inference import prepare_export
+
+            model, export_graph = prepare_export(model, export_graph)
 
         output_path = args.output or _default_aoti_output_path(args.model)
         mode = "domains" if args.domains else "exchange" if args.exchange else None

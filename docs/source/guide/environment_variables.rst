@@ -56,9 +56,7 @@ inherited values with the same names. All values must be quoted strings:
 Use the shell for CUDA device visibility and toolkit/build settings: modules
 may already have been imported before ``misc.env`` is applied.
 TACE stores equivariant Linear weights as independent channel matrices.
-``tace-fast-train`` always enables compilation and EQX. It ignores
-``TACE_USE_COMPILE`` and ``TACE_USE_EQX`` in the shell and ``misc.env``;
-these switches remain available to ``tace-train``.
+Both training commands respect explicit backend and compilation settings.
 
 Operator backends and compilation
 ---------------------------------
@@ -70,6 +68,10 @@ Operator backends and compilation
    * - Variable
      - Unset
      - Effect of ``1``
+   * - ``TACE_USE_OPTIMIZE``
+     - Automatic on supported NVIDIA GPUs
+     - Allow :doc:`execution planning <execution>`. Set ``0`` to keep the
+       configured operators without automatic model fusion.
    * - ``TACE_USE_EQX``
      - Enabled (CUDA on NVIDIA GPUs, PyTorch on CPU); ``0`` disables EQX
      - Use EquivariantX for supported convolutions, ACE contractions,
@@ -86,7 +88,7 @@ Operator backends and compilation
      - Use cuEquivariance for supported convolutions and MACE symmetric
        contractions.
    * - ``TACE_USE_COMPILE``
-     - Eager model path
+     - Automatic for eligible joint training, otherwise eager
      - Jointly compile training predictions, loss, and parameter gradients;
        compile predictions for evaluation. Independent of operator backends.
        See :doc:`acceleration` for supported training settings.

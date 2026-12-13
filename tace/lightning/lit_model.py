@@ -328,6 +328,9 @@ class LightningWrapperModel(L.LightningModule):
             logging.info("═" * 50 + "\n")
 
     def on_fit_start(self):
+        from tace.execution.training.policy import log_training_backend
+
+        log_training_backend(self.model, self.trainer)
         if hasattr(self, "ema") and self.ema is not None:
             self.ema.to(self.device)
         if isinstance(self.loss_fn, UncertaintyLoss):
@@ -613,7 +616,7 @@ def load_tace(
                 dtype=requested_dtype,
             )
         elif suffix == ".pt2":
-            from tace.models.compile import load_aotinductor
+            from tace.execution.compile import load_aotinductor
 
             model = load_aotinductor(model_path, device)
             is_aoti = True

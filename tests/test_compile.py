@@ -11,14 +11,13 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-import tace.models.compile.wrapper as compile_wrapper
+import tace.execution.compile.wrapper as compile_wrapper
 from tace.dataset.quantity import (
     SUPPORTED_EMBEDDING_PROPERTIES,
     get_embedding_property,
     get_need_property,
 )
-from tace.lightning.torch_model import create_model
-from tace.models.compile.aot import (
+from tace.execution.compile.aot import (
     TACE_AOTI_CUSTOM_OPS_LIBS_ENTRY,
     TACE_AOTI_LUNA_OPS_ENTRY,
     AOTICompiledTensorModel,
@@ -32,8 +31,9 @@ from tace.models.compile.aot import (
     size_oblivious_export,
     synthetic_graph_sample,
 )
-from tace.models.compile.compile import compiled_call, trace_and_compile, trace_to_fx
-from tace.models.compile.wrapper import CompileTensorModel, FlatTorchModel
+from tace.execution.compile.compile import compiled_call, trace_and_compile, trace_to_fx
+from tace.execution.compile.wrapper import CompileTensorModel, FlatTorchModel
+from tace.lightning.torch_model import create_model
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 from tace.models.spherical.tace import sum_node_energy
 
@@ -119,8 +119,8 @@ def test_export_node_energy_allows_one_or_more_structures():
 def test_fixed_frozen_graph_export_preserves_values_and_rejects_new_shapes(
     tmp_path, monkeypatch
 ):
+    from tace.execution.compile import aot
     from tace.models.adapter import TensorModel
-    from tace.models.compile import aot
     from tace.models.spherical.tace import SphericalTACE
 
     config = deepcopy(DEFAULT_MODEL_CONFIG)
@@ -186,7 +186,7 @@ def test_fixed_frozen_graph_export_preserves_values_and_rejects_new_shapes(
 
 @pytest.mark.parametrize("target", ["graph", "lammps"])
 def test_compiled_element_inputs(target):
-    from tace.models.compile import aot
+    from tace.execution.compile import aot
 
     metadata = {
         "tace_input_keys": '["node_type"]',
@@ -225,8 +225,8 @@ def test_compiled_element_inputs(target):
 
 @pytest.mark.parametrize("n,guard", [(2, "Eq"), (3, "Ne")])
 def test_frozen_graph_rejects_python_branch_on_independent_axes(tmp_path, n, guard):
+    from tace.execution.compile import aot
     from tace.models.adapter import TensorModel
-    from tace.models.compile import aot
     from tace.models.spherical.tace import SphericalTACE
 
     class DimerReadout(SphericalTACE):
@@ -351,9 +351,9 @@ def test_lammps_exchange_packs_rows_and_gradients(exported_op):
 
 
 def test_lammps_aoti_dynamic_receiver_rows(tmp_path, monkeypatch):
+    from tace.execution.compile import aot
+    from tace.execution.compile.wrapper import FlatLammpsModel
     from tace.models.adapter import TensorModel
-    from tace.models.compile import aot
-    from tace.models.compile.wrapper import FlatLammpsModel
     from tace.models.lammps import use_lammps_mliap_data
     from tace.models.spherical.tace import SphericalTACE
     from tace.utils.env import ACCELERATION_ENV
@@ -476,7 +476,7 @@ def test_lammps_aoti_dynamic_receiver_rows(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA AOTInductor")
 def test_single_structure_reference_energy_aoti(tmp_path):
-    from tace.models.compile.compile import inductor_options
+    from tace.execution.compile.compile import inductor_options
 
     class Readout(torch.nn.Module):
         def forward(self, base, basis, weight, scalar, types, heads, batch):
@@ -700,8 +700,8 @@ def test_joint_training_gradients(
     import inspect
     from functools import wraps
 
+    from tace.execution.compile import joint
     from tace.models.adapter import TensorModel
-    from tace.models.compile import joint
     from tace.models.sigma_reparam import update_sigma_reparam
     from tace.utils.loss.normal import NormalLoss
     from tace.utils.loss.uncertainty import UncertaintyLoss
@@ -872,7 +872,7 @@ def test_joint_training_gradients(
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_joint_loss_aliases_and_scaling(device):
-    from tace.models.compile.joint import ParameterLoss
+    from tace.execution.compile.joint import ParameterLoss
 
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
@@ -894,7 +894,7 @@ def test_joint_artifact_metadata():
     from e3nn import o3
 
     from equivariantx import co2, co3, o2
-    from tace.models.compile.artifact import module_context
+    from tace.execution.compile.artifact import module_context
 
     class Settings:
         __slots__ = ("representations", "options")
@@ -931,7 +931,7 @@ def test_joint_artifact_metadata():
 
 
 def test_joint_cache_separates_broadcast_and_dynamic_reciprocal_rows(monkeypatch):
-    from tace.models.compile import joint
+    from tace.execution.compile import joint
     from tace.utils.loss.normal import NormalLoss
 
     model = torch.nn.Linear(2, 1)
@@ -972,8 +972,8 @@ def test_joint_artifact_fixed_and_dynamic_shapes(tmp_path, monkeypatch):
     import inspect
     from types import SimpleNamespace
 
-    from tace.models.compile import joint
-    from tace.models.compile.artifact import JointArtifactCache
+    from tace.execution.compile import joint
+    from tace.execution.compile.artifact import JointArtifactCache
     from tace.utils.loss.normal import NormalLoss
 
     if "dynamic_shapes" not in inspect.signature(
@@ -1023,7 +1023,7 @@ def test_joint_artifact_fixed_and_dynamic_shapes(tmp_path, monkeypatch):
 def test_joint_artifact_contract(tmp_path, monkeypatch):
     from torch._inductor.output_code import CompiledFxGraph
 
-    from tace.models.compile.artifact import (
+    from tace.execution.compile.artifact import (
         FORMAT_VERSION,
         JointArtifactCache,
         compiled_source_identity,
@@ -1138,7 +1138,7 @@ def test_compile_metadata_comments_restore():
     from torch._inductor import ir
     from torch._inductor.codegen import triton
 
-    from tace.models.compile.compile import omit_provenance_comments
+    from tace.execution.compile.compile import omit_provenance_comments
 
     original = (ir.get_kernel_metadata, triton.get_kernel_metadata)
     with pytest.raises(RuntimeError, match="compiler error"):
@@ -1289,7 +1289,7 @@ def test_aoti_dependencies(tmp_path, monkeypatch, backend):
             SimpleNamespace(register_luna_ops=register),
         )
     importer = Mock()
-    monkeypatch.setattr("tace.models.compile.aot.importlib.import_module", importer)
+    monkeypatch.setattr("tace.execution.compile.aot.importlib.import_module", importer)
     import_custom_ops_libs(path)
     assert [call.args[0] for call in importer.call_args_list] == sorted(libs)
     if backend == "lunaequivariance":
@@ -1308,7 +1308,7 @@ def test_compiled_training_and_export(tmp_path, dtype, backend):
         if sys.platform != "linux" or torch.cuda.get_device_capability()[0] < 8:
             pytest.skip("LunaEquivariance requires Linux and compute capability >= 8.0")
         pytest.importorskip("LunaEquivariance")
-    from tace.models.compile.aot import export_aotinductor, load_aotinductor
+    from tace.execution.compile.aot import export_aotinductor, load_aotinductor
     from tace.utils.env import enable_acceleration
 
     torch.set_default_dtype(dtype)
@@ -1417,7 +1417,7 @@ def test_compiled_training_and_export(tmp_path, dtype, backend):
     script = """
 import sys
 import torch
-from tace.models.compile.aot import load_aotinductor
+from tace.execution.compile.aot import load_aotinductor
 torch.set_num_threads(4)
 case = torch.load(sys.argv[2], weights_only=True)
 model = load_aotinductor(sys.argv[1], "cuda")
@@ -1746,7 +1746,7 @@ def test_lightning_model_training_precision(
 
 
 @pytest.mark.parametrize("path_class", [PurePosixPath, PureWindowsPath])
-def test_atomfuse_aoti_output_keeps_version(monkeypatch, path_class):
+def test_tace_execution_aoti_output_keeps_version(monkeypatch, path_class):
     from tace.scripts import export_eval
 
     monkeypatch.setattr(export_eval, "Path", path_class)

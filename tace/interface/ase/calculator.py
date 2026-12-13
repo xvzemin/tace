@@ -31,11 +31,17 @@ def _single_model_input(model, graph, device):
     """Stage one stock graph without building PyG's unbatching metadata."""
     # The two native entry points both consume dict(data.items()). Looking
     # up the loaded AOTI type avoids importing the compiler for eager users.
-    aoti = sys.modules.get("tace.models.compile.aot")
+    aoti = sys.modules.get("tace.execution.compile.aot")
+    adaptive = sys.modules.get("tace.execution.inference.adaptive")
     if (
         type(graph) is Data
         and not {"__cat_dim__", "__inc__"}.intersection(vars(graph))
-        and type(model) in (TensorModel, getattr(aoti, "AOTICompiledTensorModel", None))
+        and type(model)
+        in (
+            TensorModel,
+            getattr(aoti, "AOTICompiledTensorModel", None),
+            getattr(adaptive, "AdaptiveInference", None),
+        )
         and device.type in ("cpu", "cuda")
         and not {"forward", "prepare_property_data"}.intersection(vars(model))
         and model._compiled_call_impl is None
@@ -124,8 +130,8 @@ class TACEAseCalc(Calculator):
         Enable the corresponding acceleration backend when loading the model.
     enable_compile : bool, optional
         Enable the compiled model path.
-    enable_atomfuse : bool, optional
-        Use AtomFuse for frozen CUDA inference with native radial weights.
+    optimize : bool, optional
+        Select an execution plan for native CUDA models. Defaults to True.
     conv_weights : str, pathlib.Path or dict, optional
         Frozen radial evaluator: ``"spline"``, ``"sample"``, or its YAML settings.
         Omit for native weights or an already prepared model.
@@ -136,7 +142,7 @@ class TACEAseCalc(Calculator):
     --------
     >>> from tace.interface.ase import TACEAseCalc
     >>> calc = TACEAseCalc("TACE-OAM-L", dtype="float32")  # doctest: +SKIP
-    >>> calc = TACEAseCalc("TACE-OAM-L", device="cuda", matmul="ieee", enable_atomfuse=True)  # doctest: +SKIP
+    >>> calc = TACEAseCalc("TACE-OAM-L", device="cuda", matmul="ieee")  # doctest: +SKIP
     """
 
     def __init__(
@@ -155,24 +161,11 @@ class TACEAseCalc(Calculator):
         enable_compile: bool = False,
         enable_eqx: bool | None = None,
         enable_luna: bool = False,
-        enable_atomfuse: bool = False,
+        optimize: bool = True,
         conv_weights: str | Path | dict | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
-        if enable_atomfuse:
-            if (
-                enable_eqx is False
-                or enable_oeq
-                or enable_cue
-                or enable_luna
-                or enable_compile
-                or conv_weights is not None
-            ):
-                raise ValueError(
-                    "AtomFuse requires native EQX weights without other backends."
-                )
-            enable_eqx = True
         enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
@@ -221,10 +214,10 @@ class TACEAseCalc(Calculator):
             from tace.models.conv_weights import prepare_conv_weights
 
             prepare_conv_weights(model, conv_weights)
-        if enable_atomfuse:
-            from atomfuse import optimize
+        elif optimize and self.device.type == "cuda":
+            from tace.execution.inference import prepare_inference
 
-            model = optimize(model, family="tace", frozen=True)
+            model = prepare_inference(model)
         self.keySpecification = KeySpecification()
         update_keyspec_from_kwargs(self.keySpecification, KEYS)
         self.model = model

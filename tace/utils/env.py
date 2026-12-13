@@ -77,6 +77,7 @@ DEVICE = {
 LETTERS = list(ascii_letters)[3:]
 
 ACCELERATION_ENV = {
+    "optimize": "TACE_USE_OPTIMIZE",
     "eqx": "TACE_USE_EQX",
     "luna": "TACE_USE_LUNA",
     "oeq": "TACE_USE_OEQ",

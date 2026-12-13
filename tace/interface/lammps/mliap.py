@@ -80,6 +80,15 @@ class TACELammpsCalc(MLIAPUnified):
         self._validate_lammps_data(data, device)
         self.device = device
         self.model = self.model.to(device)
+        if type(self) is TACELammpsCalc and device.type == "cuda":
+            from tace.execution.planner import enabled
+
+            if enabled():
+                from tace.execution.inference.lammps.distributed import lower_rank_local
+
+                self.regional_layers = lower_rank_local(
+                    self.model.model, backend="cuda"
+                )
         logging.info(f"TACE model initialized on device: {device}")
         self.initialized = True
 
@@ -219,7 +228,7 @@ class TACEAOTILammpsCalc(TACELammpsCalc):
         return state
 
     def _initialize_device(self, data):
-        from tace.models.compile import load_lammps_aotinductor
+        from tace.execution.compile import load_lammps_aotinductor
 
         device = torch.as_tensor(data.elems).device
         self._validate_lammps_data(data, device)

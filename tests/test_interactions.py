@@ -231,7 +231,7 @@ def test_uv_o2_compile_and_force_training(
 ):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
-    from tace.models.compile.compile import trace_to_fx
+    from tace.execution.compile.compile import trace_to_fx
 
     torch._dynamo.reset()
     monkeypatch.setenv("TACE_USE_EQX", "1")
@@ -428,7 +428,7 @@ def test_luna_scatter(dtype):
 def test_tece_packed_frames(monkeypatch, mmax, edges, double_precision):
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    from atomfuse.models.tace.tece_oam_rra.interaction import stream
+    from tace.execution.fusion.rotary.interaction import stream
     from tace.models.spherical.tece_oam_rra import Convolution
 
     monkeypatch.setenv("TACE_USE_EQX", "1")
@@ -502,7 +502,7 @@ def test_tece_packed_frames(monkeypatch, mmax, edges, double_precision):
 
 
 def test_rra_order_linear_preserves_parameters_and_derivatives(double_precision):
-    from atomfuse.models.tace.tece_oam_rra.model import OrderLinear
+    from tace.execution.fusion.rotary.model import OrderLinear
     from tace.lightning.optimizer import get_parameter_roles
 
     ref = o2.Linear(
@@ -525,11 +525,11 @@ def test_rra_order_linear_preserves_parameters_and_derivatives(double_precision)
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_rra_indexed_frame_derivatives():
-    from atomfuse.models.tace.tece_oam_rra.model import (
+    from equivariantx.utils.outputs import EDGE, NODE
+    from tace.execution.fusion.rotary.model import (
         IndexedFrame,
         rotation_layout,
     )
-    from equivariantx.utils.outputs import EDGE, NODE
 
     rng = torch.Generator(device="cuda").manual_seed(972)
 
@@ -575,7 +575,7 @@ def test_rra_indexed_frame_derivatives():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_rra_edge_expansion_derivatives():
-    from atomfuse.models.tace.tece_oam_rra.model import edge_expansion
+    from tace.execution.fusion.rotary.model import edge_expansion
 
     channels = 4
     rows = (
@@ -733,7 +733,7 @@ def test_tece_state_dict(device, mmax, gate_m0, double_precision):
     torch.testing.assert_close(actual, expected, atol=2e-12, rtol=1e-10)
     torch.testing.assert_close(restored(*args), expected, atol=2e-12, rtol=1e-10)
     if mmax == 2 and not gate_m0 and device == "cpu":
-        from tace.models.compile.compile import trace_to_fx
+        from tace.execution.compile.compile import trace_to_fx
 
         def evaluate(*values):
             output = model(*values)
@@ -786,14 +786,14 @@ def test_tece_state_dict(device, mmax, gate_m0, double_precision):
 def test_tece_streaming_derivatives(monkeypatch, device, edges, use_bias):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    from atomfuse.models.tace.tece_oam_rra.interaction import stream
+    from tace.execution.fusion.rotary.interaction import stream
     from tace.models.spherical.tece_oam_rra import Convolution
 
     if edges == 1025 and device == "cuda":
         from functools import partial
 
-        import atomfuse.ops.cuda.tece_attention as execution
         import equivariantx.ops.common.cuda.execution as convolution_execution
+        import tace.execution.fusion.kernels.cuda.tece_attention as execution
 
         monkeypatch.setattr(execution, "BACKWARD_TILE_SIZE", 256)
         monkeypatch.setattr(
@@ -937,7 +937,7 @@ def test_tece_native_variants(monkeypatch, gate_m0, mmax, dtype):
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     import equivariantx.ops.common.recompute as recompute
-    from atomfuse.models.tace.tece_oam_rra.interaction import stream
+    from tace.execution.fusion.rotary.interaction import stream
     from tace.models.mlp import get_scaled_activation
     from tace.models.spherical.tece_oam_rra import Convolution
 
@@ -1067,7 +1067,7 @@ def test_uu_o2_compile_and_empty_graph(double_precision):
         for a, b in zip(*gradients):
             torch.testing.assert_close(a, b, atol=3e-9, rtol=3e-9)
         if edges == 7:
-            from tace.models.compile.compile import trace_to_fx
+            from tace.execution.compile.compile import trace_to_fx
 
             def energy_forces(*values):
                 energy = evaluate(*values).square().sum()

@@ -17,12 +17,13 @@ finetune: null # mixed LoRAFT / DoRAFT / FullFT, or an explicit mapping or YAML 
 misc:
   project_name: Example
   global_seed: 42
-  device: cuda # cpu or cuda
+  device: auto # statistics and data loading: auto, cpu or cuda
   ignore_warning: true
   log_level: debug # info or debug
   env: # Applied before model construction; overrides matching shell variables. Use strings.
     WANDB_MODE: offline # offline or online logging
     # Backend switches are independent of compilation. EQX is enabled by default; other backends are opt-in.
+    # TACE_USE_OPTIMIZE: "0" # disable automatic model fusion and graph replay
     # TACE_USE_EQX: "1" # supported EquivariantX operators
     # TACE_USE_COMPILE: "1" # torch.compile training/evaluation; not an exported AOTI package
     # TACE_USE_LUNA: "1" # supported LunaEquivariance convolutions
@@ -86,7 +87,7 @@ trainer:
   # strategy: # Recommended for single-node training.
   #   _target_: tace.utils.strategy.SimpleDDPStrategy
   gradient_clip_val: 10.0
-  enable_progress_bar: true # always set this to true to show progress_bar
+  enable_progress_bar: true
   log_every_n_steps: 1000
 
   # Generally, no modification is required

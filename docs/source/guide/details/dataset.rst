@@ -148,6 +148,8 @@ not enter these statistics. Finetuning and resume reuse model statistics.
        batch_size: 16384
        num_workers: 0
 
+``misc.device: auto`` selects CUDA for statistics when available and allowed
+by ``trainer.accelerator``, otherwise CPU.
 Disk LMDB statistics use all visible GPUs when ``misc.device: cuda``. An explicit
 device, such as ``cuda:0``, selects one GPU. Externally launched distributed ranks
 use their own device. CPU and other storage modes use the configured single

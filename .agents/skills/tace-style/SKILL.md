@@ -22,6 +22,12 @@ Use this four-line header only for TACE package source files under `tace/`. Do n
 
 Keep any shebang or encoding declaration first. Use the language's comment syntax outside Python. Preserve upstream authors, licenses and notices for adapted code.
 
+## Execution plans
+
+Keep TACE-specific planning, fusion, compilation and deployment in [tace/execution](../../../tace/execution/). Match the live model and requested outputs, not a checkpoint name. Keep reusable equivariant operators in EQX. Preserve ordinary execution on unsupported devices.
+
+Compare against the native model with identical weights, structures, precision and requested outputs. Check forces, stress and training gradients where applicable. Exercise the target that changed. Verify speed and peak memory on the same workload.
+
 ## Write the interface
 
 - Use PascalCase for classes, snake_case for files, functions and arguments, and uppercase for fixed policy constants. Do not prefix shared names with an underscore. Keep a leading underscore for private details, required hooks such as `_load_from_state_dict`, and reserved configuration keys.

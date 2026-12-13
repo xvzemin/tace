@@ -10,8 +10,8 @@ import torch
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.trainer.states import TrainerFn
 
-from ..lightning.atomfuse import (
-    AtomFuseTrainingCallback as AtomFuseTrainingCallback,
+from ..lightning.execution import (
+    ExecutionCallback as ExecutionCallback,
 )
 from .ema import ExponentialMovingAverage
 

@@ -92,7 +92,7 @@ or :doc:`choose training data </start/data>`.
 Run the ``pip install ".[extra]"`` commands below **from the checkout root**.
 For a PyPI installation use ``tace[extra]`` only if that release provides
 the extra. For example, `v0.2.4 <https://pypi.org/project/TACE/0.2.4/>`__
-does not include AtomFuse or the ``spb`` extra.
+does not include the ``spb`` extra.
 
 .. _optional-components:
 .. _install-accelerators:
@@ -116,14 +116,8 @@ environment switch is needed. EQX selects CUDA on an available NVIDIA GPU
 and PyTorch otherwise. Native CUDA kernels need a compatible CUDA toolkit
 and C++ compiler; CPU execution needs no CUDA toolkit.
 
-.. _install-atomfuse:
-
-AtomFuse
-^^^^^^^^
-
-:doc:`AtomFuse </guide/atomfuse_adapters>` is included in the same source
-installation as EQX. You can inspect a TACE plan on CPU. Executing the plan
-requires an NVIDIA GPU and CUDA-enabled PyTorch.
+TACE also includes :doc:`automatic execution planning </guide/execution>`.
+No separate runtime package is required.
 
 .. _install-oeq:
 

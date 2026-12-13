@@ -8,7 +8,15 @@ import equivariantx  # noqa: F401
 
 from .adapter import TensorModel
 from .cartesian import CartesianTACE
-from .compile import CompileTensorModel
 from .spherical import SphericalTACE
+
+
+def __getattr__(name):
+    if name == "CompileTensorModel":
+        from tace.execution.compile import CompileTensorModel
+
+        return CompileTensorModel
+    raise AttributeError(name)
+
 
 __all__ = ["CartesianTACE", "SphericalTACE", "TensorModel", "CompileTensorModel"]

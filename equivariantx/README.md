@@ -5,7 +5,7 @@ using PyTorch, with optional fused CUDA implementations.
 
 ## Installation
 
-EQX and AtomFuse are included in the TACE distribution:
+EQX is included in the TACE distribution:
 
 ```bash
 git clone https://github.com/xvzemin/tace.git
@@ -52,8 +52,7 @@ and Tetris classification with independent interaction and product operators.
 Each space provides convolutions, symmetric and asymmetric contractions, and
 `TransposeIrrepsLayout`. See [convolution weights](https://tace.readthedocs.io/en/latest/equivariantx/api/convolutions.html)
 and [shared neural network modules](https://tace.readthedocs.io/en/latest/equivariantx/api/nn.html).
-Model adapters and specialized execution are in the bundled
-[AtomFuse](../atomfuse/README.md) package.
+TACE-specific execution plans are in [tace.execution](../tace/execution/).
 
 ## Tests
 
@@ -65,7 +64,7 @@ pytest equivariantx/tests
 ```
 
 CUDA tests require a GPU and CUDA build dependencies. EQX tests do not require
-TACE or AtomFuse.
+TACE.
 
 ## License
 

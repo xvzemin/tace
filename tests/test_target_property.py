@@ -2278,8 +2278,8 @@ def test_native_les_model_training_and_reload(
     """The ordinary E/F/S path trains all latent heads without the LES package."""
     import sys
 
-    from tace.models.compile.aot import _frozen_graph_model, as_joint_export_model
-    from tace.models.compile.wrapper import FlatTorchModel
+    from tace.execution.compile.aot import _frozen_graph_model, as_joint_export_model
+    from tace.execution.compile.wrapper import FlatTorchModel
     from tace.models.les import LES_INPUTS, LatentMultipoleEwald
 
     monkeypatch.setitem(sys.modules, "les", None)

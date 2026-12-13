@@ -1191,30 +1191,11 @@ def test_optimizer_semantic_muon_groups(muon_mode):
 def test_optimizer_eqx_parameter_roles(caplog):
     from e3nn import o3
 
-    from atomfuse.adapters.mace.symmetric_contraction import (
-        UuuSymmetricContraction,
-    )
     from equivariantx import co2, co3, o2
     from equivariantx import o3 as eqx_o3
     from tace.lightning.optimizer import get_optimizer_param_groups
 
-    class Contraction(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.correlation = 2
-            self.weights_max = torch.nn.Parameter(torch.randn(3, 2, 4))
-            self.weights = torch.nn.ParameterList(
-                [torch.nn.Parameter(torch.randn(3, 2, 4))]
-            )
-
-        def U_tensors(self, degree):
-            return torch.ones(*([1] * (degree + 1)), 2)
-
-    original = torch.nn.Module()
-    original.irreps_in = original.irreps_out = o3.Irreps("4x0e")
-    original.contractions = torch.nn.ModuleList([Contraction()])
     model = torch.nn.Module()
-    model.product = UuuSymmetricContraction(original, backend="torch")
     model.norm = torch.nn.LayerNorm((4, 6))
     model.o3_linear = eqx_o3.Linear("4x0e+4x1o", "6x0e+6x1o", biases=True)
     model.o3_product = eqx_o3.TensorProduct(
@@ -1242,8 +1223,7 @@ def test_optimizer_eqx_parameter_roles(caplog):
 
     groups = get_optimizer_param_groups(model, 0.1, use_muon=True)
     by_param = {id(p): group for group in groups for p in group["params"]}
-    coefficients = {id(p) for p in model.product.parameters()}
-    coefficients.add(id(model.o3_product.weight[1]))
+    coefficients = {id(model.o3_product.weight[1])}
     assert len(by_param) == len(list(model.parameters()))
     assert coefficients
     coefficients.update(
@@ -1930,7 +1910,7 @@ def test_muon_linear_matrices_are_independent(elements, experts):
 
 
 def test_oam_linear_keeps_optimizer_role():
-    from atomfuse.models.tace.tace_oam_xl_v2.model import (
+    from tace.execution.fusion.cgtp.model import (
         LinearMap,
         transplant,
     )

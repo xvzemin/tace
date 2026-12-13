@@ -13,29 +13,27 @@ import lightning as L
 from hydra.utils import instantiate
 from lightning.pytorch.callbacks import (
     ModelCheckpoint,
+    ProgressBar,
     StochasticWeightAveraging,
     TQDMProgressBar,
 )
 from lightning.pytorch.plugins.precision import MixedPrecision, Precision
 from torch_geometric.loader import DataLoader
 
-# from lightning.pytorch.callbacks.progress.rich_progress import RichProgressBarTheme
 from ..utils.callbacks import PrintMetricsCallback
 from ..utils.env import acceleration_enabled
 from ..utils.logger import log_parameters
 from ..utils.precision import resolve_precision
-from .atomfuse import AtomFuseTrainingCallback
+from .execution import ExecutionCallback
 from .lit_model import LightningWrapperModel
 
 
-def check_training_entry(cfg, *, fast):
-    """Validate the selected training route before dataset preparation."""
-    if fast and (cfg.get("finetune_from_model") or cfg.get("finetune")):
+def check_training_entry(cfg):
+    """Validate training options before dataset preparation."""
+    if "fast_schedule" in cfg:
         raise ValueError(
-            "Use tace-train for fine-tuning. AtomFuse requires merged weights."
+            "Remove fast_schedule. The training plan is selected automatically."
         )
-    if not fast and cfg.get("fast_schedule") is not None:
-        raise ValueError("fast_schedule is only supported by tace-fast-train")
     if cfg.get("trainer", {}).get("callbacks"):
         raise ValueError(
             "Configure callbacks under top-level callbacks, not trainer.callbacks."
@@ -46,18 +44,8 @@ def check_training_entry(cfg, *, fast):
             for key in ("training_package", "replay_bucket"):
                 if key in callback:
                     raise ValueError(
-                        f"{key} requires _target_: tace.utils.callbacks.AtomFuseTrainingCallback"
+                        f"{key} requires _target_: tace.utils.callbacks.ExecutionCallback"
                     )
-        if not fast and (
-            isinstance(callback, AtomFuseTrainingCallback)
-            or target
-            in (
-                "tace.utils.callbacks.AtomFuseTrainingCallback",
-                "tace.lightning.atomfuse.AtomFuseTrainingCallback",
-                AtomFuseTrainingCallback,
-            )
-        ):
-            raise ValueError("Use tace-fast-train for a AtomFuseTrainingCallback.")
 
 
 def _maybe_start_wsd_decay_on_resume(cfg: Dict, resume_ckpt: str) -> None:
@@ -95,8 +83,7 @@ def build_trainer(
     cfg: Dict,
     dataloader_valid: DataLoader = None,
     *,
-    fast: bool = False,
-    module_type: type[LightningWrapperModel] = LightningWrapperModel,
+    execution: str = "native",
 ) -> L.Trainer:
     """Build and configure a PyTorch Lightning Trainer.
 
@@ -117,16 +104,7 @@ def build_trainer(
     # === Configuration Preprocessing ===
     if not isinstance(cfg, Dict):
         raise TypeError(f"Expected DictConfig type, got {type(cfg)}")
-    check_training_entry(cfg, fast=fast)
-
-    # A specialized fast module owns its fit lifecycle (e.g. OAM's capture);
-    # it must never also install the generic execution callback.
-    generic_fast = fast and module_type is LightningWrapperModel
-    if fast and not generic_fast:
-        from .oamv2 import OAMLightningModule
-
-        if module_type is not OAMLightningModule:
-            raise ValueError("Unsupported specialized tace-fast-train module.")
+    check_training_entry(cfg)
 
     # === Logger Configuration ===
     logger_cfg = cfg.get("logger", None)
@@ -140,7 +118,7 @@ def build_trainer(
     # === User Callbacks Configuration ===
     initialized_callbacks = []
     for cb_name, cb_config in cfg.get("callbacks", {}).items():
-        if isinstance(cb_config, AtomFuseTrainingCallback):
+        if isinstance(cb_config, ExecutionCallback):
             initialized_callbacks.append(cb_config)
             continue
         target = cb_config.get("_target_") if isinstance(cb_config, Mapping) else None
@@ -161,29 +139,29 @@ def build_trainer(
             )
             # This explicit execution-provider request must not fall back to a
             # different training path if its Hydra construction fails.
-            if fast:
+            if (
+                str(target).endswith(".ExecutionCallback")
+                or target is ExecutionCallback
+            ):
                 raise RuntimeError(error_msg) from e
             logging.error(error_msg, exc_info=True)
 
-    providers = [
-        c for c in initialized_callbacks if isinstance(c, AtomFuseTrainingCallback)
-    ]
-    if providers and not fast:
-        raise ValueError("Use tace-fast-train for a AtomFuseTrainingCallback.")
-    if providers and not generic_fast:
+    providers = [c for c in initialized_callbacks if isinstance(c, ExecutionCallback)]
+    if providers and execution != "regional":
         raise ValueError(
-            "The specialized fast schedule cannot also use AtomFuseTrainingCallback."
+            f"ExecutionCallback is incompatible with {execution} training."
         )
     if len(providers) > 1:
-        raise ValueError("Configure at most one AtomFuseTrainingCallback.")
-    if generic_fast and not providers:
-        initialized_callbacks.insert(0, AtomFuseTrainingCallback())
+        raise ValueError("Configure at most one ExecutionCallback.")
+    if execution == "regional" and not providers:
+        initialized_callbacks.insert(0, ExecutionCallback())
 
     # === Built-in callbacks ===
-    initialized_callbacks += [
-        PrintMetricsCallback(),
-        TQDMProgressBar(),  # not allow use hydra to build progress_bar to avoid bug
-    ]
+    initialized_callbacks.append(PrintMetricsCallback())
+    if cfg["trainer"].get("enable_progress_bar", True) and not any(
+        isinstance(callback, ProgressBar) for callback in initialized_callbacks
+    ):
+        initialized_callbacks.append(TQDMProgressBar())
 
     # === Disallow SWA callback ===
     swa_cbs = [
@@ -232,6 +210,11 @@ def build_trainer(
             filter_keys = ["logger", "callbacks", "precision", "plugins"]
             if k not in filter_keys:
                 filter_trainer_cfg.update({k: v})
+        if execution == "capture" and trainer_cfg.get("strategy", "auto") == "auto":
+            filter_trainer_cfg["strategy"] = {
+                "_target_": "tace.utils.strategy.SimpleDDPStrategy"
+            }
+            logging.debug("Selected SimpleDDPStrategy for joint E/F/S gradients.")
         if cfg.get("dataset", {}).get("no_valid_set", False):
             filter_trainer_cfg["num_sanity_val_steps"] = 0
         policy = resolve_precision(cfg, training=True)
@@ -286,13 +269,17 @@ def train(
     datamodule,
     target_property,
     embedding_property: list[str] = [],
-    *,
-    module_type: type[LightningWrapperModel] = LightningWrapperModel,
-    fast: bool = False,
 ):
+    from tace.execution.training.policy import training_mode
+
     resolve_precision(cfg, training=True).apply()
-    if fast and hasattr(model, "finetune_config"):
-        raise ValueError("Resume fine-tuning with tace-train, not tace-fast-train.")
+    execution = training_mode(cfg, model)
+    logging.debug("Training execution: %s, model=%s", execution, type(model).__name__)
+    module_type = LightningWrapperModel
+    if execution == "capture":
+        from .capture import CapturedTrainingModule
+
+        module_type = CapturedTrainingModule
     lit_model = module_type(
         cfg,
         model,
@@ -307,7 +294,7 @@ def train(
         if lit_model.automatic_optimization
         else dict(cfg, trainer=dict(cfg["trainer"], gradient_clip_val=None))
     )
-    trainer = build_trainer(trainer_cfg, fast=fast, module_type=module_type)
+    trainer = build_trainer(trainer_cfg, execution=execution)
 
     # TRAIN AND VALID
     resume_ckpt = cfg.get("resume_from_model", None)

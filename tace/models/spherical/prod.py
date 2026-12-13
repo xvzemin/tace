@@ -562,7 +562,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
 
     def build_eqx(self) -> None:
         """Build the fused product from its operators and parameters."""
-        from atomfuse.models.tace.nonlinear_ace import (
+        from tace.execution.fusion.nonlinear_ace import (
             build,
             build_product,
         )
@@ -590,7 +590,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
             # Inductor reuses the native factors across force derivatives.
             and not (self.training and acceleration_enabled("compile"))
         ):
-            from atomfuse.models.tace.nonlinear_ace import run
+            from tace.execution.fusion.nonlinear_ace import run
 
             output = run(self, node_feats, node_type)
         else:

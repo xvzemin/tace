@@ -27,8 +27,8 @@ energy and forces are needed.
 For a multi-fidelity model, set ``fidelity_idx`` on the calculator or pass
 an integer tensor of shape ``(n_systems,)`` in ``state.system_extras["fidelity_idx"]``.
 
-For frozen CUDA energy, force and stress inference with a compiled
-AtomFuse potential and variable edge counts, see :doc:`atomfuse_adapters`.
+For repeated CUDA calculations, see :doc:`execution`. Set ``optimize=False``
+on ``TACETorchSimCalc`` to compare with the same unplanned model.
 
 .. _torchsim-neighbor-lists:
 

@@ -80,10 +80,10 @@ on one node:
 For multiple nodes, use the scheduler's MPI launcher, make the loader and its
 dependencies available to each rank, and set the GPU count per node according
 to the `Kokkos launch guide <https://docs.lammps.org/Speed_kokkos.html>`__.
-For supported regional distributed models, ``--backend atomfuse-regional-mpi``
-exports a dedicated ML-IAP loader. The FP32 ``atomfuse`` (capacity)
-and ``atomfuse-throughput`` loaders are **single-rank**, not MPI
-replacements. See :doc:`AtomFuse deployment targets <atomfuse_adapters>`.
+For supported regional distributed models, ``--backend regional-mpi``
+exports a dedicated ML-IAP loader. The FP32 ``optimized`` (capacity)
+and ``optimized-throughput`` loaders are **single-rank**, not MPI
+replacements. See :doc:`execution`.
 
 .. dropdown:: Check MPI exchange with only one GPU
 

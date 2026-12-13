@@ -13,9 +13,8 @@ Choose the extension point that matches what you are adding:
   for model assembly. Reusable equivariant operators belong in
   :doc:`EquivariantX </equivariantx>`. Keep their usage examples and
   parameter and shape descriptions in the API docstrings.
-* **A model-specific execution plan:** first :doc:`inspect the existing
-  plan </guide/atomfuse_adapters>`. A new whole-model TACE schedule declares
-  ``TASKS``, ``matches`` and ``optimize`` in ``atomfuse.models.tace``;
-  deployment adapters belong in ``atomfuse.targets``. Compare the selected
-  target with the eager model using the
-  `AtomFuse tests <https://github.com/xvzemin/tace/tree/main/atomfuse/tests>`__.
+* **An execution plan:** :doc:`inspect the selected plan </guide/execution>`.
+  Match the operations and tensor shapes in the live model. Put TACE-specific
+  fusions in ``tace.execution.fusion`` and keep training and inference targets
+  separate. Compare against the native model in the
+  `execution tests <https://github.com/xvzemin/tace/tree/main/tests/execution>`__.

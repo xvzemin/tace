@@ -6,7 +6,6 @@
 import copy
 import logging
 import warnings
-from contextlib import nullcontext
 from pathlib import Path
 
 import hydra
@@ -28,9 +27,8 @@ from tace.dataset.statistics import (
     missing_model_statistics,
     prepare_atomic_energies,
 )
-from tace.lightning.atomfuse import atomfuse_source
 from tace.lightning.finetune import resolve_finetune
-from tace.lightning.lit_model import LightningWrapperModel, finetune, load_tace
+from tace.lightning.lit_model import finetune, load_tace
 from tace.lightning.torch_model import create_model
 from tace.lightning.trainer import check_training_entry, train
 from tace.utils.cfg import deep_convert, save_full_cfg, training_cli
@@ -69,6 +67,14 @@ def initialize(cfg):
         except Exception:
             pass
     set_env(cfg)
+    trainer = cfg.setdefault("trainer", {})
+    accelerator = trainer.get("accelerator", "auto")
+    cuda = accelerator in ("auto", "cuda", "gpu") and torch.cuda.is_available()
+    if accelerator == "auto" and not cuda:
+        trainer["accelerator"] = "cpu"
+    if cfg["misc"].get("device", "auto") == "auto":
+        cfg["misc"]["device"] = "cuda" if cuda else "cpu"
+    logging.debug("Data preparation device: %s", cfg["misc"]["device"])
     set_global_seed(cfg)
     set_precision(cfg)
     save_full_cfg(cfg)
@@ -199,20 +205,10 @@ def build(cfg: DictConfig):
     return cfg, statistics, target_property, embedding_property, model, datamodule
 
 
-def train_from_config(
-    cfg: DictConfig, module_type=LightningWrapperModel, *, fast=False
-):
-    """Build the dataset and run the shared fit and test lifecycle."""
-    check_training_entry(cfg, fast=fast)
-    source = (
-        atomfuse_source(cfg.get("misc", {}).get("env", {}))
-        if fast and module_type is LightningWrapperModel
-        else nullcontext()
-    )
-    with source:
-        cfg, statistics, target_property, embedding_property, model, datamodule = build(
-            cfg
-        )
+@training_cli
+def main(cfg: DictConfig):
+    check_training_entry(cfg)
+    cfg, statistics, target_property, embedding_property, model, datamodule = build(cfg)
     train(
         cfg=cfg,
         statistics=statistics,
@@ -220,14 +216,7 @@ def train_from_config(
         datamodule=datamodule,
         target_property=target_property,
         embedding_property=embedding_property,
-        module_type=module_type,
-        fast=fast,
     )
-
-
-@training_cli
-def main(cfg: DictConfig):
-    train_from_config(cfg)
 
 
 if __name__ == "__main__":

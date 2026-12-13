@@ -45,7 +45,7 @@ class NonlinearIctdACE(FullyConnectedAsymmetricContraction):
         self._clear_eqx()
         if not isinstance(self.irreps_in, co3.Irreps):
             return  # Temporary spherical layout during _setup.
-        from atomfuse.models.tace.nonlinear_ace import (
+        from tace.execution.fusion.nonlinear_ace import (
             MAX_INLINE_STF_RANK,
             build,
         )

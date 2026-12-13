@@ -15,7 +15,7 @@ import torch
 from packaging.requirements import Requirement
 
 
-def check_model(device, *, cartesian=False, rotary=False, radial=None, atomfuse=False):
+def check_model(device, *, cartesian=False, rotary=False, radial=None, planned=False):
     from copy import deepcopy
 
     from ase import Atoms
@@ -62,17 +62,17 @@ def check_model(device, *, cartesian=False, rotary=False, radial=None, atomfuse=
         neighborlist_backend="ase",
     )
     data = Batch.from_data_list([graph]).to(device).to_dict()
-    if atomfuse:
-        from atomfuse import optimize
+    if planned:
+        from tace import optimize
 
         host = model.double()
-        model = optimize(host, family="tace", task="training")
-        assert model is not host
+        model = optimize(host)
+        assert model.execution_plan.task == "training"
         params = dict(host.named_parameters())
         assert all(params[n] is p for n, p in model.named_parameters())
         expected = host(data)
     outputs = model(data)
-    if atomfuse:
+    if planned:
         for key in targets:
             torch.testing.assert_close(outputs[key], expected[key])
     assert outputs["forces"].shape == (2, 3)
@@ -86,7 +86,7 @@ def main():
     dist = distribution("tace")
     contents = {p.as_posix() for p in dist.files}
     source = Path(__file__).resolve().parents[1]
-    for package in ("atomfuse", "equivariantx", "tace"):
+    for package in ("equivariantx", "tace"):
         path = f"{package}/__init__.py"
         assert path in contents
         module = import_module(package)
@@ -107,9 +107,8 @@ def main():
     } <= contents
     assert not {
         Requirement(r).name.lower().replace("_", "-") for r in dist.requires
-    } & {"equivariantx", "atomfuse"}
+    } & {"equivariantx"}
 
-    from atomfuse import optimize
     from equivariantx.o3 import ElementwiseTensorProduct
     from equivariantx.ops import resolve_backend
 
@@ -122,19 +121,11 @@ def main():
     torch.testing.assert_close(
         torch.autograd.grad(value.sum(), vector)[0], 2 * vector / 3**0.5
     )
-    try:
-        optimize(torch.nn.Linear(1, 1, device="cpu"), family="tace")
-    except RuntimeError as error:
-        assert "requires an NVIDIA CUDA device" in str(error)
-    else:
-        raise AssertionError("AtomFuse accepted CPU execution")
-
     os.environ["TACE_USE_EQX"] = "0"
     check_model(device)
     check_model(device, radial="ejn")
-    if device == "cuda":
-        check_model(device, atomfuse=True)
     os.environ["TACE_USE_EQX"] = "1"
+    check_model(device, planned=True)
     check_model(device, cartesian=True)
     check_model(device, rotary=True)
     print(
