@@ -709,7 +709,8 @@ def test_cuda_degrees_and_channels(channels, dtype, double_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA segmented CGTP")
-def test_segmented_paths_keep_periodic_edges_and_empty_nodes():
+@pytest.mark.parametrize("channels,paths", [(32, 2), (64, 32)])
+def test_segmented_paths_keep_periodic_edges_and_empty_nodes(channels, paths):
     from equivariantx.ops.common.cuda.o3.segmented import (
         contract_segments,
         incoming_segments,
@@ -717,10 +718,10 @@ def test_segmented_paths_keep_periodic_edges_and_empty_nodes():
 
     tp = (
         o3.TensorProduct(
-            "32x1o",
+            f"{channels}x1o",
             "1o",
-            "32x0e+32x2e",
-            [(0, 0, 0, "uvu", True), (0, 0, 1, "uvu", True)],
+            [(channels, "0e"), (channels, "2e")] * (paths // 2),
+            [(0, 0, i, "uvu", True) for i in range(paths)],
             internal_weights=False,
             shared_weights=False,
         )
@@ -730,7 +731,7 @@ def test_segmented_paths_keep_periodic_edges_and_empty_nodes():
     conv = eqx.o3.O3TensorProductConv(tp, backend="cuda").cuda()
     index = torch.tensor([[1, 0, 1, 1, 0, 0], [0, 1, 0, 0, 1, 1]], device="cuda")
     rows = torch.tensor([0, 1, 2, 2, 0, 3], device="cuda")
-    x = torch.randn(3, 96, device="cuda", dtype=torch.float32)
+    x = torch.randn(3, 3 * channels, device="cuda", dtype=torch.float32)
     y = x.new_empty(6, 3).normal_()
     w = x.new_empty(4, tp.weight_numel).normal_()
     expected = conv(x, y, w[rows], w.new_empty(0, tp.weight_numel), index)

@@ -45,6 +45,10 @@ def incoming_segments(source, target, num_nodes, *, split=0, min_images=0):
     return order, ptr.int(), ptr.new_empty((num_nodes, 0), dtype=torch.int32)
 
 
+def wide_path_groups(paths):
+    return len(paths) >= 32 and all(p[3] == 64 and max(p[5:8]) <= 11 for p in paths)
+
+
 def try_segmented(metadata, source, target, call, pair_index):
     """Select a destination warp for large, independent FP32 CG paths."""
     roles, values, outputs, _ = call
@@ -64,11 +68,7 @@ def try_segmented(metadata, source, target, call, pair_index):
     x, w, _, y = values[:4]
     z = outputs[0]
     paths = parse_metadata(metadata)[0]
-    if (
-        len(paths) < 32
-        or any(path[3] != 64 or max(path[5:8]) > 11 for path in paths)
-        or not independent_paths(metadata, z.size(1))
-    ):
+    if not wide_path_groups(paths) or not independent_paths(metadata, z.size(1)):
         return False
     order, ptr = prepare_graph(source, target, 1, z.size(0))
     owners = ptr.new_empty((z.size(0), 0), dtype=torch.int32)
@@ -151,7 +151,9 @@ def segment_plan(metadata, dims, mode, device):
         raise ValueError(
             "Expected separate weighted channel-wise paths with whole warps."
         )
-    groups = list(path_groups(paths, int(mode == 2), 4))
+    # Reuse a source irrep across paths, or one harmonic across periodic images.
+    size = (12, 4, 8)[mode] if wide_path_groups(paths) else 4
+    groups = list(path_groups(paths, int(mode == 2), size))
     code = [segment_source(group, dims, mode) for group in groups]
     compiled = kernels(code, device)
     return [(compiled[s], g[0][3] // 32) for s, g in zip(code, groups, strict=True)]

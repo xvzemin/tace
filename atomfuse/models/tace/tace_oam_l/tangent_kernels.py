@@ -92,17 +92,21 @@ def encode_tangent(length, roots, prefactor, weight, scale, *, dual=True):
     return feat, tangent
 
 
-def harmonic_reduction(columns):
-    """Generate channel sums with consecutive angular outputs in consecutive lanes."""
+def harmonic_reduction(columns, radial=None):
+    """Reduce angular derivatives and pack the radial term into the last free lane."""
     code = []
-    while columns:
-        start = columns[0]
-        n = 1
+    while columns or radial:
+        start = columns[0] if columns else 0
+        n = int(bool(columns))
         while n < min(32, len(columns)) and columns[n] == start + n:
             n += 1
-        size = 1 << (n - 1).bit_length()
-        values = [f"dy{b}" for b in columns[:n]] + ["0.f"] * (size - n)
+        values = [f"dy{b}" for b in columns[:n]]
         columns = columns[n:]
+        pack = radial and not columns and n < 32
+        if pack:
+            values.append("dr")
+        size = 1 << (len(values) - 1).bit_length()
+        values.extend(["0.f"] * (size - len(values)))
         code.append("{")
         stride = 1
         while len(values) > 1:
@@ -120,8 +124,13 @@ def harmonic_reduction(columns):
         while stride < 32:
             code.append(f"acc+=__shfl_xor_sync(0xffffffff,acc,{stride});")
             stride *= 2
-        condition = f"if(lane<{n}) " if n < 32 else ""
-        code += [f"{condition}atomicAdd(dy+{start}+lane,acc);", "}"]
+        if n:
+            condition = f"if(lane<{n}) " if n < 32 else ""
+            code.append(f"{condition}atomicAdd(dy+{start}+lane,acc);")
+        if pack:
+            code.append(f"if(lane=={n}) atomicAdd({radial},acc);")
+            radial = None
+        code.append("}")
     return code
 
 
@@ -175,9 +184,8 @@ extern "C" __global__ void run(const float* X, const float* Y, const float* W,
                 for h, k, l, v in terms
                 if h == m
             )
-    loop.extend(harmonic_reduction(list(range(b))))
-    loop.extend(f"dr+=__shfl_down_sync(0xffffffff,dr,{s});" for s in (16, 8, 4, 2, 1))
-    loop.append("if(lane==0) atomicAdd(DR+e,dr);}")
+    loop.extend(harmonic_reduction(list(range(b)), "DR+e"))
+    loop.append("}")
     return "\n".join(
         [
             *head,
@@ -270,12 +278,7 @@ extern "C" __global__ void run({signature}) {{
         body.append("}")
     if node_grad:
         body.extend(f"atomicAdd(dx+{channels * i},dx{i});" for i in range(size))
-    if tangent:
-        body.extend(
-            f"dr+=__shfl_down_sync(0xffffffff,dr,{s});" for s in (16, 8, 4, 2, 1)
-        )
-        body.append("if(lane==0) atomicAdd(dw+e,dr);")
-    body.extend(harmonic_reduction(attr_cols))
+    body.extend(harmonic_reduction(attr_cols, "dw+e" if tangent else None))
     body.append("}")
     if row_tiles:
         body.append(f"""

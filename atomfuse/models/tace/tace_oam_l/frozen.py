@@ -3,6 +3,7 @@
 import torch
 
 from equivariantx.utils.metadata import compact_metadata
+from tace.models.linear import e3nnLinear, linear_weights
 
 from ..common import FrozenTensors
 from .angular import edge_attributes
@@ -12,6 +13,46 @@ from .projection import project
 from .radial import prepare_radial
 from .radial_rows import FrozenRows, row_plan, row_project, segment_rows
 from .tangent import embedding, message, stream_message
+
+
+@torch.no_grad()
+def fold_product(product):
+    """Compose the frozen output projection with both element coefficient maps."""
+    linear = product.linear
+    first, second = product.coefs
+    if (
+        type(linear) is not e3nnLinear
+        or linear.irreps_in != linear.irreps_out
+        or any(coef.irreps_out != linear.irreps_in for coef in product.coefs)
+        or any(hasattr(coef, "sigma_reparam") for coef in product.coefs)
+        or len(linear.instructions) != len(linear.irreps_in)
+        or any(p.i_in != i or p.i_out != i for i, p in enumerate(linear.instructions))
+        or not first.scalar_prefix
+        or not second.scalar_prefix
+        or linear.bias is None
+        or len(linear._0e_slices) != 1
+    ):
+        return
+    maps = [
+        weight.double() * path.path_weight
+        for path, weight in zip(
+            linear.instructions, linear_weights(linear), strict=True
+        )
+    ]
+    bias = (first.bias.double() + second.bias.double()).view(first.num_elements, -1)
+    bias = bias @ maps[0] + linear.bias.double()
+    # The compact and receiver exports may still hold the original parameters.
+    for coef in product.coefs:
+        coef.weight = torch.nn.ParameterList(
+            torch.nn.Parameter((weight.double() @ maps[path.i_out]).to(weight), False)
+            for path, weight in zip(
+                coef.instructions, linear_weights(coef), strict=True
+            )
+        )
+    first.bias = torch.nn.Parameter(bias.flatten().to(first.bias), False)
+    second.bias = None
+    second.scalar_prefix = False
+    product.linear = torch.nn.Identity()
 
 
 class RadialTangentRepresentation(FrozenRows, _OAMLRepresentation):
@@ -27,7 +68,9 @@ class RadialTangentRepresentation(FrozenRows, _OAMLRepresentation):
 
     @torch.no_grad()
     def prepare_tables(self):
-        """Freeze the initial species lift and both element-conditioned radial heads."""
+        """Freeze the species lift, radial heads and Product projections."""
+        for product in self.products:
+            fold_product(product)
         self.register_buffer(
             "species_lift",
             self.interactions[0]

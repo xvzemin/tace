@@ -411,16 +411,15 @@ class FullyConnectedSymmetricContraction(PathProduct):
                 outs = self.eqx_ace(node_feats, weights, types, prefix=prefix)
             else:
                 outs = self.eqx_ace(node_feats, weights, types)
-            for coef in self.coefs:
-                if coef.bias is not None:
-                    bias = (
-                        coef.bias
-                        if self.agnostic
-                        else coef.bias.reshape(self.num_elements, -1)[node_type]
-                    )
-                    outs = (
-                        outs + bias.index_select(-1, coef._bias_index) * coef._bias_mask
-                    )
+            # All orders map to the same output irreps. Gather the scalar bias once.
+            first = self.coefs[0]
+            if first.bias is not None:
+                bias = sum(coef.bias for coef in self.coefs)
+                if not self.agnostic:
+                    bias = bias.reshape(self.num_elements, -1)[node_type]
+                outs = (
+                    outs + bias.index_select(-1, first._bias_index) * first._bias_mask
+                )
         elif self.use_generalized_cg:
             features = self.generalized(node_feats)
             outs = self.coefs[0](features[0], **for_coefs)

@@ -133,6 +133,37 @@ def test_release_export_does_not_freeze_or_rewrite_existing_adapter(
     assert not torch.equal(initial_product(x), prediction)
 
 
+def test_frozen_product_folds_scalar_bias_without_changing_shared_maps():
+    from atomfuse.models.tace.tace_oam_l.element import OAMLElementLinear
+    from atomfuse.models.tace.tace_oam_l.frozen import fold_product
+    from tace.models.linear import e3nnLinear
+
+    base = nn.Module()
+    out = "3x0e + 2x1o"
+    base.linear = e3nnLinear(out, out)
+    base.coefs = nn.ModuleList(
+        OAMLElementLinear(inp, out, num_elements=2) for inp in (out, "5x0e + 4x1o")
+    )
+    base.double().eval().requires_grad_(False)
+    for layer in base.coefs:
+        layer.prepare_plan()
+        layer.bias.normal_()
+    base.linear.bias.normal_()
+    types = torch.tensor([1, 0, 1])
+    xs = [torch.randn(3, c.irreps_in.dim, dtype=torch.float64) for c in base.coefs]
+
+    def evaluate(model):
+        return model.linear(sum(c(x, types) for c, x in zip(model.coefs, xs)))
+
+    expected = evaluate(base)
+    folded = shared_parameter_copy(base)
+    fold_product(folded)
+    assert isinstance(folded.linear, nn.Identity)
+    assert not any(p.requires_grad for p in folded.parameters())
+    torch.testing.assert_close(evaluate(folded), expected)
+    torch.testing.assert_close(evaluate(base), expected, rtol=0, atol=0)
+
+
 def test_oam_l_tangent_variant_keeps_preoptimized_base_and_compact_sibling(monkeypatch):
     from atomfuse.models.tace.tace_oam_l import model as oam_l
     from atomfuse.models.tace.tace_oam_l import tangent
