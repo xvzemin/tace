@@ -136,6 +136,37 @@ def test_planner_preserves_generated_code_with_user_hooks():
     assert plan(model, backend="torch").regions
 
 
+def test_cgtp_energy_force_training_policy(monkeypatch):
+    from torch.utils import _triton
+
+    from tace.execution.compile import joint
+    from tace.execution.training import policy
+
+    for variable in ACCELERATION_ENV.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(policy, "use_cuda", lambda cfg: True)
+    monkeypatch.setattr(joint, "supports_joint_runtime", lambda: True)
+    monkeypatch.setattr(_triton, "has_triton", lambda: True)
+    model = make_model()
+    model.readout_fn.compile_backend = "inductor"
+    model.reset_target_property(["energy", "forces"])
+    cfg = {"loss": {"_target_": "tace.utils.loss.NormalLoss"}}
+    assert policy.training_mode(cfg, model) == "compile"
+    assert (
+        policy.training_mode(dict(cfg, dtype={"matmul": "ieee"}), model) == "regional"
+    )
+    with model.register_forward_hook(lambda *args: None):
+        assert policy.training_mode(cfg, model) == "regional"
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, "release_schedule", lambda *a, **kw: ("quadratic", ""))
+        assert policy.training_mode(cfg, model) == "regional"
+    monkeypatch.setattr(_triton, "has_triton", lambda: False)
+    assert policy.training_mode(cfg, model) == "regional"
+    monkeypatch.setattr(_triton, "has_triton", lambda: True)
+    monkeypatch.setenv("TACE_USE_COMPILE", "0")
+    assert policy.training_mode(cfg, model) == "regional"
+
+
 def test_training_install_matches_the_live_source_once_per_attempt(monkeypatch):
     from tace.execution import planner
     from tace.lightning.execution import ExecutionCallback

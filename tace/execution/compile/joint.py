@@ -58,15 +58,21 @@ def _cacheable_loss(loss_fn):
     return True
 
 
-def supports_joint_loss(model, loss_fn):
-    """Whether the loss can expose its trainable state to the joint program."""
+def supports_joint_runtime():
     return (
-        type(loss_fn) in (NormalLoss, UncertaintyLoss)
-        and "dynamic_shapes" in inspect.signature(make_fx).parameters
+        "dynamic_shapes" in inspect.signature(make_fx).parameters
         and "dynamic_shapes" in inspect.signature(torch.compile).parameters
         and hasattr(torch._inductor, "standalone_compile")
         and not torch.is_autocast_enabled("cuda")
         and not torch.is_autocast_enabled("cpu")
+    )
+
+
+def supports_joint_loss(model, loss_fn):
+    """Whether the loss can expose its trainable state to the joint program."""
+    return (
+        type(loss_fn) in (NormalLoss, UncertaintyLoss)
+        and supports_joint_runtime()
         and any(p.requires_grad for p in (*model.parameters(), *loss_fn.parameters()))
     )
 

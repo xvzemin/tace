@@ -32,6 +32,44 @@ def use_cuda(cfg):
     return False
 
 
+def cgtp_recipe(model, *, scheduled):
+    """Identify the E/F or E/F/S recipe shared by compilation and replay."""
+    from tace.models.spherical.inter import O3CgtpInteraction
+    from tace.models.spherical.prod import FullyConnectedSymmetricContraction
+
+    from ..fusion.interactions import StreamedInteraction
+    from ..fusion.products import _ScheduledCgtpACE
+
+    host = model.readout_fn
+    rep = getattr(host, "representation", None)
+    interactions = getattr(rep, "interactions", ())
+    products = getattr(rep, "products", ())
+    if (
+        not interactions
+        or len(interactions) != len(products)
+        or model.num_fidelities != 1
+    ):
+        return None
+    messages = (
+        (O3CgtpInteraction, StreamedInteraction) if scheduled else (O3CgtpInteraction,)
+    )
+    contractions = (
+        (FullyConnectedSymmetricContraction, _ScheduledCgtpACE)
+        if scheduled
+        else (FullyConnectedSymmetricContraction,)
+    )
+    if not all(type(m) in messages for m in interactions) or not all(
+        type(m) in contractions for m in products
+    ):
+        return None
+    targets = set(model.get_target_property())
+    if targets == {"energy", "forces"}:
+        return "ef"
+    if targets == {"energy", "forces", "stress"}:
+        return "efs"
+    return None
+
+
 def capture_supported(cfg, strategy):
     trainer = cfg.get("trainer", {})
     loss = cfg.get("loss", {})
@@ -47,6 +85,38 @@ def capture_supported(cfg, strategy):
         == ("mae_energy_per_atom", "l2mae_forces", "mae_voigt_stress")
         and resolve_precision(cfg, training=True).model == "float32"
     )
+
+
+def compile_supported(cfg, model):
+    """Select joint compilation for TF32 CGTP training without graph replay."""
+    from ..fusion.matching import custom_forward, spherical_release_representation
+
+    precision = resolve_precision(cfg, training=True)
+    if (
+        acceleration_enabled("compile") is not None
+        or precision.model != "float32"
+        or precision.matmul != "tf32"
+        or cfg.get("trainer", {}).get("fast_dev_run")
+        or cfg.get("loss", {}).get("_target_") != "tace.utils.loss.NormalLoss"
+        or spherical_release_representation(model) is None
+        or model.readout_fn.compile_backend != "inductor"
+        or hasattr(model.readout_fn, "les")
+        or model.get_embedding_property()
+        or cgtp_recipe(model, scheduled=False) != "ef"
+        or custom_forward(model, recursive=True)
+        or release_schedule(model, task="training")[0] is not None
+    ):
+        return False
+
+    from ..compile.joint import supports_joint_runtime
+
+    if supports_joint_runtime():
+        from torch.utils._triton import has_triton
+
+        if has_triton():
+            return True
+    logging.debug("Joint E/F compilation unavailable on this PyTorch/CUDA runtime.")
+    return False
 
 
 def training_mode(cfg, model):
@@ -93,8 +163,10 @@ def training_mode(cfg, model):
             logging.debug("Matched joint E/F/S training: %s.", schedule)
             return "capture"
         logging.debug("Joint E/F/S capture not selected: %s", reason)
-    if type(model) is CompileTensorModel or acceleration_enabled("compile"):
+    if type(model) is CompileTensorModel:
         logging.debug("Keeping the configured torch.compile adapter.")
+        return "compile"
+    if acceleration_enabled("compile"):
         return "native"
     if not (
         isinstance(strategy, str)
@@ -108,6 +180,9 @@ def training_mode(cfg, model):
     ):
         logging.debug("Preserving the configured Lightning strategy: %s", strategy)
         return "native"
+    if compile_supported(cfg, model):
+        logging.debug("Selected automatic joint E/F compilation for TF32 CGTP.")
+        return "compile"
     return "regional"
 
 

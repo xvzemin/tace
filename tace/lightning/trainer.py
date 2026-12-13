@@ -274,6 +274,11 @@ def train(
 
     resolve_precision(cfg, training=True).apply()
     execution = training_mode(cfg, model)
+    if execution == "compile":
+        from tace.execution.compile import CompileTensorModel
+
+        if not isinstance(model, CompileTensorModel):
+            model = CompileTensorModel(model.readout_fn)
     logging.debug("Training execution: %s, model=%s", execution, type(model).__name__)
     module_type = LightningWrapperModel
     if execution == "capture":

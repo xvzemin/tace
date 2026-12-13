@@ -19,8 +19,11 @@ From the checkout root, run:
    tace-train -cn o3.yaml misc.log_level=debug
 
 Check ``Training backend`` for the device, strategy and EQX backend.
-``Training execution`` identifies the selected training loop. A regional
-plan may keep the existing operators when no further fusion applies.
+For this TF32 energy and force model, ``Training execution: compile``
+indicates that TACE compiles the predictions, loss and parameter gradients
+together on supported CUDA systems. Set ``TACE_USE_COMPILE=0`` to keep EQX
+without compilation. A regional plan may keep the existing operators
+when no further fusion applies.
 Fine-tuning keeps the configured adapters and optimizer groups.
 
 For matching FP32 energy, force and stress models, ``trainer.strategy: auto``

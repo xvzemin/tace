@@ -727,6 +727,7 @@ class ExecutionCallback(Callback):
             step.capacity = capacity
 
     def on_validation_start(self, trainer, pl_module):
+        from tace.execution.training.policy import cgtp_recipe
         from tace.execution.training.replay_loss import OnlineTrainingLoss
 
         self._retained = False
@@ -747,10 +748,7 @@ class ExecutionCallback(Callback):
                 (
                     step is None
                     and not self._auto_checked
-                    and OnlineTrainingLoss._regional_recipe(
-                        pl_module.model, scheduled=True
-                    )
-                    == "efs"
+                    and cgtp_recipe(pl_module.model, scheduled=True) == "efs"
                 )
                 or (
                     type(step) is OnlineTrainingLoss

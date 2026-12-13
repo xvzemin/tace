@@ -29,6 +29,7 @@ from ..training.buckets import (
     _replay_ddp_group,
     pack_efs_training_batch,
 )
+from .policy import cgtp_recipe
 
 
 def _local_readout(head, linear_type):
@@ -721,52 +722,13 @@ class OnlineTrainingLoss:
         "regional_cgtp": ((256, 4096, 8), 6),
     }
 
-    @staticmethod
-    def _regional_recipe(model, *, scheduled):
-        from tace.models.spherical.inter import O3CgtpInteraction
-        from tace.models.spherical.prod import FullyConnectedSymmetricContraction
-
-        from ..fusion.interactions import StreamedInteraction
-        from ..fusion.products import _ScheduledCgtpACE
-
-        host = model.readout_fn
-        rep = getattr(host, "representation", None)
-        interactions = getattr(rep, "interactions", ())
-        products = getattr(rep, "products", ())
-        if (
-            not interactions
-            or len(interactions) != len(products)
-            or model.num_fidelities != 1
-        ):
-            return None
-        messages = (
-            (O3CgtpInteraction, StreamedInteraction)
-            if scheduled
-            else (O3CgtpInteraction,)
-        )
-        contractions = (
-            (FullyConnectedSymmetricContraction, _ScheduledCgtpACE)
-            if scheduled
-            else (FullyConnectedSymmetricContraction,)
-        )
-        if not all(type(m) in messages for m in interactions) or not all(
-            type(m) in contractions for m in products
-        ):
-            return None
-        targets = set(model.get_target_property())
-        if targets == {"energy", "forces"}:
-            return "ef"
-        if targets == {"energy", "forces", "stress"}:
-            return "efs"
-        return None
-
     @classmethod
     def ddp_candidate(cls, model):
         from ..planner import release_schedule
 
         return (
             release_schedule(model, task="training_buckets")[0] is not None
-            or cls._regional_recipe(model, scheduled=False) == "efs"
+            or cgtp_recipe(model, scheduled=False) == "efs"
         )
 
     @classmethod
@@ -778,7 +740,7 @@ class OnlineTrainingLoss:
         if (
             torch.get_float32_matmul_precision() == "highest"
             and _regional_bucket_model(model)
-            and cls._regional_recipe(model, scheduled=True)
+            and cgtp_recipe(model, scheduled=True)
         ):
             return "regional_cgtp"
         return None
