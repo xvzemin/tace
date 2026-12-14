@@ -45,7 +45,7 @@ class CartesianTensorProductConv(O3TensorProductConv):
         Average input index permutations before coupling. Enables shared
         symmetric storage across paths when vectors are supplied.
     input_basis : {"cartesian", "spherical"}, optional
-        Convert spherical input coordinates before Cartesian coupling.
+        Convert inputs from spherical space to Cartesian space before coupling.
         Requires ``symmetric_inputs=True`` for spherical inputs.
     compact_output : bool, optional
         Return partially symmetric raw tensors (default: ``ir_mul`` order). Requires

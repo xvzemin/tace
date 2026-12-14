@@ -1,20 +1,32 @@
-ASE calculations
-================
+ASE calculator
+==============
 
-Use an `ASE <https://docs.ase-lib.org/>`__ calculator with a registered
-model name, an eager model or a compiled package. For a first prediction see
-:doc:`/start/predict`.
+Predict the total energy, forces and stress of a two-atom silicon cell
+using `ASE <https://docs.ase-lib.org/>`__ and the released TACE-OAM-7M model.
 
 .. code-block:: python
 
    from ase.build import bulk
    from tace.interface.ase import TACEAseCalc
 
-   atoms = bulk("Cu")
-   atoms.calc = TACEAseCalc("TACE-OAM-L", device="cpu", dtype="float32")
-   energy, forces, stress = (
-       atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress()
-   )
+   atoms = bulk("Si", "diamond", a=5.43)
+   atoms.calc = TACEAseCalc("TACE-OAM-7M", device="cpu", dtype="float32")
+   print(atoms.get_potential_energy())  # eV for the cell
+   print(atoms.get_forces().shape)      # (2, 3)
+   print(atoms.get_stress().shape)      # (6,)
+
+The first call downloads the weights if they are not cached. Expect about
+**−10.82 eV for the two atoms together**. The forces are near zero in this
+symmetric structure. To see a nonzero force, displace one atom in the same cell:
+
+.. code-block:: python
+
+   atoms.positions[0, 0] += 0.05       # Å
+   print(atoms.get_forces()[0, 0])     # about -0.66 eV/Å
+
+Replace ``"TACE-OAM-7M"`` with a :doc:`registered model name <foundation>`,
+your :ref:`trained weights <first-calculator>` or a compatible
+:ref:`compiled package <tace-export-tutorial>`.
 
 For this periodic cell ASE returns a total energy in eV, one force vector in
 eV/Å per atom, and six stress components in eV/Å³. For a multi-fidelity
@@ -24,17 +36,13 @@ for molecular vibrations and transition-state searches.
 
 .. dropdown:: Relax the atoms in a fixed cell
 
-   Starting from the calculator above, displace one atom in a conventional
-   Cu cell so the optimizer has a nonzero force to follow:
+   Relax the displaced silicon structure using the same calculator:
 
    .. code-block:: python
 
       from ase.optimize import BFGS
 
-      copper = bulk("Cu", cubic=True)
-      copper.positions[0, 0] += 0.05
-      copper.calc = atoms.calc
-      converged = BFGS(copper, logfile=None).run(fmax=0.02, steps=30)
+      converged = BFGS(atoms, logfile=None).run(fmax=0.02, steps=30)
       print(converged)  # True when the largest atomic force is below 0.02 eV/Å
 
 .. _ase-neighbor-lists:
@@ -72,6 +80,9 @@ its targets:
 
    atoms.calc = add_dispersion(TACEAseCalc("TACE-OAM-L", device="cpu"),
                                dispersion_xc="pbe")
+
+Calculator API
+--------------
 
 .. autoclass:: tace.interface.ase.TACEAseCalc
    :no-members:

@@ -3,36 +3,10 @@
 Installation
 ============
 
-Check the :ref:`system and device requirements <install-requirements>` before
-choosing an installation below.
-
-.. grid:: 1 1 2 2
-   :gutter: 2
-   :class-container: tace-cards
-
-   .. grid-item-card:: Install TACE
-      :link: install-core
-      :link-type: ref
-
-      Install TACE from PyPI or source.
-
-   .. grid-item-card:: Accelerate a model
-      :link: install-accelerators
-      :link-type: ref
-
-      Use EQX, OpenEquivariance, CuEquivariance or LunaEquivariance.
-
-   .. grid-item-card:: Run inference or MD
-      :link: install-engines
-      :link-type: ref
-
-      Choose ASE, TorchSim, LAMMPS, OpenMM, NValCHEMI or compiled PyTorch inference.
-
-   .. grid-item-card:: Add a model or data dependency
-      :link: install-extras
-      :link-type: ref
-
-      Enable long-range interactions, magnetic symmetry, radial bases or neighbor lists.
+Install :ref:`TACE <install-core>` with the PyTorch build for your device.
+For optional components, see :ref:`acceleration backends <install-accelerators>`,
+:ref:`simulation engines <install-engines>` and
+:ref:`optional dependencies <install-extras>`.
 
 .. _install-requirements:
 
@@ -87,8 +61,8 @@ For the current models, bundled libraries and tutorial files, install from sourc
    cd tace
    pip install .
 
-To try the installation, :doc:`predict silicon energy and forces </start/predict>`
-or :doc:`choose training data </start/data>`.
+To try the installation, :doc:`predict silicon energy and forces </guide/ase>`
+or :ref:`train on the bundled BaTiO₃ dataset <first-fit>`.
 Run the ``pip install ".[extra]"`` commands below **from the checkout root**.
 For a PyPI installation use ``tace[extra]`` only if that release provides
 the extra. For example, `v0.2.4 <https://pypi.org/project/TACE/0.2.4/>`__
@@ -116,7 +90,7 @@ environment switch is needed. EQX selects CUDA on an available NVIDIA GPU
 and PyTorch otherwise. Native CUDA kernels need a compatible CUDA toolkit
 and C++ compiler; CPU execution needs no CUDA toolkit.
 
-TACE also includes :doc:`automatic execution planning </guide/execution>`.
+TACE also includes :ref:`automatic execution planning <execution-plans>`.
 No separate runtime package is required.
 
 .. _install-oeq:
@@ -185,7 +159,7 @@ ASE
 
 `ASE <https://docs.ase-lib.org/>`__ is included in the base installation. Use
 ``TACEAseCalc`` to calculate energy and forces, relax a structure or run
-dynamics. Start with the :doc:`first prediction </start/predict>`.
+dynamics. Start with the :doc:`first prediction </guide/ase>`.
 
 TorchSim
 ^^^^^^^^
@@ -270,8 +244,8 @@ export an :ref:`ML-IAP loader <install-mliap>` instead.
 
 .. _install-extras:
 
-Model and data dependencies
----------------------------
+Optional dependencies
+---------------------
 
 Latent Ewald Summation (LES)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -297,7 +271,7 @@ SPACE physical basis
 ^^^^^^^^^^^^^^^^^^^^
 
 The `physical-basis package <https://pypi.org/project/physical-basis/>`__ supplies
-the :doc:`spb radial basis </concepts/radial>`. The ``ejn`` basis does not
+the :doc:`spb radial basis </model/radial>`. The ``ejn`` basis does not
 need this package.
 
 .. code-block:: bash
@@ -343,22 +317,12 @@ To install both optional neighbor-list backends and the full toolkit, use
 ``pip install ".[nl]"``. See :doc:`/guide/neighbor_list` to select a
 backend for training or inference.
 
-HORM dataset download
-^^^^^^^^^^^^^^^^^^^^^
-
-`KaggleHub <https://github.com/Kaggle/kagglehub>`__ is used by the
-:doc:`HORM download script </start/data>`, not by HIP-TACE training:
-
-.. code-block:: bash
-
-   pip install "kagglehub>=1.0.2"
-
 Experiment tracking
 ^^^^^^^^^^^^^^^^^^^
 
 For the optional `Weights & Biases <https://docs.wandb.ai/>`__ logger,
 run ``pip install wandb`` and select it in the
-:doc:`logger configuration </guide/details/logger>`. The default training
+:ref:`logger configuration <config-logger>`. The default training
 logger does not need it.
 
 Developer tools

@@ -4,7 +4,7 @@ Fine-tune a model
 Start in a new run directory with the :download:`TACE training YAML
 <../../../examples/train/TACE/tace.yaml>`. Set ``dataset.train_file`` to your
 structures and check the element vocabulary, reference energies and
-:doc:`label keys <data>` against the :doc:`starting model <foundation>`.
+:ref:`label keys <training-data>` against the :doc:`starting model <foundation>`.
 
 Inspect the default plan
 ------------------------
@@ -52,13 +52,13 @@ fixed and freeze the Product magnitudes while learning the directions:
      - {target: product, type: freeze, parameters: ["*.magnitude"]}
 
 Preview the file and verify that ``representation.interactions.0`` shows
-zero trainable parameters. See :doc:`fine-tuning options <details/finetune>`
+zero trainable parameters. See :ref:`fine-tuning-options`
 for targets and sharing.
 
 Resume or merge
 ---------------
 
-Check the validation errors in the training log. To :doc:`resume <details/resume>`
+Check the validation errors in the training log. To :ref:`resume <config-resume>`
 the same optimization, use the original checkpoint and leave both
 ``finetune_from_model`` and ``finetune`` unset. To export ordinary model
 weights instead, run:
@@ -92,3 +92,60 @@ Use the resulting ``new_statistics.pt`` as ``finetune_from_model``, or
 ``HCO.pt`` if you kept the original references. For multiple fidelities,
 use the corresponding ``statistics_<fidelity>.yaml``. See :doc:`scripts`
 for the other update options.
+
+.. _fine-tuning-options:
+
+Fine-tuning options
+-------------------
+
+``finetune_from_model`` accepts a registered name or an eager model path.
+With no source, training starts from scratch. Do not combine it with
+:ref:`resume_from_model <config-resume>`. Use ``tace-train`` for fine-tuning.
+
+``finetune`` accepts a mapping or a YAML file containing that mapping.
+With a source model, ``null`` selects the following rules:
+
+.. code-block:: yaml
+
+   finetune:
+     rules:
+       - {target: interaction, type: lora, rank: 4, alpha: 8}
+       - {target: product, type: dora, rank: 8, alpha: 16}
+       - {target: readout, type: full}
+
+Use a single mapping such as ``finetune: {type: full}`` for one rule.
+For example, ``finetune: {type: freeze, target: interaction, layers: [0]}``
+fixes the first Interaction and updates the remaining trainable parameters.
+Rules accept the following fields:
+
+``type``
+   ``full`` (FullFT) updates original parameters. ``lora`` (LoRAFT) and
+   ``dora`` (DoRAFT) adapt channel matrices, leaving base weights, biases
+   and channelwise coefficients frozen. DoRAFT also learns an independent
+   magnitude per output channel. ``freeze`` (FreezeFT) excludes parameters
+   from updates. Used alone, FreezeFT updates the remaining original
+   parameters. In mixed plans, unselected parameters stay frozen.
+``target``
+   ``node_embedding``, ``edge_embedding``, ``edge_update``, ``interaction``,
+   ``product``, ``readout``, or a module path pattern relative
+   to the model inside ``readout_fn``, such as
+   ``representation.interactions.*.linear_down``. Defaults to ``"*"`` for
+   the entire model.
+``layers``
+   Zero-based layer indices for Interaction, Product or EdgeUpdate.
+   Defaults to all layers.
+``rank``, ``alpha``
+   Positive low-rank dimension (default 4) and numerator of the update
+   scale ``alpha / rank`` (default ``alpha = rank``).
+``element_aware``, ``expert_aware``
+   Give each element or expert independent low-rank factors. Defaults
+   are ``false`` and ``true``. DoRAFT magnitudes keep both axes.
+``parameters``
+   FreezeFT only. List of parameter name patterns relative to the target,
+   e.g. ``["*.bias"]`` or ``["*.ft_adapters.*.magnitude"]``. Defaults to
+   all parameters in the target. Freezing a base matrix disables its
+   adapter. For the global target, names include ``readout_fn.``.
+
+FreezeFT takes precedence regardless of rule order. Overlapping update
+methods, unknown targets, unmatched freeze patterns and plans with no
+trainable parameters are errors.

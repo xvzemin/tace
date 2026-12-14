@@ -1,15 +1,15 @@
-Pretrained models
+Foundation models
 =================
 
 Pass a registered name directly to a calculator, ``load_tace`` or a CLI
-``--model`` argument. :doc:`/start/predict` gives a first example.
+``--model`` argument.
 The `model collection <https://huggingface.co/xvzemin/tace-foundations>`__
 contains the weights and license.
 
 Model selection
 ---------------
 
-Start with ``TACE-OAM-7M`` for the :doc:`CPU silicon example </start/predict>`.
+Start with ``TACE-OAM-7M`` for the :doc:`CPU silicon example </guide/ase>`.
 To compare architectures on OAM, keep the data family fixed and try
 ``TACE-OAM-L`` or the edge-based ``TECE-OAM-RRA-1.0``. To compare a model
 before and after sAlex/MPtrj training, choose its matching ``OMat24`` and

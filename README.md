@@ -18,13 +18,13 @@ or irreducible Cartesian tensors, with an optional attention architecture.
 
 [Installation](docs/source/install/install.rst)
 
-[Data and downloads](docs/source/start/data.rst)
+[Prediction with ASE](docs/source/guide/ase.rst)
 
-[First training run](docs/source/start/train.rst)
+[Training and datasets](docs/source/guide/training.rst)
 
-[Spherical ↔ Cartesian model conversion](docs/source/guide/conversion.rst) 
+[Conversion between spherical and Cartesian spaces](docs/source/guide/conversion.rst)
 
-[Configuration reference](docs/source/reference/configuration.rst)
+[Configuration reference](docs/source/guide/details/configuration.rst)
 
 ## Foundation Model
 

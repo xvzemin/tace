@@ -1,14 +1,14 @@
-Spherical and Cartesian representations
-=======================================
+Representations
+===============
 
-A degree-:math:`\ell` spherical tensor has :math:`2\ell+1` independent
-components. A symmetric traceless Cartesian tensor of the same rank represents
-the same information, even when stored with :math:`3^\ell` entries. A fixed
-change of basis relates them. It changes neither the physical rotation nor the
-parity of the represented quantity.
+In spherical space, a degree-:math:`\ell` feature has :math:`2\ell+1`
+independent components. In Cartesian space, a symmetric traceless tensor of
+rank :math:`\ell` carries the same information in :math:`3^\ell` entries.
+A fixed change of basis relates the two representations without changing
+the physical rotation or parity.
 
 .. image:: /../../figures/arch.svg
-   :alt: TACE and TECE architecture with global and local frames, spherical and Cartesian representations, and time reversal.
+   :alt: Global and local representations in spherical and Cartesian spaces, including time reversal.
    :width: 100%
 
 A trained model can therefore change representation without refitting **if
@@ -25,6 +25,21 @@ a bond axis; see the `local-frame paper <https://arxiv.org/abs/2608.16592>`__
 and the `TECE paper <https://arxiv.org/abs/2607.10664>`__ for edge features
 and radial rotary attention. See :doc:`/equivariantx` for operators in the
 four spaces and :doc:`/guide/conversion` to convert a checkpoint.
+
+Cartesian TACE
+--------------
+
+Set ``model.config._target_: tace.models.CartesianTACE``. See the
+`Cartesian training example <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/co3.yaml>`__.
+For supported matching architectures,
+:doc:`/guide/conversion` converts the complete eager model in either direction.
+
+``atomic_basis.type: cgtp`` uses native Cartesian :math:`O(3)` contractions.
+The local :math:`O(2)` blocks ``uv_o2`` and ``uu_o2`` use Cartesian plane
+restriction, with :math:`2^m` entries per channel and order. The compact
+``so2``/RRA block is a different implementation. See :doc:`/equivariantx` for the operators.
+
+.. autofunction:: tace.lightning.convert_basis
 
 .. _magnetic-symmetries:
 

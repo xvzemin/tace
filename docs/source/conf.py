@@ -53,7 +53,7 @@ html_theme_options = {
     "logo": {"text": "TACE / TECE"},
     "navbar_start": ["navbar-logo"],
     "navbar_center": ["navbar-nav"],
-    "navbar_end": ["theme-switcher"],
+    "navbar_end": ["theme-switcher", "navbar-icon-links"],
     "icon_links": [
         {
             "name": "GitHub",
@@ -62,7 +62,6 @@ html_theme_options = {
         },
     ],
     "show_nav_level": 1,
-    "header_links_before_dropdown": 6,
     "footer_start": [],
     "footer_end": [],
 }
@@ -75,10 +74,18 @@ html_favicon = html_logo
 
 def setup(app):
     def add_explorer(app, pagename, templatename, context, doctree):
-        if pagename == "start/data":
+        if pagename == "guide/training":
             app.add_js_file("structures.js", defer="defer")
 
+    def operator_source(app, modname, fullname):
+        # An inherited method shares its source with several public EQX classes.
+        if modname and modname.startswith("equivariantx."):
+            cls = getattr(sys.modules.get(modname), fullname.partition(".")[0], None)
+            if isinstance(cls, type):
+                return cls.__module__
+
     app.connect("html-page-context", add_explorer)
+    app.connect("viewcode-follow-imported", operator_source)
 
 
 rst_prolog = """

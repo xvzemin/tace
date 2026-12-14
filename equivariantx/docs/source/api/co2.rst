@@ -108,7 +108,7 @@ Projection
 ----------
 
 ``TensorProduct(project=False)`` returns raw Cartesian outputs. Projection may
-follow compatible channel maps or sums in the same planar coordinates, but must
+follow compatible channel maps or sums in the same planar basis, but must
 precede another operation requiring STF inputs. Difference-order contractions
 already produce STF tensors.
 

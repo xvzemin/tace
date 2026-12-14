@@ -1,51 +1,54 @@
-Model building blocks
-=====================
+Models
+======
 
-``tace.models.SphericalTACE`` is the default model. Select
-``tace.models.CartesianTACE`` through ``model.config._target_`` for Cartesian
-storage. For trained weights see :doc:`/guide/conversion`. Their components are in ``tace.models.spherical`` and
-``tace.models.cartesian``. For ``.pt`` parameter-dictionary models, saved
+A TACE layer alternates two operations. The **interaction** collects
+messages from neighbors. The **product** couples those features at each
+atom to describe its local environment. TECE also maintains an edge
+representation.
+
+.. _model-architecture:
+
+Architecture
+------------
+
+For the standard TACE potential, the input consists of atomic numbers,
+positions and, for periodic structures, a cell and boundary conditions.
+Let :math:`h_i^{(k)}` be the state of atom :math:`i` at layer :math:`k`.
+Ignoring residual connections, a layer computes
+
+.. math::
+
+   a_i^{(k)} = \sum_{j\in\mathcal N(i)}
+      \mathcal I_k(h_j^{(k)},\mathbf r_{ij}),\qquad
+   h_i^{(k+1)} = \mathcal P_k(a_i^{(k)}).
+
+The initial state encodes the element. A scalar readout maps the resulting
+node features to atomic energies. The :doc:`long-range model <les>` adds
+a separate electrostatic energy.
+
+``tace.models.SphericalTACE`` works in spherical space by default. To work in
+Cartesian space, set ``model.config._target_`` to ``tace.models.CartesianTACE``.
+For trained weights, see :doc:`/guide/conversion`.
+
+For ``.pt`` parameter-dictionary models, saved
 configuration names using ``e3nnTACE``, ``cartTACE``, ``_e3nn`` or ``_cart``
 are resolved during loading. This compatibility does not cover serialized
 model objects; new code uses the names above.
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Contents
+   :maxdepth: 1
+   :caption: Building blocks
 
-   node_embedding.rst
-   edge_embedding.rst
-   node_update.rst
-   edge_update.rst
-   inter.rst
-   prod.rst
-   cartesian.rst
+   representations
+   embedding
+   radial
+   inter
+   prod
+   normalization
+   readout
+   les
 
-Readout
--------
-
-``model.config.readout_emlp.type`` defaults to ``mlp``. Set it to ``glu``
-for hidden layers of the form ``value * silu(gate)``. Each hidden linear map
-produces both branches; ``hidden`` specifies the width after gating.
-The final output map remains linear. Tensor readouts use invariant scalar
-gates and carry those scalars between hidden layers.
-
-Atomic reference energies
--------------------------
-
-``AtomicEnergy`` looks up element- and fidelity-dependent atomic reference
-energies, which are added after scale and shift.
-
-.. note::
-
-   TACE/TECE use isolated atoms with reference energy labels as training
-   constraints to provide a physical prior. We typically keep isolated atoms
-   at no more than 1% of the training structures.
-
-ZBL repulsion
--------------
-
-See https://www.srim.org/SRIM%20Book%20%28Review%20Pages%29.htm.
+.. _legacy-blocks:
 
 Legacy model building blocks
 ----------------------------

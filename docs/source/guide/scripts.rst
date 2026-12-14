@@ -17,7 +17,7 @@ Script Overview
    * - Command
      - Purpose
    * - ``tace-train``
-     - Train, resume or fine-tune with :doc:`automatic execution planning <execution>`
+     - Train, resume or fine-tune with :ref:`automatic execution planning <execution-plans>`
    * - ``tace-eval``
      - Predict from structures or cached graph shards
    * - ``tace-export-train``
@@ -92,8 +92,8 @@ Other common commands
    tace-average -m epoch-90.ckpt epoch-95.ckpt epoch-100.ckpt -e 0
 
 Use :doc:`checkpoint` for model export, :doc:`finetune` for adapters and atomic
-reference energies, and :doc:`conversion` for spherical ↔ Cartesian model
-conversion. ``tace-clean`` removes generated outputs **including checkpoints**
+reference energies, and :doc:`conversion` for changing the representation
+space. ``tace-clean`` removes generated outputs **including checkpoints**
 from the current run directory; run it only if you intend to discard them.
 
 .. _conv-weights-options:

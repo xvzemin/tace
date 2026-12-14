@@ -13,7 +13,7 @@ Choose the extension point that matches what you are adding:
   for model assembly. Reusable equivariant operators belong in
   :doc:`EquivariantX </equivariantx>`. Keep their usage examples and
   parameter and shape descriptions in the API docstrings.
-* **An execution plan:** :doc:`inspect the selected plan </guide/execution>`.
+* **An execution plan:** :ref:`inspect the selected plan <execution-plans>`.
   Match the operations and tensor shapes in the live model. Put TACE-specific
   fusions in ``tace.execution.fusion`` and keep training and inference targets
   separate. Compare against the native model in the

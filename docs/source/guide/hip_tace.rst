@@ -2,7 +2,7 @@ HIP-TACE: train direct Hessians
 ===============================
 
 HIP-TACE predicts ``direct_hessian`` directly, without differentiating
-energy or forces. First :doc:`download HORM </start/data>`. Then run from
+energy or forces. First :ref:`download HORM <dataset-downloads>`. Then run from
 the repository root:
 
 .. code-block:: bash

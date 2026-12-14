@@ -1,9 +1,24 @@
 Product
 =======
 
+The product combines features at the **same atom**. It does not gather
+another set of neighbors. At order :math:`\nu` a path :math:`p` couples
+:math:`\nu` factors to one output irrep:
+
+.. math::
+
+   B_{i,p,c}^{(\nu,L)} =
+      [a_{i,c}^{(1)} \otimes \cdots \otimes a_{i,c}^{(\nu)}]_{p,L}.
+
+A symmetric product reuses the same factor. An asymmetric product can
+project a different factor for each position.
+
 Under ``model.config.product_basis``, ``type`` selects the contraction and
 ``correlation`` the maximum order. ``bias`` controls optional scalar biases
 in the product independently of the interaction and readout.
+
+Clebsch–Gordan contractions
+---------------------------
 
 * ``cgtp`` (fully connected symmetric): recursively couple a repeated input.
   Each order has a linear map that mixes retained paths and channels.
@@ -27,6 +42,9 @@ The two MACE-path contractions use the same generalized CG paths and Horner
 recursion. Neither mixes channels inside the contraction. Set ``l1l2: null``
 for both.
 
+Matrix and Gaunt contractions
+-----------------------------
+
 The spherical EQX products require ``l1l2: null`` and ``nonlinear: null``:
 
 * ``matrix_symmetric_contraction`` (``mtp``) and ``gaunt_symmetric_contraction``
@@ -38,6 +56,9 @@ The spherical EQX products require ``l1l2: null`` and ``nonlinear: null``:
 
 Matrix and Gaunt products scale irreps channel by channel, not individual CG
 paths. Gaunt couplings vanish when the sum of the three degrees is odd.
+
+Channel width
+-------------
 
 ``num_hidden_channel`` sets the factor width per irrep, globally or per layer.
 With ``null``, it defaults to ``model.config.num_channel``. Only ``cgtp``
@@ -53,6 +74,9 @@ width enables it even when it equals the model width.
 
 The `3BPA examples <https://github.com/xvzemin/tace/tree/main/examples/train/benchmark/3BPA>`__
 include spherical and Cartesian nonlinear products.
+
+Operator API
+------------
 
 .. autoclass:: tace.models.spherical.prod.FullyConnectedSymmetricContraction
    :no-members:

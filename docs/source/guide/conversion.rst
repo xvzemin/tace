@@ -1,8 +1,8 @@
-Spherical ↔ Cartesian model conversion
-======================================
+Conversion between spherical and Cartesian spaces
+=================================================
 
-Convert a trained potential when you want the same model in the other tensor
-representation. Start from an eager TACE model loaded by name or from a
+Convert a trained potential between spherical and Cartesian spaces without
+changing the atomic positions. Start from an eager TACE model loaded by name or from a
 ``.pt`` or ``.ckpt`` file. The architecture must have matching coupling paths
 and trainable parameters in both representations. An exported ``.pt2``
 package is not an input to conversion.
@@ -26,9 +26,9 @@ Conversion returns an independent model. No retraining or refitting is needed.
 Recreate the optimizer if you continue training. To compile for deployment,
 export the converted eager model using :doc:`checkpoint`.
 
-For example, at degree 2 both sides store five independent numbers. The
-change of basis maps five spherical coefficients to a symmetric traceless
-Cartesian matrix:
+At degree 2, both spaces have five independent components. The change of
+basis maps five spherical coefficients to a symmetric traceless Cartesian
+matrix:
 
 .. math::
 
@@ -66,4 +66,4 @@ Displace one atom so the force comparison is not just between symmetry zeros.
 Expect agreement within floating-point tolerance, not bitwise identity.
 ``tace-convert-cgtp`` only replaces the convolution implementation; it does
 not convert the model's tensor representation. For the distinction, see
-:doc:`/concepts/representations`.
+:doc:`/model/representations`.

@@ -453,10 +453,10 @@ class O3CgtpInteraction(Interaction):
 class O3IctdInteraction(O3CgtpInteraction):
     """Evaluate CGTP interactions with Cartesian ICTD contractions.
 
-    Node inputs and outputs use spherical coordinates. Intermediate tensor
-    products use Cartesian storage with identical paths and radial weights.
-    Projection back to spherical coordinates follows node aggregation and
-    channel compression. The product basis is unchanged.
+    Node features enter and leave in spherical space. Intermediate tensor
+    products run in Cartesian space with the same paths and radial weights.
+    Projection back to spherical space follows node aggregation and channel
+    compression. The product basis is unchanged.
     """
 
     def _build_rejector(self) -> torch.nn.Module:

@@ -1,65 +1,63 @@
-TACE documentation
-==================
+:html_theme.sidebar_secondary.remove:
 
-.. container:: tace-hero
+Tensor Atomic/Edge Cluster Expansion
+====================================
 
-   .. rubric:: From atomic structure to energy and forces
+TACE and TECE predict energies, forces and stresses from atomic structures.
+Both represent features in spherical or Cartesian space. TACE expands the
+environment of each atom. TECE also describes the environment of each edge.
 
-   TACE uses **atomic cluster expansion** with spherical or irreducible
-   Cartesian tensors. TECE also expands the environment of each edge. Use a
-   released potential on your structures, or train one from reference calculations.
+.. rst-class:: tace-actions
 
-   :doc:`Install TACE <install/install>` · :doc:`Browse the tutorials <guide/guide>`
+* :doc:`Install TACE <install/install>`
+* :doc:`Foundation models <guide/foundation>`
+* :doc:`Train a model <guide/training>`
 
-What would you like to do?
---------------------------
-
-.. grid:: 1 1 2 2
-   :gutter: 2
-   :class-container: tace-cards
-
-   .. grid-item-card:: :octicon:`graph;1em;sd-text-primary` Predict energy and forces
-      :link: start/predict
-      :link-type: doc
-
-      Load a released potential and make a first prediction for silicon on CPU.
-
-   .. grid-item-card:: :octicon:`mortar-board;1em;sd-text-success` Train your first model
-      :link: start/data
-      :link-type: doc
-
-      Choose labeled structures, train on BaTiO₃, and use the resulting checkpoint.
-
-   .. grid-item-card:: :octicon:`sliders;1em;sd-text-info` Fine-tune a released model
-      :link: guide/finetune
-      :link-type: doc
-
-      Start from existing weights, freeze layers or train low-rank adapters.
-
-   .. grid-item-card:: :octicon:`pulse;1em;sd-text-secondary` Run a simulation
-      :link: guide/deployment
-      :link-type: doc
-
-      Choose an ASE calculator, a TorchSim model or a LAMMPS ML-IAP loader.
-
-Already have a checkpoint? :doc:`Resume training <guide/training>`,
-:doc:`convert between spherical and Cartesian tensors <guide/conversion>` or
-:doc:`export for inference <guide/checkpoint>`.
+.. image:: ../../figures/arch.svg
+   :alt: TACE and TECE architecture with global O(3) and local O(2) representations in spherical and Cartesian spaces.
+   :class: tace-architecture
 
 Documentation
 -------------
 
+.. container:: tace-directory
+
+   .. rubric:: :doc:`Installation <install/install>`
+
+   :ref:`Python and PyTorch <install-requirements>` ·
+   :ref:`Accelerators <install-accelerators>` ·
+   :doc:`LAMMPS <install/lammps>`
+
+   .. rubric:: :doc:`Tutorials <guide/guide>`
+
+   :doc:`Training <guide/training>` · :doc:`Fine-tuning <guide/finetune>` ·
+   :doc:`Export <guide/checkpoint>` · :doc:`Acceleration <guide/acceleration>` ·
+   :doc:`ASE <guide/ase>`
+
+   .. rubric:: :doc:`Models <model/model>`
+
+   :doc:`Representations <model/representations>` ·
+   :doc:`Interaction <model/inter>` · :doc:`Product <model/prod>` ·
+   :doc:`Readout <model/readout>`
+
+   .. rubric:: :doc:`EquivariantX <equivariantx>`
+
+   :doc:`O(3) <equivariantx/api/o3>` · :doc:`O(2) <equivariantx/api/o2>` ·
+   :doc:`Cartesian O(3) <equivariantx/api/co3>` ·
+   :doc:`Cartesian O(2) <equivariantx/api/co2>`
+
 .. toctree::
-   :maxdepth: 1
+   :hidden:
+   :maxdepth: 2
 
    install/install
-   start/index
    guide/guide
-   reference/index
-   concepts/index
-   development/index
+   model/model
+   equivariantx
 
-:doc:`Citation <reference/citation>` ·
-:doc:`Publications <reference/publications>` ·
-`Source repository <https://github.com/xvzemin/tace>`__ ·
-`Runnable examples <https://github.com/xvzemin/tace/tree/main/example>`__
+.. rst-class:: tace-resources
+
+:doc:`Citation <reference/citation>` · :doc:`Publications <reference/publications>` ·
+:doc:`For developers <development/index>` ·
+`Examples <https://github.com/xvzemin/tace/tree/main/examples>`__ ·
+`GitHub <https://github.com/xvzemin/tace>`__

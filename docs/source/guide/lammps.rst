@@ -83,7 +83,7 @@ to the `Kokkos launch guide <https://docs.lammps.org/Speed_kokkos.html>`__.
 For supported regional distributed models, ``--backend regional-mpi``
 exports a dedicated ML-IAP loader. The FP32 ``optimized`` (capacity)
 and ``optimized-throughput`` loaders are **single-rank**, not MPI
-replacements. See :doc:`execution`.
+replacements. See :ref:`execution-plans`.
 
 .. dropdown:: Check MPI exchange with only one GPU
 
@@ -100,3 +100,10 @@ To deploy frozen radial weights, pass ``--conv-weights spline``, ``sample``
 or a YAML path when exporting the checkpoint. Alternatively, export a
 previously validated ``.pt`` without repeating the option. See
 :ref:`conv-weights-tutorial`.
+
+.. dropdown:: Looking for the v0.2.4 USPEX example?
+
+   That workflow called TACE **through LAMMPS ML-IAP**, not through a
+   TACE–USPEX calculator. See the `archived v0.2.4 instructions
+   <https://github.com/xvzemin/tace/blob/v0.2.4/docs/source/guide/uspex.rst>`__
+   for the external setup. Use the commands above to export and test the potential.

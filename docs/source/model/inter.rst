@@ -1,6 +1,25 @@
 Interaction
 ===========
 
+For a Clebsch–Gordan tensor product (CGTP), one coupling path sends a
+feature of degree :math:`\ell_1` from atom :math:`j` to degree :math:`L`
+at atom :math:`i`:
+
+.. math::
+
+   a^{(L)}_{i,c} = \sum_{j\in\mathcal N(i)}
+     w_{ij,c}^{\ell_1\ell_2L}
+     \left[h^{(\ell_1)}_{j,c}\otimes
+     Y_{\ell_2}(\widehat{\mathbf r}_{ij})\right]_{L}.
+
+Here :math:`c` is a channel after the input projection. The output
+projection combines the retained paths after aggregation. See
+:doc:`radial` for the edge weights and :doc:`normalization` for the
+aggregation scale.
+
+Convolution types
+-----------------
+
 Choose ``model.config.atomic_basis.type``. ``cgtp`` uses spherical :math:`O(3)`
 Clebsch–Gordan products. ``o2_cgtp`` and ``co3`` implement the same
 couplings in an edge-aligned or Cartesian convolution, respectively;
@@ -19,52 +38,17 @@ gather. After scatter, the node projection restores ``model.config.num_channel``
 Specify a positive integer or one value per layer. A ``null`` entry uses the
 model width.
 
-.. _radial-mlp:
+In EQX, the :doc:`Cartesian operators </equivariantx/api/co3>` include
+ICTD (decomposition) and ICTP (symmetrization and trace subtraction).
+The spherical TACE option ``co3`` uses ICTD.
 
-Radial weights
---------------
+.. code-block:: yaml
 
-``model.config.mlp_type`` selects ``mlp_v1`` or ``mlp_v2``.
-In ``radial_basis``, set ``hidden`` for the radial MLP and ``mlp_norm`` to
-``identity``, ``layer_norm``, ``rms_norm``, or ``null`` for the module default.
-New configurations should use ``apply_cutoff: false`` so the envelope acts
-after the radial MLP.
-
-.. list-table::
-   :header-rows: 1
-
-   * - ``radial_basis.radial_basis``
-     - Mode selection
-   * - ``j0`` (alias ``bessel``), fixed order such as ``j2``
-     - One order for every path. Set a mode count or ``max_eigenvalue``.
-   * - ``jn``
-     - Order follows the edge harmonic degree. Set a count for each degree
-       or a common ``max_eigenvalue``.
-   * - ``spb``, ``ejn``
-     - Element-pair-scaled, degree-specific radial modes. For ``spb``
-       install the :doc:`optional dependency </install/install>`;
-       ``use_interpolation: true`` selects spline evaluation.
-   * - ``gaussian``
-     - Set ``num_radial_basis``; there is no eigenvalue spectrum.
-
-``num_radial_basis`` and ``max_eigenvalue`` are alternative selectors.
-With neither specified, the Bessel and weighted bases use the eighth
-degree-zero eigenvalue rounded up. At 6 Å the default ``jn`` counts through
-degree 3 are ``[8, 7, 7, 6]``. See :doc:`/concepts/radial` and the
-`3BPA basis examples <https://github.com/xvzemin/tace/tree/main/examples/train/benchmark/3BPA>`__.
-For CGTP and its Cartesian or aligned equivalents, ``distance_transform:
-Attenuation`` multiplies the complete convolution weights by a scalar
-distance-dependent factor; the default is ``null``.
-
-Aggregation and residuals
--------------------------
-
-Set ``atomic_basis.scatter_norm: cutoff`` with ``radial_basis.apply_cutoff:
-false`` for cutoff-weighted aggregation. ``layer_norm.pre_norm_type`` and
-``layer_norm.final_norm_type`` accept ``null``, ``merge_layer_norm`` or
-``merge_rms_norm``. Set ``layer_norm.eps`` to a positive constant to override
-the epsilon of both enabled norms. The default, ``null``, keeps each module's
-own epsilon. This setting does not change scalar MLP normalization.
+   model:
+     config:
+       atomic_basis:
+         type: cgtp
+         num_hidden_channel: 64
 
 Operator API
 ------------

@@ -6,7 +6,7 @@ angular-sum couplings; matrix factors tie paths; O(2)-Linear applies a single
 source-only local map without a gate and is not an arbitrary binary TP.
 Aligned CGTP uses one axis per edge but multiple axes for an arbitrary tensor.
 Wigner 6j uses a fixed unit third input here, not a magnetic convolution.
-ICTP and ICTD start and finish in full irreducible Cartesian coordinates.
+ICTP and ICTD both take and return full irreducible tensors in Cartesian space.
 Each exact interaction keeps one channel block per path through scatter.
 A binary product does not measure gather/scatter or radial/graph fusion. Even a
 complete interaction is not an end-to-end benchmark: fix the architecture,

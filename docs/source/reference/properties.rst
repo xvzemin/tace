@@ -4,7 +4,7 @@ Data formats, labels and units
 TACE reads structures via `ASE I/O <https://docs.ase-lib.org/ase/io/io.html>`__,
 `ASE databases <https://docs.ase-lib.org/ase/db/db.html>`__ and ASE-LMDB.
 A source database is not a TACE graph cache; use :doc:`/guide/details/dataset`
-for graph storage and :doc:`/guide/data` for label-key mapping.
+for graph storage and :ref:`training-data` for label-key mapping.
 
 Common labels for one structure
 -------------------------------

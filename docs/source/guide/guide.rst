@@ -3,69 +3,62 @@
 Tutorials
 =========
 
-Choose the task that matches what you already have. New to TACE?
-:doc:`Run the silicon prediction </start/predict>` or :doc:`train on the
-bundled BaTiO₃ dataset </start/train>` before bringing your own files.
+Use a :doc:`released model <foundation>` to :doc:`calculate the energy and
+forces of silicon <ase>`, or :ref:`train a potential on BaTiO₃ <first-fit>`
+with the data included in the repository.
 
-.. grid:: 1 1 2 2
-   :gutter: 2
-   :class-container: tace-cards
+TACE builds models in `PyTorch <https://pytorch.org/>`__,
+trains them with `Lightning <https://lightning.ai/docs/pytorch/stable/>`__
+and reads YAML configurations through `Hydra <https://hydra.cc/>`__.
+Run the training examples from the directory containing the YAML file.
 
-   .. grid-item-card:: :octicon:`database;1em` I have labeled structures
-      :link: training
-      :link-type: doc
+.. toctree::
+   :maxdepth: 1
+   :caption: Using pretrained models
 
-      Prepare an XYZ or database and a training YAML. Fit a potential,
-      find its checkpoint and evaluate it on held-out structures.
+   foundation
 
-   .. grid-item-card:: :octicon:`package;1em` I have a trained model
-      :link: deployment
-      :link-type: doc
+.. toctree::
+   :maxdepth: 1
+   :caption: Training models
 
-      Use the weights directly in ASE, run a batch with TorchSim, or
-      export a loader for molecular dynamics in LAMMPS.
+   training
+   Fine-tuning <finetune>
+   Checkpoints and export <checkpoint>
+   Basis conversion <conversion>
 
-Training and model recipes
---------------------------
+.. toctree::
+   :maxdepth: 1
+   :caption: Acceleration and deployment
 
-* **From scratch:** :doc:`prepare data <data>` → :doc:`train and evaluate
-  <training>` → :doc:`save the model <checkpoint>`. A training YAML configures
-  a `PyTorch <https://pytorch.org/>`__ model and a
-  `Lightning <https://lightning.ai/docs/pytorch/stable/>`__ trainer.
-  :doc:`Hydra defaults and overrides <details/defaults>` let you change one
-  setting without copying the full configuration.
-* **Transfer:** :doc:`fine-tune <finetune>` all weights, freeze selected layers
-  or fit LoRAFT and DoRAFT adapters. To continue the *same* optimizer instead, :ref:`resume
-  the run <resume-training>`.
-* **Different physics:** :doc:`LES <les>` adds long-range electrostatics,
-  :doc:`mTACE <mTACE>` fits magnetic energies and forces, and
-  :doc:`HIP-TACE <hip_tace>` predicts Hessians directly.
+   acceleration
+   ase
+   lammps
+   torchSim
+   openmm
+   nvalchemi
 
-Inference and simulation
-------------------------
+.. toctree::
+   :maxdepth: 1
+   :caption: Specialized models
 
-* **Use Python:** :doc:`ASE <ase>` for a single structure, :doc:`TorchSim
-  <torchSim>` for batches, :doc:`OpenMM <openmm>` for an OpenMM system, or
-  :doc:`NValCHEMI <nvalchemi>` for the ALCHEMI toolkit.
-* **Run dynamics:** :doc:`LAMMPS ML-IAP <lammps>` starts with a zero-step
-  force check. For coupled spin and structure relaxation, see
-  :doc:`magnetic_relax`.
-* **Change execution:** :doc:`convert a spherical or Cartesian model
-  <conversion>` without retraining, or :doc:`enable acceleration
-  <acceleration>` for training and inference.
+   mTACE <mTACE>
+   TACE-LES <les>
+   HIP-TACE <hip_tace>
 
-Looking up a setting? :doc:`Training YAML </reference/configuration>` ·
-:doc:`CLI commands <scripts>` · :doc:`Pretrained models <foundation>` ·
-:doc:`Environment variables <environment_variables>`.
+.. toctree::
+   :maxdepth: 1
+   :caption: Reference
+
+   /reference/properties
+   neighbor_list
+   scripts
+   environment_variables
 
 .. toctree::
    :hidden:
    :maxdepth: 1
 
-   data
-   training
-   finetune
-   conversion
-   acceleration
-   deployment
-   recipes
+   /reference/citation
+   /reference/publications
+   /development/index

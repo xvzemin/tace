@@ -61,8 +61,8 @@ class O3TensorProduct(TensorProductWeights, torch.nn.Module):
     Notes
     -----
     Inputs must be STF when input_basis="cartesian". Directions must be nonzero.
-    Projected paths use compact spherical coordinates; contract returns the raw
-    Cartesian paths and preserves deferred projection.
+    Projected paths are represented in spherical space. ``contract`` returns
+    raw paths in Cartesian space for deferred projection.
 
     Examples
     --------

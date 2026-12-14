@@ -5,6 +5,10 @@
 
 """Download the latest official HORM release to ~/dataset/HORM and convert it.
 
+Install the download dependency before running this script::
+
+    python -m pip install "kagglehub>=1.0.2"
+
 The author's LMDB records contain Python pickles and must be trusted.
 """
 

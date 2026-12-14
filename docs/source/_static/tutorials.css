@@ -14,62 +14,77 @@ html[data-theme="dark"] {
   --tace-line: #43516c;
 }
 
-.bd-article .tace-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 27%);
-  column-gap: 1rem;
-  padding: clamp(1.25rem, 3vw, 2.25rem);
-  margin: 0 0 2rem;
-  border-radius: 1rem;
-  color: #f4f6ff;
-  background: radial-gradient(ellipse at 100% 90%, #26596a, transparent 58%),
-              linear-gradient(115deg, #202b59, #333f77);
+html[data-theme] {
+  --pst-color-primary: var(--tace-accent);
+  --pst-color-link: var(--tace-accent);
 }
 
-.tace-hero > * { grid-column: 1; }
-.bd-article .tace-hero p { color: inherit; margin: 0 0 .9rem; }
-.bd-article .tace-hero p:last-child { margin-bottom: 0; }
-.bd-article .tace-hero .rubric {
-  color: white;
-  font-size: clamp(1.55rem, 3vw, 2.25rem);
-  font-weight: 680;
-  line-height: 1.13;
+.bd-article h1 {
+  font-weight: 650;
   letter-spacing: -.025em;
+  font-size: clamp(1.95rem, 3vw, 2.35rem);
+  text-wrap: balance;
 }
-.bd-article .tace-hero a { color: #c6f7f0; text-underline-offset: .18em; }
-.bd-article .tace-hero a:hover { color: white; }
-.tace-hero::after {
-  content: "";
-  grid-area: 1 / 2 / span 3 / 3;
-  background: url("silicon-cell.svg") center / contain no-repeat;
+.bd-article h2 {
+  margin-top: 2rem;
+  border-bottom: 1px solid var(--tace-line);
+  padding-bottom: .35rem;
+  font-size: 1.55rem;
 }
+.bd-article h3 { font-size: 1.25rem; }
+.bd-article a { text-underline-offset: .16em; }
+.bd-article pre { border-radius: .4rem; }
+.bd-article table thead { background: var(--tace-tint); }
 
-.bd-article .tace-cards .sd-card {
-  border: 1px solid var(--tace-line);
-  border-radius: .7rem;
-  box-shadow: none !important;
-}
-.bd-article .tace-cards .sd-card:hover,
-.bd-article .tace-cards .sd-card:focus-within {
-  border-color: var(--tace-accent);
-  background-color: var(--tace-tint);
-}
-.tace-cards .sd-card-title svg { color: var(--tace-accent); margin-right: .2em; }
-.bd-article .tace-trail {
-  padding: .45rem .8rem;
-  border-inline-start: .22rem solid var(--tace-accent);
-  color: var(--pst-color-text-base);
-  background: var(--tace-tint);
-  font-size: .92rem;
-}
-.bd-article ol.tace-handoff {
+.bd-article ul.tace-actions {
   display: flex;
+  gap: .65rem;
   flex-wrap: wrap;
-  gap: .4rem 1.75rem;
-  padding: .25rem 0 .25rem 1.35rem;
+  padding: 0;
+  margin: 1.5rem 0;
+  list-style: none;
 }
-.tace-handoff li::marker { color: var(--tace-accent); font-weight: 650; }
-.bd-article .tace-handoff li p { margin: 0; }
+.tace-actions li p { margin: 0; }
+.bd-article .tace-actions a {
+  display: block;
+  padding: .45rem 1rem;
+  border-radius: .4rem;
+  border: 1px solid var(--tace-accent);
+  color: var(--tace-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.bd-article .tace-actions li:first-child a,
+.bd-article .tace-actions a:hover {
+  background: var(--tace-accent);
+  color: var(--pst-color-background);
+}
+.bd-article img.tace-architecture {
+  display: block;
+  width: min(100%, 51rem);
+  margin: 1.5rem auto;
+  background: white;
+  border-radius: .5rem;
+}
+.tace-directory {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: .75rem 1.5rem;
+  align-items: baseline;
+}
+.bd-article .tace-directory p { margin: 0; }
+.bd-article .tace-directory .rubric {
+  border-bottom: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+.tace-directory .rubric a { text-decoration: none; }
+.bd-article .tace-resources {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--tace-line);
+  font-size: .94rem;
+}
 
 #batio3-explorer {
   border: 1px solid var(--tace-line);
@@ -88,7 +103,7 @@ html[data-theme="dark"] {
 .tace-explorer-plots svg { width: 100%; height: auto; }
 
 @media (max-width: 575px) {
-  .bd-article .tace-hero { grid-template-columns: 1fr; }
-  .tace-hero::after { display: none; }
-  .bd-article ol.tace-handoff { flex-direction: column; }
+  .bd-article ul.tace-actions { display: grid; text-align: center; }
+  .tace-directory { grid-template-columns: 1fr; row-gap: .3rem; }
+  .bd-article .tace-directory .rubric { margin-top: .5rem; }
 }

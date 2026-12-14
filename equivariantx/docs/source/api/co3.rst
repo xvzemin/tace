@@ -72,9 +72,9 @@ normalization and allowed angular paths, including Levi-Civita couplings.
    ictp = co3.ictp.TensorProduct(*args, paths)
    ictp.load_state_dict(ictd.state_dict())
 
-With ``irrep_normalization="component"``, unit variance refers to independent
-orthonormal irreducible coordinates, not to all ``3**l`` Cartesian entries.
-For an isotropic rank-``l`` feature with unit covariance in these coordinates,
+With ``irrep_normalization="component"``, unit variance refers to the independent
+coefficients in an orthonormal basis, not to all ``3**l`` Cartesian entries.
+For an isotropic rank-``l`` feature with unit covariance in this basis,
 the mean squared Cartesian entry is ``(2*l+1)/3**l``. Self-products and correlated
 paths do not in general retain unit variance.
 
@@ -82,7 +82,7 @@ Both algorithms require STF inputs. Their derivatives agree along the STF
 subspace, not necessarily along perturbations that violate the input constraint.
 
 ``co3.w3j`` is :func:`equivariantx.o3.w3j`. Pass a path matrix on each input
-or output index that uses Cartesian coordinates.
+or output index represented in Cartesian space.
 
 Storage and composition
 -----------------------

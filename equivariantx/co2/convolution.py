@@ -1,4 +1,4 @@
-"""Equivariant convolutions in planar Cartesian coordinates."""
+"""Equivariant convolutions in planar Cartesian space."""
 
 import torch
 

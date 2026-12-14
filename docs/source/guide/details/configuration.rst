@@ -1,5 +1,8 @@
-defaults
-========
+Configuration
+=============
+
+Preview a complete configuration with ``tace-train -cn tace.yaml --cfg job``
+in ``examples/train/TACE``. Use ``null`` for an unset field, not ``"None"``.
 
 Use ``defaults`` to inherit a training configuration and specify only the
 parameters that differ. TACE uses Hydra to compose the files.
@@ -10,7 +13,7 @@ parameters that differ. TACE uses Hydra to compose the files.
    a single configuration file.
 
 Inherit a configuration
-~~~~~~~~~~~~~~~~~~~~~~~
+-----------------------
 
 Keep ``TACE/tace.yaml`` as the base configuration. The example
 ``TACE-LES/tace-les.yaml`` enables LES without repeating the training settings:
@@ -33,7 +36,7 @@ The base ``tace.yaml`` only needs ``_self_``. See Hydra's
 for the composition semantics.
 
 Relative paths and chained configurations
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-----------------------------------------
 
 For the benchmark examples, the files are arranged as follows:
 
@@ -86,7 +89,7 @@ inside those files.
    <https://hydra.cc/docs/1.3/advanced/search_path/>`_.
 
 Merge and override rules
-~~~~~~~~~~~~~~~~~~~~~~~~
+------------------------
 
 - Dictionaries merge recursively: specifying one nested field keeps the other
   inherited fields.
@@ -122,7 +125,7 @@ mapping with a resolver instead:
    :path: synth_metric
 
 Inspect the merged configuration
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+--------------------------------
 
 From the repository root, select the benchmark directory and preview the
 configuration:

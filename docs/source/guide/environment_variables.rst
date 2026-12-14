@@ -70,7 +70,7 @@ Operator backends and compilation
      - Effect of ``1``
    * - ``TACE_USE_OPTIMIZE``
      - Automatic on supported NVIDIA GPUs
-     - Allow :doc:`execution planning <execution>`. Set ``0`` to keep the
+     - Allow :ref:`execution planning <execution-plans>`. Set ``0`` to keep the
        configured operators without automatic model fusion.
    * - ``TACE_USE_EQX``
      - Enabled (CUDA on NVIDIA GPUs, PyTorch on CPU); ``0`` disables EQX
@@ -181,8 +181,8 @@ geometry, and physical output reductions remain float64. See :doc:`training`.
 
    TACE_MATMUL_PRECISION=ieee tace-train -cn tace.yaml
 
-Parameter layout and training features
---------------------------------------
+Training features
+-----------------
 
 .. list-table::
    :header-rows: 1
@@ -201,11 +201,6 @@ Parameter layout and training features
      - Enable DeNS position-noise augmentation, force conditioning, and noise
        readout during training in spherical models. This changes the training
        objective and adds model parameters.
-
-Matrix-weight defaults are read when the Linear classes are imported;
-``misc.env`` is too late for this option. Switching the environment alone does
-not convert an existing model's parameter layout. Packed EQX/e3nn parameters
-are not automatically split into Muon matrices.
 
 U-shift follows Eq. (4) and Table S1 of
 `arXiv:2601.21056 <https://arxiv.org/abs/2601.21056>`_. The correction is
@@ -228,7 +223,7 @@ ordinary force/stress losses. DeNS requires force labels (``forces`` or
 losses such as ``mse_dens_forces``, and
 ``model.config.readout_emlp.use_alllayer: false``. Set ``TACE_USE_DENS`` before
 constructing or loading the matching model architecture. See
-:doc:`details/optimizer` and :doc:`details/loss` for optimizer and loss settings.
+:ref:`config-optimizer` and :ref:`config-loss` for optimizer and loss settings.
 
 EQX CUDA Graph replay
 ---------------------
@@ -301,7 +296,7 @@ they are separate from the ``TACE_*`` model settings.
    * - ``WANDB_MODE``
      - Choose Weights & Biases logging mode. The supplied training example sets
        ``offline`` through ``misc.env``; use ``online`` for online logging.
-       See :doc:`details/logger`.
+       See :ref:`config-logger`.
 
 Distributed launchers supply variables such as ``RANK``, ``LOCAL_RANK``, and
 ``WORLD_SIZE``. Configure the launcher and trainer rather than setting these

@@ -1,5 +1,5 @@
-Long-range interactions with LES
-================================
+Long-range interactions
+=======================
 
 TACE-LES uses a native latent multipole Ewald solver to augment a local energy. See the
 `Latent Ewald summation paper <https://www.nature.com/articles/s41524-025-01577-7>`__
@@ -252,3 +252,11 @@ Two limitations are important:
   explicit metallic-boundary model is the current remedy.
 * Forces are autograd derivatives of a **global** energy. Distributing force
   evaluation across GPUs or MPI ranks is therefore not straightforward.
+
+.. _les-solver:
+
+Solver API
+----------
+
+.. autoclass:: tace.models.les.LatentMultipoleEwald
+   :members: forward

@@ -1,5 +1,15 @@
+Optimization
+============
+
+Use ``loss`` to train the model and ``synth_metric`` to combine validation
+metrics. The optimizer updates the parameters, and the scheduler sets the
+learning rate. The YAML extracts below come from the `base training file
+<https://github.com/xvzemin/tace/blob/main/examples/train/TACE/tace.yaml>`__.
+
+.. _config-loss:
+
 Loss
-====
+----
 
 List targets in ``loss_property``. Supply one entry per target, in the same
 order, in ``loss_function_name``, ``loss_property_weights`` and
@@ -36,7 +46,48 @@ remain connected to the original predictions. No loss-precision option is needed
       - {}
       - {huber_delta: 0.01, element_weights: [1.0, 2.0]}
 
-Example
--------
 .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
    :path: loss
+
+.. _config-metric:
+
+Validation metric
+-----------------
+
+Metric names combine the stage, property and reduction, such as
+``val/energy_mae``, ``val/energy_per_atom_rmse`` or ``val/forces_mae``.
+Loss is available as ``train/loss`` and ``val/loss``.
+
+``synth_metric`` configures the mixing weights for the validation-only composite
+metric ``val/synth_metric``.
+
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
+   :path: synth_metric
+
+.. _config-optimizer:
+
+Optimizer
+---------
+
+Set ``optimizer._target_`` to the optimizer class and supply its arguments,
+such as ``lr`` and ``weight_decay``. The base configuration uses
+`AdamW <https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html>`__.
+For the hybrid Muon configuration, see the
+`3BPA example <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/o3_muon.yaml>`__.
+
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
+   :path: optimizer
+
+.. _config-scheduler:
+
+Learning rate scheduler
+-----------------------
+
+Set ``scheduler._target_`` to the schedule and ``extra.interval`` to
+``epoch`` or ``step``. For a validation-driven scheduler such as
+`ReduceLROnPlateau <https://docs.pytorch.org/docs/stable/generated/torch.optim.lr_scheduler.ReduceLROnPlateau.html>`__,
+set ``extra.monitor`` to a logged validation metric. The YAML below also shows
+step-based options.
+
+.. yaml-config:: ../../../../examples/train/TACE/tace.yaml
+   :path: scheduler
