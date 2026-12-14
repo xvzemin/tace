@@ -43,6 +43,8 @@ Core installation
       micromamba create -n tace -c conda-forge python=3.12 pip -y
       micromamba activate tace
 
+.. _install-verify:
+
 Install and verify TACE
 ^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -154,12 +156,16 @@ Enable for a run: ``TACE_USE_EQX=0 TACE_USE_LUNA=1 tace-train -cn tace.yaml``.
 Inference and simulation engines
 --------------------------------
 
+.. _install-ase:
+
 ASE
 ^^^
 
 `ASE <https://docs.ase-lib.org/>`__ is included in the base installation. Use
 ``TACEAseCalc`` to calculate energy and forces, relax a structure or run
 dynamics. Start with the :doc:`first prediction </guide/ase>`.
+
+.. _install-torchsim:
 
 TorchSim
 ^^^^^^^^
@@ -198,9 +204,11 @@ for the CUDA major version of your PyTorch build:
 
          pip install ".[lammps13]"
 
-This does **not** install the LAMMPS executable. Use a :doc:`CUDA Kokkos build
-with ML-IAP <lammps>`, then :doc:`export the loader and check it with run 0
-</guide/lammps>`. Multi-rank GPU runs require CUDA-aware MPI.
+These extras do **not** install the LAMMPS executable. Follow the
+:ref:`LAMMPS build instructions <build-lammps>` or, if you already have a
+CUDA Kokkos build with ML-IAP, :ref:`check it with run 0 <lammps-check>`.
+
+.. _install-openmm:
 
 OpenMM
 ^^^^^^
@@ -229,6 +237,8 @@ runs batched simulations with TACE. Use Python 3.11+:
 Use the :doc:`NValCHEMI model wrapper </guide/nvalchemi>` for inference. For
 neighbor lists alone, see :ref:`install-neighbors`.
 
+.. _install-aoti:
+
 AOTInductor (AOTI)
 ^^^^^^^^^^^^^^^^^^
 
@@ -246,6 +256,8 @@ export an :ref:`ML-IAP loader <install-mliap>` instead.
 
 Optional dependencies
 ---------------------
+
+.. _install-les:
 
 Latent Ewald Summation (LES)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -267,6 +279,8 @@ adapted from `T-e3nn <https://github.com/Hongyu-yu/T-e3nn>`__. This replaces
 
    pip install --force-reinstall --no-deps "e3nn @ git+https://github.com/xvzemin/e3nn.git@time-reversal"
 
+.. _install-spb:
+
 SPACE physical basis
 ^^^^^^^^^^^^^^^^^^^^
 
@@ -278,6 +292,8 @@ need this package.
 
    pip install ".[spb]"
 
+.. _install-d3:
+
 DFT-D3 dispersion
 ^^^^^^^^^^^^^^^^^
 
@@ -288,6 +304,8 @@ only if this correction is not already included in the fitted energies:
 .. code-block:: bash
 
    pip install ".[d3]"
+
+.. _install-vesin:
 
 Vesin neighbor lists
 ^^^^^^^^^^^^^^^^^^^^
@@ -317,6 +335,8 @@ To install both optional neighbor-list backends and the full toolkit, use
 ``pip install ".[nl]"``. See :doc:`/guide/neighbor_list` to select a
 backend for training or inference.
 
+.. _install-tracking:
+
 Experiment tracking
 ^^^^^^^^^^^^^^^^^^^
 
@@ -324,6 +344,8 @@ For the optional `Weights & Biases <https://docs.wandb.ai/>`__ logger,
 run ``pip install wandb`` and select it in the
 :ref:`logger configuration <config-logger>`. The default training
 logger does not need it.
+
+.. _install-dev:
 
 Developer tools
 ^^^^^^^^^^^^^^^
@@ -333,9 +355,3 @@ To run the test suite and check formatting, install pytest and Ruff:
 .. code-block:: bash
 
    pip install -e ".[dev]"
-
-.. toctree::
-   :hidden:
-   :maxdepth: 1
-
-   lammps

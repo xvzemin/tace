@@ -44,6 +44,7 @@ intersphinx_mapping = {
 
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 html_theme = "pydata_sphinx_theme"
+html_sidebars = {"**": []}
 html_theme_options = {
     "navbar_end": ["theme-switcher"],
     "icon_links": [
@@ -53,7 +54,6 @@ html_theme_options = {
             "icon": "fab fa-github",
         }
     ],
-    "show_nav_level": 2,
 }
 html_show_sourcelink = False
 

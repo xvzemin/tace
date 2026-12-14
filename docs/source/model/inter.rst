@@ -20,10 +20,11 @@ aggregation scale.
 Convolution types
 -----------------
 
-Choose ``model.config.atomic_basis.type``. ``cgtp`` uses spherical :math:`O(3)`
-Clebsch–Gordan products. ``o2_cgtp`` and ``co3`` implement the same
-couplings in an edge-aligned or Cartesian convolution, respectively;
-the rest of the spherical model need not change. To switch these equivalent
+In ``SphericalTACE``, ``model.config.atomic_basis.type`` selects how to
+evaluate the same Clebsch–Gordan couplings: ``cgtp`` uses
+:doc:`/equivariantx/api/o3`, ``o2_cgtp`` uses :doc:`/equivariantx/api/o2`
+in a bond-aligned frame, and ``co3`` uses :doc:`/equivariantx/api/co3`.
+The rest of the spherical model need not change. To switch these equivalent
 implementations use ``tace-convert-cgtp``. To convert the **whole** model,
 use :doc:`/guide/conversion`.
 

@@ -370,15 +370,13 @@ class Representation(torch.nn.Module):
             edge_index[1],
             node_type.size(0),
         ).to(self.model_dtype)
-        message_cutoff = self.radial_basis.conv_weight_scale(
-            message_cutoff,
-            length,
-            node_type,
-            radial_index,
-            self.atomic_numbers,
-            self.model_dtype,
-            radial_map,
-        )
+        if self.attenuation is not None:
+            factor = self.attenuation(
+                length, node_type, radial_index, self.atomic_numbers
+            ).to(self.model_dtype)
+            if radial_map is not None:
+                factor = factor.index_select(0, radial_map)
+            message_cutoff = message_cutoff * factor
         nodes = self.node_embedding(node_type)
         conv = self.interactions[0].rejector.eqx_tp
         amplitude = message_cutoff.expand(-1, conv.amplitude_dim)

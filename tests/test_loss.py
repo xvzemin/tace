@@ -811,10 +811,10 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
     from tace.models.linear import e3nnLinear
     from tace.models.radial import (
         RadialBasis,
-        ZBLBasis,
         j0SphericalBesselBasis,
         jnSphericalBesselBasis,
     )
+    from tace.models.short_range import Attenuation, ZBLBasis
     from tace.models.spherical.scatter_norm import DensityScatterNorm
 
     class TrainingModel(torch.nn.Module):
@@ -858,6 +858,7 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
                 [1], [{1: 1.0}], [{1: 0.0}], True, True, all_atoms=True
             )
             self.zbl = ZBLBasis("c2poly", trainable=True)
+            self.attenuation = Attenuation()
             self.loss_fn = UncertaintyLoss(["energy"], ["mse_energy"], [1.0])
             self.activation = torch.nn.PReLU(2)
             self.temperature_logit = torch.nn.Parameter(torch.ones(2))

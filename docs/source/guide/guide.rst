@@ -40,7 +40,7 @@ Run the training examples from the directory containing the YAML file.
 
 .. toctree::
    :maxdepth: 1
-   :caption: Specialized models
+   :caption: Extensions
 
    mTACE <mTACE>
    TACE-LES <les>

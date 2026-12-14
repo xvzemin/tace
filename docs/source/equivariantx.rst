@@ -28,8 +28,8 @@ Operator API
    :maxdepth: 1
 
    equivariantx/installation
-   O(3) <equivariantx/api/o3>
-   O(2) <equivariantx/api/o2>
+   Spherical O(3) <equivariantx/api/o3>
+   Spherical O(2) <equivariantx/api/o2>
    Cartesian O(3) <equivariantx/api/co3>
    Cartesian O(2) <equivariantx/api/co2>
    Neural networks <equivariantx/api/nn>

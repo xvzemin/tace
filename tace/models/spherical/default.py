@@ -15,7 +15,8 @@ from ..layer_norm import NORMALIZATIONS
 from ..merge import MERGES
 from ..mlp import MLP
 from ..physical_prior import get_covalent_radii
-from ..radial import RadialBasis, ZBLBasis
+from ..radial import RadialBasis
+from ..short_range import ZBLBasis
 
 # Most defaults are suitable for general use. Some are no longer recommended,
 # but must remain unchanged for compatibility with existing models and configurations.
@@ -121,6 +122,7 @@ DEFAULT_MODEL_CONFIG = {
         "scale_zbl": True,
     },
     "short_range": {
+        "attenuation": {"enable": False},
         "zbl": {
             "enable": False,
             "trainable": False,
@@ -313,6 +315,11 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(radii, Mapping):
         raise ValueError("special.covalent_radii must contain type and scale.")
     get_covalent_radii(**radii)
+    attenuation = cfg["short_range"]["attenuation"]
+    if not isinstance(attenuation, Mapping) or not isinstance(
+        attenuation["enable"], bool
+    ):
+        raise ValueError("short_range.attenuation.enable must be a boolean.")
     zbl = cfg["short_range"]["zbl"]
     if zbl["cutoff_fn"] not in (None, "c2taylor", "c3taylor"):
         raise ValueError(

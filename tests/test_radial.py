@@ -13,17 +13,16 @@ from equivariantx.nn.bessel import compute_jn_zeros
 from tace.models.physical_prior import get_covalent_radii
 from tace.models.radial import (
     AgnesiTransform,
-    AttenuationTransform,
     C2PolynomialCutoff,
     C3PolynomialCutoff,
     CosineCutoff,
     MollifierCutoff,
     RadialBasis,
     SoftTransform,
-    ZBLBasis,
     j0SphericalBesselBasis,
     jnSphericalBesselBasis,
 )
+from tace.models.short_range import Attenuation, ZBLBasis
 
 pytestmark = pytest.mark.usefixtures("double_precision")
 
@@ -73,7 +72,6 @@ def test_invalid_radius_selection(options):
         (None, None),
         ("Agnesi", AgnesiTransform),
         ("Soft", SoftTransform),
-        ("Attenuation", AttenuationTransform),
     ],
 )
 def test_distance_transform_target(name, cls):
@@ -88,8 +86,7 @@ def test_distance_transform_target(name, cls):
         assert isinstance(basis.distance_transform, cls)
         transformed = cls()(r, types, index, z)
     modes, cutoff = basis(r, types, index, z)
-    basis_input = transformed if name in ("Agnesi", "Soft") else r
-    torch.testing.assert_close(modes, basis.radial_fn(basis_input, types, index))
+    torch.testing.assert_close(modes, basis.radial_fn(transformed, types, index))
     torch.testing.assert_close(cutoff, basis.cutoff_fn(r))
     zero_order = RadialBasis(
         radial_basis="jn", lmax=0, distance_transform=name, apply_cutoff=False
@@ -97,14 +94,16 @@ def test_distance_transform_target(name, cls):
     torch.testing.assert_close(
         zero_order(r, types, index, z), (modes, cutoff), rtol=0, atol=0
     )
-    scale = basis.conv_weight_scale(cutoff, r, types, index, z, r.dtype)
-    expected_scale = cutoff * transformed if name == "Attenuation" else cutoff
-    torch.testing.assert_close(scale, expected_scale)
+
+
+def test_invalid_distance_transform():
+    with pytest.raises(ValueError, match="distance_transform"):
+        RadialBasis(distance_transform="Attenuation")
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_attenuation_transform(dtype):
-    module = AttenuationTransform().to(dtype)
+def test_short_range_attenuation(dtype):
+    module = Attenuation().to(dtype)
     z, types = torch.tensor([6, 8]), torch.tensor([0, 1])
     t = torch.tensor([0, 1e-20, 0.5, 1, 2, 1e4], dtype=dtype)
     edges = torch.arange(t.numel())[None, :].remainder(2)
@@ -961,7 +960,7 @@ def test_zbl_invalid_initialization(init):
         ZBLBasis("c2taylor", screening=init)
 
 
-@pytest.mark.parametrize("transform", ["Agnesi", "Soft", "Attenuation"])
+@pytest.mark.parametrize("transform", ["Agnesi", "Soft"])
 def test_shared_covalent_radii_in_transforms(transform):
     from tace.models.physical_prior import get_covalent_radii
 
@@ -973,6 +972,9 @@ def test_shared_covalent_radii_in_transforms(transform):
         radial.distance_transform.covalent_radii, expected, rtol=0, atol=0
     )
     torch.testing.assert_close(zbl.covalent_radii, expected, rtol=0, atol=0)
+    torch.testing.assert_close(
+        Attenuation(config).covalent_radii, expected, rtol=0, atol=0
+    )
 
 
 @pytest.mark.parametrize("basis", ["spb", "ejn"])

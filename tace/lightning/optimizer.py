@@ -24,12 +24,8 @@ from tace.models.linear import (
     torchLinear,
 )
 from tace.models.merge import Merge
-from tace.models.radial import (
-    AgnesiTransform,
-    RadialBasis,
-    SoftTransform,
-    ZBLBasis,
-)
+from tace.models.radial import AgnesiTransform, RadialBasis, SoftTransform
+from tace.models.short_range import Attenuation, ZBLBasis
 from tace.models.spherical.base import ReadOut
 from tace.models.spherical.mtace import MagneticBasis
 from tace.models.spherical.prod import SymmetricContraction
@@ -63,6 +59,7 @@ NO_WEIGHT_DECAY_MODULES = (
     RadialBasis,
     SphericalBesselBasis,
     MagneticBasis,
+    Attenuation,
     ZBLBasis,
     UncertaintyLoss,
 )
@@ -142,6 +139,7 @@ NO_MUON_MODULES = (
     RadialBasis,
     SphericalBesselBasis,
     MagneticBasis,
+    Attenuation,
     ZBLBasis,
     UncertaintyLoss,
 )

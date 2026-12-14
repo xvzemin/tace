@@ -22,29 +22,120 @@ Documentation
 
 .. container:: tace-directory
 
-   .. rubric:: :doc:`Installation <install/install>`
+   .. container:: tace-section
 
-   :ref:`Python and PyTorch <install-requirements>` ·
-   :ref:`Accelerators <install-accelerators>` ·
-   :doc:`LAMMPS <install/lammps>`
+      .. rubric:: :doc:`Installation <install/install>`
 
-   .. rubric:: :doc:`Tutorials <guide/guide>`
+      :ref:`Core installation <install-core>`
+         * :ref:`Requirements <install-requirements>`
+         * :ref:`Python environment <choose-python-and-pytorch>`
+         * :ref:`Install and verify TACE <install-verify>`
 
-   :doc:`Training <guide/training>` · :doc:`Fine-tuning <guide/finetune>` ·
-   :doc:`Export <guide/checkpoint>` · :doc:`Acceleration <guide/acceleration>` ·
-   :doc:`ASE <guide/ase>`
+      :ref:`Acceleration backends <install-accelerators>`
+         .. rst-class:: tace-pairs
 
-   .. rubric:: :doc:`Models <model/model>`
+         * :ref:`EquivariantX <install-eqx>`
+         * :ref:`OpenEquivariance <install-oeq>`
+         * :ref:`CuEquivariance <install-cueq>`
+         * :ref:`LunaEquivariance <install-luna>`
 
-   :doc:`Representations <model/representations>` ·
-   :doc:`Interaction <model/inter>` · :doc:`Product <model/prod>` ·
-   :doc:`Readout <model/readout>`
+      :ref:`Inference and simulation engines <install-engines>`
+         * :ref:`ASE <install-ase>`
+         * :ref:`TorchSim <install-torchsim>`
+         * :ref:`LAMMPS ML-IAP <install-mliap>`
+         * :ref:`OpenMM <install-openmm>`
+         * :ref:`NValCHEMI <nvalchemi-installation>`
+         * :ref:`AOTInductor <install-aoti>`
 
-   .. rubric:: :doc:`EquivariantX <equivariantx>`
+      :ref:`Optional dependencies <install-extras>`
+         * :ref:`LES <install-les>`
+         * :ref:`T-e3nn <install-time-reversal>`
+         * :ref:`SPACE physical basis <install-spb>`
+         * :ref:`DFT-D3 <install-d3>`
+         * :ref:`Vesin neighbor lists <install-vesin>`
+         * :ref:`ALCHEMI neighbor lists <install-neighbors>`
 
-   :doc:`O(3) <equivariantx/api/o3>` · :doc:`O(2) <equivariantx/api/o2>` ·
-   :doc:`Cartesian O(3) <equivariantx/api/co3>` ·
-   :doc:`Cartesian O(2) <equivariantx/api/co2>`
+      Tracking and development
+         * :ref:`Weights & Biases <install-tracking>`
+         * :ref:`Developer tools <install-dev>`
+
+   .. container:: tace-section
+
+      .. rubric:: :doc:`Tutorials <guide/guide>`
+
+      Using and training models
+         * :doc:`Foundation models <guide/foundation>`
+         * :doc:`Training <guide/training>`
+         * :ref:`Dataset downloads <dataset-downloads>`
+         * :doc:`Fine-tuning <guide/finetune>`
+         * :doc:`Checkpoints and export <guide/checkpoint>`
+         * :doc:`Basis conversion <guide/conversion>`
+
+      Training configuration
+         * :doc:`Overview <guide/details/configuration>`
+         * :doc:`Dataset <guide/details/dataset>`
+         * :doc:`Model <guide/details/model>`
+         * :doc:`Optimization <guide/details/optimization>`
+         * :doc:`Trainer <guide/details/trainer>`
+
+      Acceleration and deployment
+         * :doc:`Acceleration <guide/acceleration>`
+         * :doc:`ASE calculator <guide/ase>`
+         * :ref:`Build LAMMPS <build-lammps>`
+         * :ref:`LAMMPS ML-IAP <lammps-check>`
+         * :doc:`TorchSim <guide/torchSim>`
+         * :doc:`OpenMM <guide/openmm>`
+         * :doc:`NValCHEMI <guide/nvalchemi>`
+
+      Extensions
+         * :doc:`mTACE <guide/mTACE>`
+         * :doc:`TACE-LES <guide/les>`
+         * :doc:`HIP-TACE <guide/hip_tace>`
+
+      Reference
+         * :doc:`Data formats, labels and units <reference/properties>`
+         * :doc:`Neighbor lists <guide/neighbor_list>`
+         * :doc:`Command line <guide/scripts>`
+         * :doc:`Environment variables <guide/environment_variables>`
+
+   .. container:: tace-section
+
+      .. rubric:: :doc:`Models <model/model>`
+
+      Architecture
+         * :ref:`Layer structure <model-architecture>`
+         * :doc:`Representations <model/representations>`
+         * :ref:`Legacy blocks <legacy-blocks>`
+         * :doc:`Short-range interactions <model/short_range>`
+         * :doc:`Long-range interactions <model/les>`
+
+      Building blocks
+         * :doc:`Embedding <model/embedding>`
+         * :doc:`Radial basis and cutoff <model/radial>`
+         * :doc:`Interaction <model/inter>`
+         * :doc:`Product <model/prod>`
+         * :doc:`Normalization <model/normalization>`
+         * :doc:`Readout <model/readout>`
+
+   .. container:: tace-section
+
+      .. rubric:: :doc:`EquivariantX <equivariantx>`
+
+      Representation spaces
+         .. rst-class:: tace-pairs
+
+         * :doc:`Spherical O(3) <equivariantx/api/o3>`
+         * :doc:`Spherical O(2) <equivariantx/api/o2>`
+         * :doc:`Cartesian O(3) <equivariantx/api/co3>`
+         * :doc:`Cartesian O(2) <equivariantx/api/co2>`
+
+      :ref:`Operator API <equivariantx-api>`
+         .. rst-class:: tace-pairs
+
+         * :doc:`Installation <equivariantx/installation>`
+         * :doc:`Neural networks <equivariantx/api/nn>`
+         * :doc:`Convolution weights <equivariantx/api/convolutions>`
+         * :doc:`Utilities <equivariantx/api/tools>`
 
 .. toctree::
    :hidden:

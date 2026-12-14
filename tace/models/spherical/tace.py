@@ -14,7 +14,7 @@ from tace.utils.torch_scatter import scatter_sum
 
 from ..blocks import AtomicEnergy, ScaleShift
 from ..hessian import AcousticSumRule
-from ..radial import ZBLBasis
+from ..short_range import Attenuation, ZBLBasis
 from ..time_reversal import with_natural_parity
 from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_virials
 from .basis_change import DirectPolarizability, DirectVirials
@@ -148,9 +148,16 @@ class SphericalTACE(torch.nn.Module):
         self.path_irreps = o3.Irreps({ir for _, ir in path_irreps}).sort().irreps
 
         # === Representation/Descriptor ===
+        covalent_radii = cfg["special"]["covalent_radii"]
+        attenuation = (
+            Attenuation(covalent_radii)
+            if cfg["short_range"]["attenuation"]["enable"]
+            else None
+        )
         self.representation = NodeRepresentation(
             tece_oam_rra=_tece_oam_rra,
-            covalent_radii=cfg["special"]["covalent_radii"],
+            covalent_radii=covalent_radii,
+            attenuation=attenuation,
             num_layers=cfg["num_layers"],
             atomic_numbers=cfg["atomic_numbers"],
             cutoff=cfg["cutoff"],
@@ -201,13 +208,10 @@ class SphericalTACE(torch.nn.Module):
                 cfg["special"]["direct_hessian"]["cutoff"],
                 cfg["radial_basis"],
                 interaction_type=cfg["special"]["direct_hessian"]["interaction_type"],
-                covalent_radii=cfg["special"]["covalent_radii"],
+                covalent_radii=covalent_radii,
+                attenuation=attenuation,
                 mlp_type=cfg["mlp_type"],
             )
-            if self.representation.radial_basis.scales_conv_weights:
-                self.pair_representation.radial_basis.distance_transform = (
-                    self.representation.radial_basis.distance_transform
-                )
 
         # === Readout ===
         if self.representation.use_dens:
@@ -287,7 +291,7 @@ class SphericalTACE(torch.nn.Module):
                     cfg["short_range"]["zbl"]["trainable"],
                     cfg["radial_basis"]["polynomial_cutoff"],
                     screening=cfg["short_range"]["zbl"]["screening"],
-                    covalent_radii=cfg["special"]["covalent_radii"],
+                    covalent_radii=covalent_radii,
                 )
 
         # === Long range ===

@@ -51,9 +51,10 @@ With neither specified, the Bessel and weighted bases use the eighth
 degree-zero eigenvalue rounded up. At 6 Å the default ``jn`` counts through
 degree 3 are ``[8, 7, 7, 6]``. See the
 `3BPA basis examples <https://github.com/xvzemin/tace/tree/main/examples/train/benchmark/3BPA>`__.
-For CGTP and its Cartesian or aligned equivalents, ``distance_transform:
-Attenuation`` multiplies the complete convolution weights by a scalar
-distance-dependent factor; the default is ``null``.
+``radial_basis.distance_transform`` selects the distance passed to the basis:
+``null`` uses the physical distance, while ``Agnesi`` and ``Soft`` transform it.
+The cutoff envelope and :ref:`short-range attenuation <short-range-attenuation>`
+use the physical distance independently.
 
 What an eigenvalue threshold means
 ----------------------------------

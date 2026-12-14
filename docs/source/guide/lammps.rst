@@ -2,14 +2,75 @@ LAMMPS ML-IAP
 =============
 
 Use a CUDA-enabled `LAMMPS ML-IAP <https://docs.lammps.org/pair_mliap.html>`__
-build and the Python environment in which TACE is installed. If you need
-to build one, see :doc:`/install/lammps`. The following check uses the
-`bundled periodic H/C/N cell <https://github.com/xvzemin/tace/tree/main/examples/lammps/md-cof>`__.
+build with the same Python environment as TACE. If you already have a
+working build, go to the :ref:`single-configuration check <lammps-check>`.
+
+.. _build-lammps:
+
+Build LAMMPS
+------------
+
+Install the :ref:`Python dependencies for your CUDA version <install-mliap>`
+in the TACE environment. Build LAMMPS with CUDA Kokkos, ``ML-IAP``,
+``ML-SNAP`` and ``PYTHON``. The ``ML-IAP`` package requires ``ML-SNAP``
+even when the model does not use a SNAP descriptor.
+
+One MPI rank on one GPU does not require CUDA-aware MPI. For multiple ranks,
+put the CUDA-aware MPI installation on your path **before** configuring.
+If CMake finds a different MPI installation, specify its wrappers with
+``-D MPI_C_COMPILER=/path/to/mpicc`` and ``-D MPI_CXX_COMPILER=/path/to/mpicxx``.
+Keep the Kokkos compiler wrapper selected by the CUDA preset.
+
+The following example builds LAMMPS for an NVIDIA RTX 4090. Replace
+``Kokkos_ARCH_ADA89`` with the architecture of the deployment GPU, such as
+``Kokkos_ARCH_AMPERE80`` for A100/A800 or ``Kokkos_ARCH_HOPPER90`` for
+H100/H200/H20. The complete architecture list is maintained in the
+`LAMMPS Kokkos build documentation
+<https://docs.lammps.org/Build_extras.html#kokkos>`__.
+
+.. code-block:: bash
+
+   git clone https://github.com/lammps/lammps.git
+   cd lammps
+
+   cmake -S cmake -B build-tace -C cmake/presets/kokkos-cuda.cmake \
+     -D CMAKE_BUILD_TYPE=Release \
+     -D CMAKE_INSTALL_PREFIX="$PWD/install-tace" \
+     -D CMAKE_C_COMPILER=gcc \
+     -D Python_EXECUTABLE="$(which python)" \
+     -D BUILD_MPI=ON \
+     -D BUILD_SHARED_LIBS=ON \
+     -D PKG_ML-IAP=ON \
+     -D PKG_ML-SNAP=ON \
+     -D PKG_PYTHON=ON \
+     -D MLIAP_ENABLE_PYTHON=ON \
+     -D Kokkos_ARCH_ADA89=ON
+
+   cmake --build build-tace --parallel 8
+   cmake --install build-tace
+   cmake --build build-tace --target install-python
+
+   export PATH="$PWD/install-tace/bin:$PATH"
+   export LD_LIBRARY_PATH="$PWD/install-tace/lib:$LD_LIBRARY_PATH"
+
+Check the installed executable and its matching Python module:
+
+.. code-block:: bash
+
+   lmp -h
+   python -c "import lammps.mliap, tace"
+
+Look for ``KOKKOS`` and ``ML-IAP`` in the package list. For other build
+options, see the `LAMMPS build documentation <https://docs.lammps.org/Build.html>`__
+and the `example build script <https://github.com/xvzemin/tace/blob/main/examples/lammps/install.sh>`__.
+
+.. _lammps-check:
 
 Check a single configuration
 ----------------------------
 
-From the repository root, export an eager ML-IAP loader next to the structure:
+From the **TACE repository root**, export an eager ML-IAP loader next to the
+`bundled periodic H/C/N cell <https://github.com/xvzemin/tace/tree/main/examples/lammps/md-cof>`__:
 
 .. code-block:: bash
 
@@ -55,7 +116,8 @@ model filename and run length before submitting it.
 Compiled inference
 ------------------
 
-For an AOTI loader, export **both** files on a compatible target:
+Use PyTorch **2.13+** and export **both** files on a machine with a software
+stack and GPU architecture compatible with the deployment nodes:
 
 .. code-block:: bash
 

@@ -402,7 +402,7 @@ model:
       max_eigenvalue: null # default: eighth degree-zero eigenvalue rounded up to an integer
       use_interpolation: false # spb: cubic Hermite instead of direct Fourier evaluation
       num_mag_radial_basis: 10 # magnetic Chebyshev basis excluding the constant term
-      distance_transform: null # null, Agnesi, Soft, or Attenuation (convolution weights only)
+      distance_transform: null # null, Agnesi or Soft
       cutoff_fn: c2poly # [c2poly, c3poly, mollifier, cosine]
       polynomial_cutoff: 5 # (int)
       gaussian_width: 2.0
@@ -470,6 +470,8 @@ model:
       scale_zbl: false
 
     short_range:
+      attenuation:
+        enable: false # scale convolution weights using physical distances
       zbl: # metal units
         enable: false    # recommended true
         cutoff_fn: null

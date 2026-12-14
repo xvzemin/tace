@@ -317,6 +317,12 @@ def canonical_radial(rep):
         and all(type(m) in EDGE_UPDATE.values() for m in rep.edge_updates)
         and not any(
             custom_forward(root, recursive=True)
-            for root in (rep.radial_basis, rep.edge_embedding, rep.edge_updates)
+            for root in (
+                rep.radial_basis,
+                rep.attenuation,
+                rep.edge_embedding,
+                rep.edge_updates,
+            )
+            if root is not None
         )
     )

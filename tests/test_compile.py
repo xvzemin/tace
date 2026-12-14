@@ -1324,6 +1324,7 @@ def test_compiled_training_and_export(tmp_path, dtype, backend):
     )
     config["atomic_basis"]["type"] = "uv_o2" if backend == "cartesian_o2" else "cgtp"
     config["radial_basis"].update(hidden=[4], apply_cutoff=False)
+    config["short_range"]["attenuation"]["enable"] = backend == "eqx"
     config["readout_emlp"]["hidden"] = [4]
     config["scale_shift"]["enable"] = False
     targets = ["energy", "forces", "stress"]
@@ -1450,10 +1451,10 @@ def test_constant_construction_precision():
         GaussianBasis,
         MollifierCutoff,
         SoftTransform,
-        ZBLBasis,
         j0SphericalBesselBasis,
         jnSphericalBesselBasis,
     )
+    from tace.models.short_range import Attenuation, ZBLBasis
     from tace.models.spherical.basis_change import DirectVirials
     from tace.models.spherical.mtace import MagneticBasis
 
@@ -1473,6 +1474,7 @@ def test_constant_construction_precision():
                 C3PolynomialCutoff(4.123456789),
                 AgnesiTransform(),
                 SoftTransform(),
+                Attenuation(),
                 ZBLBasis("cosine"),
                 AtomicEnergy([{1: -0.123456789}], [1]),
                 ScaleShift([1], [{1: 0.123456789}], [{1: -0.123456789}]),

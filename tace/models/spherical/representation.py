@@ -19,6 +19,7 @@ from ..layer_norm import get_normalization_layer
 from ..linear import e3nnLinear
 from ..merge import get_merge_layer
 from ..radial import RadialBasis
+from ..short_range import Attenuation
 from ..time_reversal import supports_time_reversal
 from .default import resolve_layer_options
 from .edge import (
@@ -77,6 +78,7 @@ class NodeRepresentation(torch.nn.Module):
         mlp_type: str = "mlp_v1",
         tece_oam_rra: bool = False,
         covalent_radii: dict | None = None,
+        attenuation: Attenuation | None = None,
     ):
         super().__init__()
         atomic_basis, product_basis = resolve_layer_options(
@@ -140,7 +142,8 @@ class NodeRepresentation(torch.nn.Module):
                 "Shared product weights require the TECE-OAM-RRA-1.0 architecture."
             )
         equivalent_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
-        if self.radial_basis.scales_conv_weights:
+        self.attenuation = attenuation
+        if self.attenuation is not None:
             for layer, cls in enumerate(interaction_classes):
                 if cls not in equivalent_cgtp:
                     raise ValueError(
@@ -624,16 +627,14 @@ class NodeRepresentation(torch.nn.Module):
         edge_attrs = edge_attrs.to(self.model_dtype)
         if edge_cutoff is not None:
             edge_cutoff = edge_cutoff.to(self.model_dtype)
-        if self.radial_basis.scales_conv_weights:
-            message_cutoff = self.radial_basis.conv_weight_scale(
-                message_cutoff if self.use_cutoff_scatter_norm else edge_cutoff,
-                radial_length,
-                node_type,
-                radial_index,
-                self.atomic_numbers,
-                self.model_dtype,
-                None if pairs is None else pairs.inverse,
-            )
+        if self.attenuation is not None:
+            factor = self.attenuation(
+                radial_length, node_type, radial_index, self.atomic_numbers
+            ).to(self.model_dtype)
+            if pairs is not None:
+                factor = pairs.expand(factor)
+            scale = message_cutoff if self.use_cutoff_scatter_norm else edge_cutoff
+            message_cutoff = factor if scale is None else scale * factor
         if cartesian_edge_attrs is not None:
             cartesian_edge_attrs = cartesian_edge_attrs.to(self.model_dtype)
         if isinstance(edge_wigner, dict):
@@ -882,6 +883,7 @@ class PairRepresentation(torch.nn.Module):
         interaction_type: str = "cgtp",
         mlp_type: str = "mlp_v1",
         covalent_radii: dict | None = None,
+        attenuation: Attenuation | None = None,
     ) -> None:
         super().__init__()
         self.num_layers = 1
@@ -906,7 +908,8 @@ class PairRepresentation(torch.nn.Module):
             use_interpolation=radial_basis["use_interpolation"],
             covalent_radii=covalent_radii,
         )
-        if self.radial_basis.scales_conv_weights and interaction_type != "cgtp":
+        self.attenuation = attenuation
+        if self.attenuation is not None and interaction_type != "cgtp":
             raise ValueError("Attenuation requires a cgtp pair interaction.")
         if self.radial_basis.widths is not None and interaction_type != "cgtp":
             raise ValueError(
@@ -996,19 +999,17 @@ class PairRepresentation(torch.nn.Module):
             edge_attrs = edge_attrs.to(model_dtype)
         if edge_wigner is not None:
             edge_wigner = edge_wigner.to(model_dtype)
+        edge_cutoff = edge_cutoff.to(model_dtype)
+        if self.attenuation is not None:
+            edge_cutoff = edge_cutoff * self.attenuation(
+                edge_length, node_type, edge_index, atomic_numbers
+            ).to(model_dtype)
         return self.interactions[0](
             node_feats,
             edge_index,
             edge_radial_basis,
             edge_attrs,
-            self.radial_basis.conv_weight_scale(
-                edge_cutoff.to(model_dtype),
-                edge_length,
-                node_type,
-                edge_index,
-                atomic_numbers,
-                model_dtype,
-            ),
+            edge_cutoff,
             edge_wigner,
             node_type,
             **(

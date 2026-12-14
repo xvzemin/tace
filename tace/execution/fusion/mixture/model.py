@@ -218,7 +218,7 @@ def validate_representation(rep):
         and rep.uee_embeddings is None
         and not hasattr(rep, "final_norm")
         and not rep.radial_basis.apply_cutoff
-        and not rep.radial_basis.scales_conv_weights
+        and rep.attenuation is None
         and not any(has_adapter(module) for module in rep.modules())
     ):
         raise ValueError("Expected the released TACE-7M architecture")

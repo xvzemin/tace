@@ -644,7 +644,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         "edge_update.type": "identity",
         "radial_basis.radial_basis": "jn",
         "radial_basis.max_eigenvalue": 28.0,
-        "radial_basis.distance_transform": "Attenuation",
+        "short_range.attenuation.enable": True,
         "radial_basis.hidden": [128, 128],
         "radial_basis.mlp_norm": "identity",
         "radial_basis.bias": False,
@@ -760,9 +760,8 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["readout_emlp"]["type"] = "glu"
         if recipe == "current_radial_norm":
             config["edge_embedding"]["type"] = "identity"
-            config["radial_basis"].update(
-                distance_transform=None, mlp_norm="layer_norm"
-            )
+            config["short_range"]["attenuation"]["enable"] = False
+            config["radial_basis"]["mlp_norm"] = "layer_norm"
             config["resnet"].update(type="BB", merge_type="layerscale")
         if recipe.startswith("merge_"):
             config["resnet"].update(

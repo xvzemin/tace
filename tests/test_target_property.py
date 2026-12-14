@@ -1083,7 +1083,7 @@ def small_model(
     lmax=2,
     parity=None,
     cartesian=False,
-    distance_transform=None,
+    attenuation=False,
 ):
     config = deepcopy(DEFAULT_MODEL_CONFIG)
     if cartesian:
@@ -1100,9 +1100,8 @@ def small_model(
         fidelity=[{"name": "DFT"}],
         target_property=targets,
     )
-    config["radial_basis"].update(
-        hidden=[4], apply_cutoff=False, distance_transform=distance_transform
-    )
+    config["radial_basis"].update(hidden=[4], apply_cutoff=False)
+    config["short_range"]["attenuation"]["enable"] = attenuation
     config["special"]["direct_hessian"]["cutoff"] = hessian_cutoff
     config["special"]["direct_hessian"]["interaction_type"] = interaction_type
     config["readout_emlp"]["hidden"] = [4]
@@ -1116,10 +1115,10 @@ def small_model(
 
 
 def test_direct_hessian_attenuation(device):
-    model = small_model(torch.float64, device, distance_transform="Attenuation")
+    model = small_model(torch.float64, device, attenuation=True)
     host = model.readout_fn
-    attenuation = host.representation.radial_basis.distance_transform
-    assert host.pair_representation.radial_basis.distance_transform is attenuation
+    attenuation = host.representation.attenuation
+    assert host.pair_representation.attenuation is attenuation
     batch = Batch.from_data_list([make_graph(3)]).to(device).to_dict()
     prediction = model(batch)["direct_hessian"]
     grad = torch.autograd.grad(prediction.square().sum(), attenuation.raw_exponents)[0]
@@ -1129,7 +1128,7 @@ def test_direct_hessian_attenuation(device):
             torch.float64,
             device,
             interaction_type="o2",
-            distance_transform="Attenuation",
+            attenuation=True,
         )
     assert "Attenuation requires a cgtp pair interaction" in str(error.value.__cause__)
 

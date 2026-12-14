@@ -87,7 +87,8 @@ def _validate_model(model, *, properties=None):
     from tace.models.blocks import AtomicEnergy, ScaleShift
     from tace.models.cartesian.tace import CartesianTACE
     from tace.models.mlp import ACTIVATION
-    from tace.models.radial import C2PolynomialCutoff, ZBLBasis
+    from tace.models.radial import C2PolynomialCutoff
+    from tace.models.short_range import ZBLBasis
 
     from ..fusion.heads import _standard_readout
     from ..fusion.interactions import StreamedInteraction

@@ -287,9 +287,7 @@ def _validate(rep):
     require(
         isinstance(rep, NodeRepresentation), "expected spherical node representation"
     )
-    require(
-        not rep.radial_basis.scales_conv_weights, "Attenuation is not a release option"
-    )
+    require(rep.attenuation is None, "Attenuation is not a release option")
     require(
         plain_element_lookups(rep), "plain node and endpoint embedding lookups required"
     )

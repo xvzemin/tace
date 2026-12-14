@@ -22,9 +22,10 @@ Ignoring residual connections, a layer computes
       \mathcal I_k(h_j^{(k)},\mathbf r_{ij}),\qquad
    h_i^{(k+1)} = \mathcal P_k(a_i^{(k)}).
 
-The initial state encodes the element. A scalar readout maps the resulting
-node features to atomic energies. The :doc:`long-range model <les>` adds
-a separate electrostatic energy.
+The initial state encodes the element. A scalar :doc:`readout` maps the
+resulting node features to atomic energies. The model can add
+:doc:`short-range nuclear repulsion <short_range>` and
+:doc:`long-range electrostatics <les>` independently.
 
 ``tace.models.SphericalTACE`` works in spherical space by default. To work in
 Cartesian space, set ``model.config._target_`` to ``tace.models.CartesianTACE``.
@@ -46,6 +47,7 @@ model objects; new code uses the names above.
    prod
    normalization
    readout
+   short_range
    les
 
 .. _legacy-blocks:

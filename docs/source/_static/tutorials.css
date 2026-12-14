@@ -68,17 +68,49 @@ html[data-theme] {
 }
 .tace-directory {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: .75rem 1.5rem;
-  align-items: baseline;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
 }
-.bd-article .tace-directory p { margin: 0; }
-.bd-article .tace-directory .rubric {
-  border-bottom: 0;
-  font-size: 1.05rem;
-  font-weight: 600;
+.tace-section {
+  border: 1px solid var(--tace-line);
+  border-radius: .6rem;
+  overflow: hidden;
 }
-.tace-directory .rubric a { text-decoration: none; }
+.bd-article .tace-section .rubric {
+  font-size: 1.15rem;
+  font-weight: 650;
+  background: var(--tace-tint);
+  border-bottom: 1px solid var(--tace-line);
+  padding: 0;
+}
+.tace-section .rubric a {
+  display: flex;
+  justify-content: space-between;
+  padding: .7rem 1.2rem;
+}
+.tace-section .rubric a::after { content: "→"; }
+.bd-article .tace-section dl { margin: 1rem 1.2rem 1.2rem; }
+.bd-article .tace-section dt {
+  font-size: .95rem;
+  font-weight: 650;
+  margin: .9rem 0 .2rem;
+}
+.tace-section dt a { color: inherit; }
+.bd-article .tace-section :is(p, dd, li, ul) { margin: 0; }
+.bd-article .tace-section ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem 1rem;
+  padding: 0;
+  font-size: .925rem;
+  list-style: none;
+}
+.tace-section .tace-pairs li { flex: 1 0 40%; }
+.tace-section a { text-decoration: none; }
+.tace-section a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
 .bd-article .tace-resources {
   margin-top: 2rem;
   padding-top: 1rem;
@@ -104,6 +136,4 @@ html[data-theme] {
 
 @media (max-width: 575px) {
   .bd-article ul.tace-actions { display: grid; text-align: center; }
-  .tace-directory { grid-template-columns: 1fr; row-gap: .3rem; }
-  .bd-article .tace-directory .rubric { margin-top: .5rem; }
 }

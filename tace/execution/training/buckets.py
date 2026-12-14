@@ -263,9 +263,9 @@ def _regional_bucket_model(model):
     from tace.models.radial import (
         C2PolynomialCutoff,
         RadialBasis,
-        ZBLBasis,
         j0SphericalBesselBasis,
     )
+    from tace.models.short_range import ZBLBasis
     from tace.models.spherical.edge import (
         Element2EdgeEmbedding,
         Element2EdgeUpdate,

@@ -1,11 +1,16 @@
 Representations
 ===============
 
-In spherical space, a degree-:math:`\ell` feature has :math:`2\ell+1`
-independent components. In Cartesian space, a symmetric traceless tensor of
-rank :math:`\ell` carries the same information in :math:`3^\ell` entries.
-A fixed change of basis relates the two representations without changing
-the physical rotation or parity.
+In :doc:`/equivariantx/api/o3`, a degree-:math:`\ell` feature has
+:math:`2\ell+1` independent components. In :doc:`/equivariantx/api/co3`,
+a symmetric traceless tensor of rank :math:`\ell` carries the same
+information in :math:`3^\ell` entries.
+
+In a local frame aligned with the bond, :doc:`/equivariantx/api/o2` uses
+one component for order :math:`m=0` and two for each :math:`m>0`.
+:doc:`/equivariantx/api/co2` stores the same information in :math:`2^m`
+entries per channel. In both cases, a change of basis preserves the
+rotation and parity of the feature.
 
 .. image:: /../../figures/arch.svg
    :alt: Global and local representations in spherical and Cartesian spaces, including time reversal.
@@ -20,8 +25,8 @@ message-passing architecture is a change of model, not a basis conversion.
 TACE's spherical :math:`O(3)` convention follows
 `e3nn <https://docs.e3nn.org/en/stable/>`__. The
 `Cartesian TACE paper <https://arxiv.org/abs/2509.14961>`__ describes the
-irreducible Cartesian construction. Local :math:`O(2)` additionally selects
-a bond axis; see the `local-frame paper <https://arxiv.org/abs/2608.16592>`__
+irreducible Cartesian construction. See the
+`local-frame paper <https://arxiv.org/abs/2608.16592>`__
 and the `TECE paper <https://arxiv.org/abs/2607.10664>`__ for edge features
 and radial rotary attention. See :doc:`/equivariantx` for operators in the
 four spaces and :doc:`/guide/conversion` to convert a checkpoint.
@@ -35,8 +40,8 @@ For supported matching architectures,
 :doc:`/guide/conversion` converts the complete eager model in either direction.
 
 ``atomic_basis.type: cgtp`` uses native Cartesian :math:`O(3)` contractions.
-The local :math:`O(2)` blocks ``uv_o2`` and ``uu_o2`` use Cartesian plane
-restriction, with :math:`2^m` entries per channel and order. The compact
+The Cartesian :math:`O(2)` blocks ``uv_o2`` and ``uu_o2`` restrict features
+to the plane perpendicular to the bond. The compact
 ``so2``/RRA block is a different implementation. See :doc:`/equivariantx` for the operators.
 
 .. autofunction:: tace.lightning.convert_basis

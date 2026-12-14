@@ -39,9 +39,5 @@ the isolated-atom convention in older models.
 ZBL repulsion
 -------------
 
-Set ``model.config.short_range.zbl.enable: true`` to add
-`screened nuclear repulsion <https://www.srim.org/SRIM%20Book%20%28Review%20Pages%29.htm>`__.
-The pair cutoff is the sum of the two covalent radii. A null
-``short_range.zbl.cutoff_fn`` inherits the radial envelope **function**,
-not the graph cutoff distance. By default this correction is added after
-scaling. Set ``scale_shift.scale_zbl: true`` to include it in the scaled energy.
+See :doc:`short_range` for how TACE adds ZBL repulsion before or after
+scaling the learned energy.

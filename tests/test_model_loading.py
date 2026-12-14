@@ -354,6 +354,7 @@ def precision_model(request, monkeypatch):
     config["readout_emlp"]["hidden"] = [4]
     config["scale_shift"].update(scale_type=None, all_atoms=True)
     config["short_range"]["zbl"]["enable"] = True
+    config["short_range"]["attenuation"]["enable"] = True
     statistics = [
         dict(
             atomic_numbers=[1, 14],
@@ -1837,10 +1838,13 @@ def test_loaded_force_training(precision_model, tmp_path, dtype):
     output = loaded(model_batch(loaded))
     loss = sum(output[key].square().mean() for key in ("energy", "forces", "stress"))
     loss.backward()
-    gradients = [p.grad for p in loaded.parameters() if p.grad is not None]
-    assert gradients
-    assert all(g.dtype == dtype and torch.isfinite(g).all() for g in gradients)
-    assert any(g.abs().sum() > 0 for g in gradients)
+    assert_model_precision(loaded, dtype)
+    for parameter in loaded.parameters():
+        if parameter.grad is not None:
+            assert parameter.grad.dtype == parameter.dtype
+            assert torch.isfinite(parameter.grad).all()
+    exponents = loaded.readout_fn.representation.attenuation.raw_exponents
+    assert exponents.grad is not None and torch.all(exponents.grad != 0)
 
 
 def test_precision_conversion_rebuilds_only_angular_constants():
@@ -2212,23 +2216,35 @@ def test_cutoff_element_weights(embedding, double_precision, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "interaction,embedding,norm,pre_cutoff,basis",
+    "interaction,embedding,norm,pre_cutoff,basis,transform",
     [
-        ("cgtp", "element2", "cutoff", False, "j0"),
-        ("co3", "element", "density", False, "jn"),
-        ("o2_cgtp", "identity", "avg_num_neighbors", True, "j0"),
-        ("nonlinear_ictd", "element2", "cutoff", False, "j0"),
+        ("cgtp", "element2", "cutoff", False, "j0", "Agnesi"),
+        ("co3", "element", "density", False, "jn", None),
+        ("o2_cgtp", "identity", "avg_num_neighbors", True, "j0", "Soft"),
+        ("nonlinear_ictd", "element2", "cutoff", False, "j0", None),
     ],
 )
 def test_attenuation_final_weights(
-    interaction, embedding, norm, pre_cutoff, basis, double_precision, monkeypatch
+    interaction,
+    embedding,
+    norm,
+    pre_cutoff,
+    basis,
+    transform,
+    double_precision,
+    monkeypatch,
 ):
-    from tace.models.radial import AttenuationTransform
+    from tace.models.short_range import Attenuation
     from tace.models.spherical.inter import O2CgtpInteraction
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
     options = dict(edge_embedding=embedding, scatter_norm=norm, mlp_type="mlp_v2")
-    radial = dict(radial_basis=basis, apply_cutoff=pre_cutoff, bias=True)
+    radial = dict(
+        radial_basis=basis,
+        apply_cutoff=pre_cutoff,
+        bias=True,
+        distance_transform=transform,
+    )
     reference = make_model(interaction, radial=radial, **options).train()
     rep = reference.readout_fn.representation
     with torch.no_grad():
@@ -2238,7 +2254,7 @@ def test_attenuation_final_weights(
             for name, param in layer.edge_info.named_parameters():
                 if name.endswith("bias"):
                     param.fill_(0.2)
-    attenuation = AttenuationTransform().to(DEVICE)
+    attenuation = Attenuation().to(DEVICE)
     factors = []
 
     def geometry(module, args):
@@ -2282,22 +2298,26 @@ def test_attenuation_final_weights(
         monkeypatch.setenv("TACE_MEMORY_FIRST", memory_first)
         actual = make_model(
             interaction,
-            radial=dict(radial, distance_transform="Attenuation"),
+            radial=radial,
+            short_range={"attenuation": {"enable": True}},
             **options,
         ).train()
         missing, extra = actual.load_state_dict(reference.state_dict(), strict=False)
         assert (
             not extra
             and len(missing) == 2
-            and all(".distance_transform." in k for k in missing)
+            and all(".attenuation." in k for k in missing)
         )
-        transform = actual.readout_fn.representation.radial_basis.distance_transform
+        actual_attenuation = actual.readout_fn.representation.attenuation
         rows = []
-        transform.register_forward_pre_hook(
+        actual_attenuation.register_forward_pre_hook(
             lambda module, args: rows.append(args[0].size(0))
         )
         torch.testing.assert_close(
-            result(actual, transform.raw_exponents), expected, rtol=1e-8, atol=1e-10
+            result(actual, actual_attenuation.raw_exponents),
+            expected,
+            rtol=1e-8,
+            atol=1e-10,
         )
         assert rows == [3 if actual.uses_reciprocal_weights() else 6]
 
@@ -2307,7 +2327,7 @@ def test_attenuation_final_weights(
 )
 def test_attenuation_requires_cgtp(interaction, double_precision):
     with pytest.raises(RuntimeError) as error:
-        make_model(interaction, radial={"distance_transform": "Attenuation"})
+        make_model(interaction, short_range={"attenuation": {"enable": True}})
     assert isinstance(error.value.__cause__, ValueError)
     assert f"layer 2 uses '{interaction}'" in str(error.value.__cause__)
 
@@ -3468,7 +3488,7 @@ def test_zbl_physical_prior_model_roundtrip(cutoff, tmp_path, double_precision):
     from tace.models.physical_prior import get_covalent_radii
     from tace.models.spherical.tace import SphericalTACE
 
-    base = make_model(radial={"distance_transform": "Attenuation"})
+    base = make_model(short_range={"attenuation": {"enable": True}})
     config = deepcopy(base.readout_fn.model_config)
     config["special"]["covalent_radii"] = {"type": "pyykko", "scale": 1.1}
     config["short_range"]["zbl"] = dict(
@@ -3493,7 +3513,7 @@ def test_zbl_physical_prior_model_roundtrip(cutoff, tmp_path, double_precision):
     expected = torch.from_numpy(get_covalent_radii("pyykko", 1.1)).to(DEVICE)
     torch.testing.assert_close(head.zbl.covalent_radii, expected, rtol=0, atol=0)
     torch.testing.assert_close(
-        head.representation.radial_basis.distance_transform.covalent_radii,
+        head.representation.attenuation.covalent_radii,
         expected,
         rtol=0,
         atol=0,
