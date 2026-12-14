@@ -154,6 +154,8 @@ def test_projected_radial_heads_mixed_gradients(device, rows):
     [
         (64, (128, 256)),
         (128, (128, 256)),
+        (256, (128, 256)),
+        (512, (128, 256)),
         (1024, (128, 256)),
         (17, (11, 5)),
         (3, (32768, 17)),
@@ -165,7 +167,8 @@ def test_projected_radial_heads_round_tf32(tf32_precision, channels, widths):
     )
 
     torch.manual_seed(53)
-    inputs = [torch.randn(2, 65, channels, device="cuda") for _ in widths]
+    rows = {128: 2049, 256: 513, 512: 2049}.get(channels, 65)
+    inputs = [torch.randn(2, rows, channels, device="cuda") for _ in widths]
     weights = [torch.randn(2, channels, width, device="cuda") for width in widths]
     if channels % 8:
         # Exactly representable in TF32 even when cuBLAS selects an IEEE tail kernel.
@@ -180,7 +183,7 @@ def test_projected_radial_heads_round_tf32(tf32_precision, channels, widths):
     actual = projected_heads(inputs, weights, columns, width)
     for left, right, index in zip(inputs, weights, columns):
         expected = left @ right
-        selected = actual.gather(2, index[:, None].expand(-1, 65, -1))
+        selected = actual.gather(2, index[:, None].expand(-1, rows, -1))
         assert (selected - expected).norm() / expected.norm() < 2e-5
 
 

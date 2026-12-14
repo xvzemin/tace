@@ -20,14 +20,33 @@ def project_radial(program, operands, output_role):
         pairs == ((output_role, 0),)
         and len(mapping) <= output_role + 2
         and statically_known_true(
-            projection.shape[0] >= config.RADIAL_PROJECT_MIN_WIDTH
-        )
-        and statically_known_true(
             radial.shape[0] * projection.shape[-1] * radial.element_size()
             <= config.RADIAL_PROJECT_MAX_BYTES
         )
     ):
         return program, operands
+    width = projection.shape[0]
+    if not statically_known_true(width >= config.RADIAL_PROJECT_MIN_WIDTH):
+        # Retaining wide rows across layers can increase the force-loss peak.
+        # Frozen weights only need the first adjoint.
+        if not (
+            output_role == 4
+            and len(mapping) == 5
+            and radial.is_cuda
+            and radial.dtype == torch.float32
+            and radial.requires_grad
+            and statically_known_true(radial.shape[0] >= 16_384)
+            and statically_known_true(projection.shape[-1] >= 640)
+            and (
+                statically_known_true(width == 64)
+                or statically_known_true(width == 128)
+                if projection.requires_grad
+                else statically_known_true(width == 512)
+            )
+            and torch.backends.cuda.matmul.allow_tf32
+            and torch.cuda.get_device_capability(radial.device) == (12, 0)
+        ):
+            return program, operands
     # Accumulate cotangents before the GEMMs and retain shared frame operands.
     values = [radial @ projection, projection.new_empty((0, projection.shape[-1]))]
     indices, remapped = {}, []

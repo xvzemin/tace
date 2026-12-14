@@ -11,6 +11,7 @@ from ..radial import project
 from ..reduction import prepare_graph
 from ..runtime import SOURCE_SIZE_LIMIT, kernels, runtime
 from .codegen import convolution_source, fused_source
+from .projection import try_projection
 from .segmented import try_segmented
 
 CHUNK_SIZE = 131072
@@ -449,6 +450,12 @@ def contract(
                     pair_index=pair_index,
                 )
         if projected:
+            if (
+                projection_workspace_bytes is None
+                and len(calls) == 1
+                and try_projection(metadata, source, target, projected[0])
+            ):
+                return
             if source is None:
                 source = target = torch.arange(operands[0].shape[0], device=device)
             # Trace branches and angular tiles can share one radial column.

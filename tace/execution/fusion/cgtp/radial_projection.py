@@ -157,6 +157,19 @@ def permute_projected_columns(output, columns):
     )
 
 
+def projection_tile(rows, columns, hidden, capability):
+    """Return edge and path tile sizes and pipeline depth."""
+    if capability == (12, 0) and columns >= 128 and hidden % 32 == 0:
+        if rows >= 4096:
+            if hidden >= 256:
+                return 128, 128, 2
+            if hidden >= 128:
+                return 64, 128, 3
+        elif rows >= 1024 and hidden >= 256:
+            return 64, 64, 3
+    return 32, 128, 3
+
+
 @torch.library.custom_op("eqx_oam_xl::projected_heads", mutates_args=())
 def projected_heads(
     features: list[torch.Tensor],
@@ -176,13 +189,16 @@ def projected_heads(
         and torch.version.hip is None
         and first.dtype == torch.float32
         and torch.backends.cuda.matmul.fp32_precision == "tf32"
-        and torch.cuda.get_device_capability(first.device)[0] >= 8
+        and (capability := torch.cuda.get_device_capability(first.device))[0] >= 8
     ):
         project_columns, _ = projection_kernels()
         for left, right, index in zip(features, weights, columns):
             size = right.shape[-1]
             if size:
-                project_columns[((rows + 31) // 32, (size + 127) // 128, batch)](
+                bm, bn, stages = projection_tile(
+                    batch * rows, size, left.shape[-1], capability
+                )
+                project_columns[((rows + bm - 1) // bm, (size + bn - 1) // bn, batch)](
                     left,
                     right,
                     index,
@@ -194,11 +210,11 @@ def projected_heads(
                     *index.stride(),
                     *left.stride(),
                     *right.stride(),
-                    32,
-                    128,
+                    bm,
+                    bn,
                     32,
                     num_warps=4,
-                    num_stages=3,
+                    num_stages=stages,
                 )
     elif first.is_cuda and torch.version.hip is None:
         offset = 0

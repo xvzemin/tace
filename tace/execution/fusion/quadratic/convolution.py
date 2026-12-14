@@ -15,6 +15,7 @@ forward. Standard EQX supplies identical sparse CG factors and reductions.
 import torch
 
 from equivariantx.ops.common.cuda.o3.convolution import contract_direct
+from equivariantx.ops.common.cuda.o3.projection import try_projection
 from equivariantx.ops.common.o3 import contraction
 from equivariantx.utils.metadata import compact_metadata
 
@@ -99,6 +100,11 @@ def _affine(
     metadata: str,
 ) -> torch.Tensor:
     z = x.new_zeros(shape.shape)
+    call = ((4,), (x, h, weight, attrs, z), (z,), False)
+    if torch.backends.cuda.matmul.allow_tf32:
+        with torch.cuda.device(x.device):
+            if try_projection(metadata, source, target, call, bias=bias):
+                return z
     edges = h.shape[0]
     scratch = h.new_empty((min(_TILE, edges), weight.shape[1]))
     empty = h.new_empty((0, weight.shape[1]))
@@ -285,6 +291,7 @@ def bias_convolution(conv, x, attrs, h, weight, bias, edge_index, num_nodes):
         or edge_index.shape != (2, h.shape[0])
         or channels not in (64, 128)
         or edge_index.dtype != torch.long
+        or any(v.device != x.device for v in (attrs, h, weight, bias, edge_index))
         or any(v.dtype != torch.float32 for v in (attrs, h, weight, bias))
         or len(conv.paths) * channels != conv.weight_numel
         or any(

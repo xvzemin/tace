@@ -1,5 +1,7 @@
 """Test sparse spherical Clebsch–Gordan convolution and path weights."""
 
+import os
+
 import pytest
 import torch
 from e3nn import o3
@@ -706,6 +708,69 @@ def test_cuda_degrees_and_channels(channels, dtype, double_precision):
     b = torch.autograd.grad(expected.square().mean(), args)
     for value, target in zip(a, b):
         torch.testing.assert_close(value, target, atol=tolerance, rtol=tolerance)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA radial projection")
+@pytest.mark.parametrize("channels,width", [(64, 64), (128, 128), (256, 64)])
+def test_projected_path_tiles(channels, width, monkeypatch, request):
+    from equivariantx.o3.paths import generate_paths
+    from equivariantx.ops.common.cuda.o3 import convolution
+
+    if torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("Requires SM 120")
+    if torch.are_deterministic_algorithms_enabled():
+        pytest.skip("Requires atomic reductions")
+    previous = torch.get_float32_matmul_precision()
+    request.addfinalizer(lambda: torch.set_float32_matmul_precision(previous))
+    torch.set_float32_matmul_precision("high")
+    if (
+        not torch.backends.cuda.matmul.allow_tf32
+        or os.getenv("NVIDIA_TF32_OVERRIDE") == "0"
+    ):
+        pytest.skip("TF32 disabled by driver")
+
+    attrs = o3.Irreps.spherical_harmonics(2)
+    features = o3.Irreps([(channels, ir) for _, ir in attrs])
+    instructions, out = generate_paths(attrs, features, attrs)
+    tp = o3.TensorProduct(
+        features, attrs, out, instructions, internal_weights=False, shared_weights=False
+    )
+    conv = eqx.o3.O3TensorProductConv(tp, backend="cuda").float().cuda()
+    # Exercise both a partial edge tile and the unpaired eleventh path.
+    edges = torch.randint(1023, (2, 32769), device="cuda")
+    args = tuple(
+        torch.randn(*shape, device="cuda", dtype=torch.float32).requires_grad_()
+        for shape in (
+            (1024, features.dim),
+            (32769, attrs.dim),
+            (32769, width),
+            (width, tp.weight_numel),
+        )
+    )
+    expected = conv(
+        *args, edges, projection_workspace_bytes=convolution.WORKSPACE_BYTES
+    )
+    with torch.no_grad(), monkeypatch.context() as patch:
+        patch.setattr(convolution, "project", lambda *a, **kw: pytest.fail("unfused"))
+        torch.testing.assert_close(conv(*args, edges), expected, rtol=2e-5, atol=1e-4)
+        x, y, h, w = args
+        bias = torch.randn_like(w[0])
+        z = torch.zeros_like(expected)
+        call = ((4,), (x, h, w, y, z), (z,), False)
+        assert convolution.try_projection(conv.kernel_metadata, *edges, call, bias=bias)
+        ref = conv(x, y, torch.addmm(bias, h, w), w[:0], edges)
+        torch.testing.assert_close(z, ref, rtol=2e-5, atol=1e-4)
+    actual = conv(*args, edges)
+    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=1e-4)
+    seed = torch.randn_like(actual) / 32
+    grads = [
+        torch.autograd.grad(y, args, seed, create_graph=True)
+        for y in (actual, expected)
+    ]
+    torch.testing.assert_close(*grads, rtol=2e-5, atol=1e-4)
+    vectors = tuple(torch.randn_like(x) / 8 for x in args)
+    second = [torch.autograd.grad(g, args, vectors) for g in grads]
+    torch.testing.assert_close(*second, rtol=2e-5, atol=2e-4)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA segmented CGTP")

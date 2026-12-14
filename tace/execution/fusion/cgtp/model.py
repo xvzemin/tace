@@ -129,8 +129,8 @@ def grouped_networks(networks, radial, *, hidden=True, input_width=None):
 
     Returns
     -------
-    list of torch.Tensor
-        Per-network features in the original network order.
+    torch.Tensor or list of torch.Tensor
+        Batched features for matching stages, otherwise per-network features.
     """
     groups, outputs = {}, [None] * len(networks)
     for index, network in enumerate(networks):
@@ -173,6 +173,8 @@ def grouped_networks(networks, radial, *, hidden=True, input_width=None):
                     values = values + torch.stack([m.bias for m in layers])[:, None, :]
             else:
                 values = layer(values)
+        if len(groups) == 1:
+            return values
         for (index, _), value in zip(entries, values.unbind(0)):
             outputs[index] = value
     return outputs
@@ -195,22 +197,33 @@ def degree_projections(networks, radial):
             heads = [
                 networks[i].branches[networks[i].active.index(degree)] for i in ids
             ]
-            values[degree] = (
-                ids,
-                grouped_networks(heads, part, input_width=max(networks[0].in_features)),
+            hidden = grouped_networks(
+                heads, part, input_width=max(networks[0].in_features)
             )
+            partitions = [g for (_, active, _), g in groups.items() if degree in active]
+            # One split lets the adjoint concatenate without zero-filling each slice.
+            if isinstance(hidden, torch.Tensor) and ids == [
+                i for group in partitions for i in group
+            ]:
+                parts = hidden.split([len(group) for group in partitions])
+                for group, part in zip(partitions, parts):
+                    values[degree, group[0]] = part
+            else:
+                for group in partitions:
+                    values[degree, group[0]] = torch.stack(
+                        [hidden[ids.index(i)] for i in group]
+                    )
     result = [None] * len(networks)
     for (width, active, _), ids in groups.items():
         inputs, matrices, columns = [], [], []
         offset = 0
         for degree in active:
-            positions, hidden = values[degree]
             heads = [
                 networks[i].branches[networks[i].active.index(degree)].mlp[-1]
                 for i in ids
             ]
             size = heads[0].out_dim
-            inputs.append(torch.stack([hidden[positions.index(i)] for i in ids]))
+            inputs.append(values[degree, ids[0]])
             matrices.append(torch.stack([head.get_weight() for head in heads]))
             columns.append(
                 torch.stack(
