@@ -82,7 +82,7 @@ published.
 | `co3`: Cartesian O(3) | We recommend citing [Cartesian TACE](#cartesian-tace) and [ICTP](https://github.com/nec-research/ictp). |
 | `o2`: spherical O(2), including global/local conversion | [Local O(2)](#local-o2) |
 | `co2`: Cartesian O(2) | [EquivariantX](#equivariantx-unpublished) |
-| Any fused kernel | We recommend citing [EquivariantX](#equivariantx-unpublished) and [Sobek](https://github.com/Cortex-Discovery/sobek). |
+| Fused convolution kernels | We recommend citing [EquivariantX](#equivariantx-unpublished) and [Sobek](https://github.com/Cortex-Discovery/sobek). |
 
 ### EquivariantX (unpublished)
 

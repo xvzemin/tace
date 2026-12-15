@@ -19,7 +19,6 @@ from tace.dataset.quantity import (
 )
 from tace.execution.compile.aot import (
     TACE_AOTI_CUSTOM_OPS_LIBS_ENTRY,
-    TACE_AOTI_LUNA_OPS_ENTRY,
     AOTICompiledTensorModel,
     custom_ops_libs_from_model,
     embed_custom_ops_libs,
@@ -1255,15 +1254,13 @@ def test_aoti_dependencies(tmp_path, monkeypatch, backend):
             "cuequivariance": {"cuequivariance", "cuequivariance_torch"},
             "lunaequivariance": {"tace.models.backends.lunaequivariance"},
         }[backend]
-        if backend == "lunaequivariance":
-            model.aoti_config = {"dtype": "float64"}
     libs = custom_ops_libs_from_model(model)
     assert libs == expected_libs
 
     path = tmp_path / "model.pt2"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("model/archive_format", "pt2")
-    embed_custom_ops_libs(path, libs, model)
+    embed_custom_ops_libs(path, libs)
     if libs:
         with zipfile.ZipFile(path) as archive:
             assert (
@@ -1274,26 +1271,11 @@ def test_aoti_dependencies(tmp_path, monkeypatch, backend):
                 )
                 == libs
             )
-            if backend == "lunaequivariance":
-                assert json.loads(
-                    archive.read(f"model/{TACE_AOTI_LUNA_OPS_ENTRY}")
-                ) == [model.aoti_config]
 
-    register = Mock()
-    if backend == "lunaequivariance":
-        from types import SimpleNamespace
-
-        monkeypatch.setitem(
-            sys.modules,
-            "tace.models.backends.lunaequivariance",
-            SimpleNamespace(register_luna_ops=register),
-        )
     importer = Mock()
     monkeypatch.setattr("tace.execution.compile.aot.importlib.import_module", importer)
     import_custom_ops_libs(path)
     assert [call.args[0] for call in importer.call_args_list] == sorted(libs)
-    if backend == "lunaequivariance":
-        register.assert_called_once_with(model.aoti_config)
 
 
 @pytest.mark.parametrize(
@@ -1349,6 +1331,12 @@ def test_compiled_training_and_export(tmp_path, dtype, backend):
     model = create_model(config, statistics, targets, []).cuda()
     model.load_state_dict(state)
     sample = synthetic_graph_sample(model)
+    if use_luna:
+        assert model.uses_reciprocal_weights()
+    if use_luna and dtype != torch.float32:
+        with pytest.raises(ValueError, match="requires FP32"):
+            model(dict(sample))
+        return
     tolerance = 2e-4 if dtype == torch.float32 else 2e-9
     for step in range(2):
         data = {key: value.clone() for key, value in sample.items()}

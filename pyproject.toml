@@ -48,7 +48,8 @@ oeq = [
 ]
 
 luna = [
-    "LunaEquivariance>=0.1.0",
+    "LunaEquivariance>=0.4.0",
+    "packaging",
 ]
 
 torchsim = [

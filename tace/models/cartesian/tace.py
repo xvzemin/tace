@@ -7,6 +7,7 @@ from copy import deepcopy
 
 import torch
 
+from ...utils.env import select_acceleration
 from ..spherical.prod import resolve_product_type
 from ..spherical.tace import SphericalTACE
 from .layers import cartesian_modules
@@ -26,6 +27,8 @@ class CartesianTACE(SphericalTACE):
     rank_two_dim = 9
 
     def __init__(self, **kwargs):
+        if select_acceleration("eqx", "luna", kernel="conv") == "luna":
+            raise ValueError("TACE_USE_LUNA requires spherical cgtp interactions.")
         kwargs = deepcopy(kwargs)
         # Equivalent CGTP algorithms share paths; native storage uses ICTD.
         atomic = kwargs.get("atomic_basis", {})

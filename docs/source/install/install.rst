@@ -141,15 +141,18 @@ Enable for a run: ``TACE_USE_EQX=0 TACE_USE_CUE=1 tace-train -cn tace.yaml``.
 LunaEquivariance
 ^^^^^^^^^^^^^^^^
 
-`LunaEquivariance <https://github.com/HPC-AI-Team/LunaEquivariance>`__ accelerates
-supported spherical tensor-product convolutions. Use Linux, an NVIDIA GPU
-with compute capability 8.0+ and a CUDA toolkit matching PyTorch's CUDA major version.
+`LunaEquivariance <https://github.com/HPC-AI-Team/LunaEquivariance>`__ 0.4.0 or
+newer fuses the last radial Linear into spherical CGTP convolutions. Use Linux,
+PyTorch 2.8 or newer, an NVIDIA GPU with compute capability 8.0+ and a CUDA
+toolkit matching PyTorch's CUDA major version.
 
 .. code-block:: bash
 
    pip install ".[luna]"
 
-Enable for a run: ``TACE_USE_EQX=0 TACE_USE_LUNA=1 tace-train -cn tace.yaml``.
+Enable for a run: ``TACE_USE_LUNA=1 tace-train -cn tace.yaml``.
+Use FP32 with a single radial MLP. Degree-dependent radial networks and
+``element`` or ``element2`` edge embeddings are not supported.
 
 .. _install-engines:
 

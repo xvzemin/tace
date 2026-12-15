@@ -14,7 +14,12 @@ from equivariantx.nn import indexed_rows
 from equivariantx.utils import EdgePairs
 
 from ...dataset.quantity import PROPERTIES
-from ...utils.env import acceleration_enabled, eqx_backend, get_tace_use_dens
+from ...utils.env import (
+    acceleration_enabled,
+    eqx_backend,
+    get_tace_use_dens,
+    select_acceleration,
+)
 from ..layer_norm import get_normalization_layer
 from ..linear import e3nnLinear
 from ..merge import get_merge_layer
@@ -130,6 +135,14 @@ class NodeRepresentation(torch.nn.Module):
         interaction_classes = [
             INTERACTION[interaction] for interaction in atomic_basis["type"]
         ]
+        self.use_luna = select_acceleration("eqx", "luna", kernel="conv") == "luna"
+        if self.use_luna:
+            if any(cls is not O3CgtpInteraction for cls in interaction_classes):
+                raise ValueError("TACE_USE_LUNA requires spherical cgtp interactions.")
+            if widths is not None or edge_embedding["type"] in ("element", "element2"):
+                raise ValueError(
+                    "TACE_USE_LUNA requires one shared radial MLP without element or element2 weights."
+                )
         if tece_oam_rra and (
             product_basis["agnostic"]
             or product_basis["nonlinear"] != "bilinear_gate"
@@ -154,6 +167,14 @@ class NodeRepresentation(torch.nn.Module):
             )
         if schedule is not None and len(schedule) > 1:
             self.shell_caps = tuple(cap for _, cap in schedule)
+            if self.use_luna:
+                self.register_buffer(
+                    "harmonic_degrees",
+                    torch.tensor(
+                        [l for l in range(lmax + 1) for _ in range(2 * l + 1)]
+                    ),
+                    persistent=False,
+                )
             # Each degree ends at the last interval that still includes it.
             self.register_buffer(
                 "degree_cutoffs",
@@ -425,7 +446,7 @@ class NodeRepresentation(torch.nn.Module):
                 )
             )
             inter_irreps_out = self.interactions[layer].irreps_out
-            if hasattr(self, "degree_cutoffs"):
+            if hasattr(self, "degree_cutoffs") and not self.use_luna:
                 inter = self.interactions[layer]
                 if (
                     type(inter) is O3CgtpInteraction
@@ -790,6 +811,16 @@ class NodeRepresentation(torch.nn.Module):
                 message_cutoff,
                 pairs,
             )
+        if self.use_luna:
+            conv = self.interactions[0].rejector.fused_tp
+            scale = edge_cutoff if message_cutoff is None else message_cutoff
+            if scale is not None:
+                if hasattr(self, "degree_cutoffs"):
+                    scale = scale.index_select(1, self.harmonic_degrees)
+                edge_attrs = edge_attrs * scale
+            luna_graph = conv.prepare_graph(
+                data["edge_index"], node_type.size(0), edge_attrs, pairs
+            )
         prev_feats = []
         for idx, (edge_update, inter, prod) in enumerate(
             zip(self.edge_updates, self.interactions, self.products)
@@ -806,6 +837,8 @@ class NodeRepresentation(torch.nn.Module):
             if graph.lmp and idx > 0:
                 local_node_type = node_type_local
             interaction_inputs = {}
+            if self.use_luna:
+                interaction_inputs["luna_graph"] = luna_graph
             if shells and hasattr(inter.rejector, "outer_shells"):
                 interaction_inputs["shells"] = shells
             if pairs is not None:

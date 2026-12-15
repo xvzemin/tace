@@ -29,7 +29,6 @@ from .wrapper import (
 TACE_AOTI_FORMAT = "tace_graph_v1"
 LAMMPS_AOTI_FORMAT = "tace_lammps_v1"
 TACE_AOTI_CUSTOM_OPS_LIBS_ENTRY = "tace_custom_ops_libs.txt"
-TACE_AOTI_LUNA_OPS_ENTRY = "tace_luna_ops.json"
 TACE_AOTI_INPUT_KEYS = (
     "positions",
     "node_type",
@@ -373,7 +372,7 @@ def export_graph(model, output_path, sample_data, *, fixed_shapes, flat_model_ty
         inductor_configs=inductor_configs,
     )
     logging.info("[AOTI 5/5] Finalizing the package...")
-    embed_custom_ops_libs(out_path, custom_ops_libs, flat_model)
+    embed_custom_ops_libs(out_path, custom_ops_libs)
     return str(out_path)
 
 
@@ -465,7 +464,7 @@ def export_lammps_aotinductor(
             inductor_configs=inductor_configs,
         )
     logging.info("[AOTI 5/5] Finalizing the package...")
-    embed_custom_ops_libs(out_path, custom_ops_libs, flat_model)
+    embed_custom_ops_libs(out_path, custom_ops_libs)
     return str(out_path)
 
 
@@ -929,7 +928,9 @@ def custom_ops_libs_from_model(model: torch.nn.Module) -> Set[str]:
         if isinstance(module, torch.fx.GraphModule):
             for node in module.graph.nodes:
                 if isinstance(node.target, torch._ops.OpOverload):
-                    if node.target.namespace == "eqx":
+                    if node.target.namespace == "lunatp":
+                        libs.add("tace.models.backends.lunaequivariance")
+                    elif node.target.namespace == "eqx":
                         libs.add("equivariantx")
                     elif (
                         node.target.namespace == "tace_fused"
@@ -944,7 +945,6 @@ def custom_ops_libs_from_model(model: torch.nn.Module) -> Set[str]:
 def embed_custom_ops_libs(
     pt2_path: Union[str, Path],
     custom_ops_libs: Set[str],
-    model: Union[torch.nn.Module, None] = None,
 ) -> None:
     if not custom_ops_libs:
         return
@@ -954,21 +954,6 @@ def embed_custom_ops_libs(
             f"{archive_root}/{TACE_AOTI_CUSTOM_OPS_LIBS_ENTRY}",
             " ".join(sorted(custom_ops_libs)),
         )
-        if (
-            model is not None
-            and "tace.models.backends.lunaequivariance" in custom_ops_libs
-        ):
-            configs = {
-                json.dumps(module.aoti_config): module.aoti_config
-                for module in model.modules()
-                if type(module).__module__.startswith(
-                    "tace.models.backends.lunaequivariance."
-                )
-            }
-            archive.writestr(
-                f"{archive_root}/{TACE_AOTI_LUNA_OPS_ENTRY}",
-                json.dumps(list(configs.values())),
-            )
 
 
 def import_custom_ops_libs(pt2_path: Union[str, Path]) -> None:
@@ -981,19 +966,8 @@ def import_custom_ops_libs(pt2_path: Union[str, Path]) -> None:
             if entry in archive.namelist()
             else set()
         )
-        luna_entry = f"{archive_root}/{TACE_AOTI_LUNA_OPS_ENTRY}"
-        luna_configs = (
-            json.loads(archive.read(luna_entry))
-            if luna_entry in archive.namelist()
-            else []
-        )
     for lib in sorted(libs):
         importlib.import_module(lib)
-    if luna_configs:
-        from tace.models.backends.lunaequivariance import register_luna_ops
-
-        for config in luna_configs:
-            register_luna_ops(config)
 
 
 def metadata_json(metadata: Dict[str, str], key: str):

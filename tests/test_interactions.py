@@ -347,13 +347,46 @@ def test_scatter_backend_priority(monkeypatch, mask, compile_enabled):
     assert constructed == ([expected] if expected in ("luna", "oeq", "cue") else [])
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_luna_scatter(dtype):
+def test_luna_requires_a_shared_spherical_projection(monkeypatch):
+    from tace.models import CartesianTACE, SphericalTACE
+    from tace.utils.env import acceleration_enabled, select_acceleration
+
+    monkeypatch.setenv("TACE_USE_LUNA", "1")
+    monkeypatch.delenv("TACE_USE_EQX", raising=False)
+    assert select_acceleration("eqx", "luna", kernel="conv") == "luna"
+    assert acceleration_enabled("eqx", kernel="product")
+    config = deepcopy(DEFAULT_MODEL_CONFIG)
+    config.update(
+        cutoff=4.0,
+        statistics=[
+            dict(atomic_numbers=[1], atomic_energy={1: 0.0}, avg_num_neighbors=2.0)
+        ],
+        target_property=["energy"],
+    )
+    config["radial_basis"]["apply_cutoff"] = False
+    with pytest.raises(ValueError, match="spherical cgtp"):
+        CartesianTACE(**config)
+    for key, field, value in (
+        ("atomic_basis", "type", "uv_o2"),
+        ("edge_embedding", "type", "element"),
+        ("edge_embedding", "type", "element2"),
+        ("radial_basis", "radial_basis", "jn"),
+    ):
+        options = deepcopy(config)
+        options[key][field] = value
+        with pytest.raises(ValueError, match="TACE_USE_LUNA"):
+            SphericalTACE(**options)
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_luna_scatter(bias):
+    dtype = torch.float32
     if sys.platform != "linux" or not torch.cuda.is_available():
         pytest.skip("LunaEquivariance requires Linux and CUDA")
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("LunaEquivariance requires compute capability >= 8.0")
     pytest.importorskip("LunaEquivariance")
+    from equivariantx.utils import undirected_edge_pairs
     from tace.models.spherical.fused import O3TensorProductConv
     from tace.utils.env import enable_acceleration
 
@@ -371,26 +404,47 @@ def test_luna_scatter(dtype):
         actual(
             torch.zeros(4, actual.irreps_in1.dim),
             torch.zeros(0, actual.irreps_in2.dim),
-            torch.zeros(0, actual.weight_numel),
+            torch.zeros(0, 8),
             torch.empty(2, 0, dtype=torch.long),
+            projection=torch.randn(8, actual.weight_numel),
         )
 
     for edges in (
         [[1, 0, 2, 1, 0], [2, 0, 1, 0, 2]],
-        [[0, 2, 1, 0, 2], [1, 0, 2, 2, 0]],
+        [[0, 2, 1, 2, 0, 1], [1, 0, 0, 1, 2, 2]],
         [[], []],
     ):
         edge_index = torch.tensor(edges, dtype=torch.long, device="cuda")
+        pairs = undirected_edge_pairs(edge_index) if edge_index.size(1) == 6 else None
+        rows = edge_index.size(1) if pairs is None else pairs.representatives.numel()
         inputs = tuple(
             torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
             for shape in (
                 (4, actual.irreps_in1.dim),
                 (edge_index.size(1), actual.irreps_in2.dim),
-                (edge_index.size(1), actual.weight_numel),
+                (rows, 8),
+                (8, actual.weight_numel),
             )
         )
-        outputs = [module(*inputs, edge_index) for module in (actual, reference)]
-        atol, rtol = (2e-5, 2e-5) if dtype == torch.float32 else (2e-10, 2e-10)
+        x, y, h, projection = inputs
+        b = (
+            torch.randn(actual.weight_numel, device="cuda", requires_grad=True)
+            if bias
+            else None
+        )
+        weights = h @ projection
+        if b is not None:
+            inputs += (b,)
+            weights = weights + b
+        if pairs is not None:
+            weights = pairs.expand(weights)
+        outputs = [
+            actual(
+                x, y, h, edge_index, projection=projection, bias=b, edge_pairs=pairs
+            ),
+            reference(x, y, weights, edge_index),
+        ]
+        atol, rtol = 2e-5, 2e-5
         torch.testing.assert_close(*outputs, atol=atol, rtol=rtol)
         for output in outputs:
             assert not output[3].any()  # Isolated node.
@@ -406,21 +460,6 @@ def test_luna_scatter(dtype):
         ]
         for a, b in zip(*second):
             torch.testing.assert_close(a, b, atol=atol * 100, rtol=rtol * 100)
-
-    dtype = torch.float64 if dtype == torch.float32 else torch.float32
-    torch.set_default_dtype(dtype)
-    actual.to(dtype=dtype)
-    rebuilt = O3TensorProductConv(*irreps).cuda()
-    assert actual.fused_tp.aoti_config["dtype"] == str(dtype).removeprefix("torch.")
-    edge_index = torch.tensor([[0, 1, 2], [2, 0, 1]], device="cuda")
-    inputs = (
-        torch.randn(4, actual.irreps_in1.dim, device="cuda"),
-        torch.randn(3, actual.irreps_in2.dim, device="cuda"),
-        torch.randn(3, actual.weight_numel, device="cuda"),
-    )
-    torch.testing.assert_close(
-        actual(*inputs, edge_index), rebuilt(*inputs, edge_index)
-    )
 
 
 @pytest.mark.parametrize("mmax", [0, 1, 2])

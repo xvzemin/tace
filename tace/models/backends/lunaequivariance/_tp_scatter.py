@@ -7,14 +7,34 @@ import os
 import re
 import subprocess
 import sys
+from functools import lru_cache
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import torch
 from e3nn import o3
+from packaging.version import Version
 
 from ...time_reversal import contains_time_odd_irreps
 
+try:
+    installed = version("LunaEquivariance")
+except PackageNotFoundError as exc:
+    raise ImportError(
+        "TACE_USE_LUNA requires LunaEquivariance>=0.4.0. Install tace[luna]."
+    ) from exc
 
+if Version(installed) < Version("0.4.0"):
+    raise ImportError(
+        f"TACE_USE_LUNA requires LunaEquivariance>=0.4.0, found {installed}."
+    )
+
+from LunaEquivariance import LunaTPGraph, TensorProductConv, make_graph
+from LunaEquivariance.lunatp.graph import SourceSegmentTables
+from LunaEquivariance.utils import is_compiling
+
+
+@lru_cache(maxsize=1)
 def check_cuda_toolkit() -> None:
     """Check the platform and CUDA toolkit required by LunaEquivariance."""
     if sys.platform != "linux":
@@ -39,15 +59,10 @@ def check_cuda_toolkit() -> None:
 
 @torch.library.custom_op("tace::luna_graph", mutates_args=(), device_types="cuda")
 def luna_graph(
-    source: torch.Tensor, target: torch.Tensor, num_nodes: int, index_bits: int
+    source: torch.Tensor, target: torch.Tensor, num_nodes: int
 ) -> list[torch.Tensor]:
-    """Build destination-sorted graph tables for a LunaEquivariance convolution."""
-    from LunaEquivariance import make_graph
-    from LunaEquivariance.lunatp.graph import get_graph_with_int64_offsets
-
+    """Expose Luna's CUDA graph builder to tracing and AOTInductor."""
     graph = make_graph(source, target, num_nodes)
-    if index_bits == 64:
-        graph = get_graph_with_int64_offsets(graph)
     segments = graph.source_segments
     return [
         graph.src,
@@ -55,70 +70,44 @@ def luna_graph(
         graph.dst_rowptr,
         graph.src_rowptr,
         graph.edge_ids_by_src,
-        graph.source_node_order,
-        graph.node_order,
+        graph.edge_ids_by_dst,
         segments.nodes,
         segments.begin,
         segments.end,
         segments.rowptr,
         segments.order,
-        graph.node_tiers,
     ]
 
 
 @luna_graph.register_fake
-def luna_graph_fake(
-    source: torch.Tensor, target: torch.Tensor, num_nodes: int, index_bits: int
-) -> list[torch.Tensor]:
-    num_edges = source.size(0)
-    num_segments = torch.library.get_ctx().new_dynamic_size()
-    offset_dtype = torch.int64 if index_bits == 64 else torch.int32
+def luna_graph_fake(source, target, num_nodes):
+    edges = source.size(0)
+    segments = torch.library.get_ctx().new_dynamic_size()
     sizes = (
-        num_edges,
-        num_edges,
+        edges,
+        edges,
         num_nodes + 1,
         num_nodes + 1,
-        num_edges,
-        num_nodes,
-        num_nodes,
-        num_segments,
-        num_segments,
-        num_segments,
+        edges,
+        edges,
+        segments,
+        segments,
+        segments,
         num_nodes + 1,
-        num_segments,
-        3,
+        segments,
     )
-    return [
-        source.new_empty(
-            (size,), dtype=offset_dtype if i in (2, 3, 4, 8, 9, 10, 11) else torch.int32
-        )
-        for i, size in enumerate(sizes)
-    ]
-
-
-def register_luna_ops(config: dict) -> None:
-    """Restore convolution and derivative operators from an exported configuration."""
-    from LunaEquivariance import TensorProductConv
-
-    check_cuda_toolkit()
-    config = dict(config)
-    dtype = getattr(torch, config.pop("dtype"))
-    config["instructions"] = [tuple(path) for path in config["instructions"]]
-    module = TensorProductConv(**config, dtype=dtype)
-    module.op.register_ops()
-    module.op.prepare_indexing()
-    module.op.index64_operator.register_ops()
+    return [source.new_empty(size, dtype=torch.int32) for size in sizes]
 
 
 class LunaTensorProductConv(torch.nn.Module):
-    """Sum externally weighted tensor products at destination nodes.
+    """Fuse an FP32 radial projection with a spherical tensor-product convolution.
 
     Parameters
     ----------
     irreps_in1, irreps_in2, irreps_out : e3nn.o3.Irreps
         Node, edge and output representations in ``mul_ir`` layout.
     instructions : list of tuple
-        Weighted ``uvu`` tensor-product paths.
+        Weighted ``uvu`` or ``uvw`` tensor-product paths.
     """
 
     def __init__(
@@ -133,13 +122,6 @@ class LunaTensorProductConv(torch.nn.Module):
             raise ValueError(
                 "LunaEquivariance does not support time-reversal-odd irreps."
             )
-        try:
-            from LunaEquivariance import TensorProductConv
-        except ImportError as exc:
-            raise ImportError(
-                "TACE_USE_LUNA=1 requires LunaEquivariance; install tace[luna]."
-            ) from exc
-
         check_cuda_toolkit()
         self.tp = TensorProductConv(
             [(mul, (ir.l, ir.p)) for mul, ir in irreps_in1],
@@ -148,58 +130,43 @@ class LunaTensorProductConv(torch.nn.Module):
             instructions,
             internal_weights=False,
             shared_weights=False,
-            dtype=torch.get_default_dtype(),
+            dtype=torch.float32,
         )
-        # The empty external-weight buffer must not change checkpoint keys.
         self.tp.tp.register_buffer("weight", self.tp.weight, persistent=False)
-        self.aoti_config = {
-            "irreps_in1": str(self.tp.irreps_in1),
-            "irreps_in2": str(self.tp.irreps_in2),
-            "irreps_out": str(self.tp.irreps_out),
-            "instructions": instructions,
-            "internal_weights": False,
-            "shared_weights": False,
-        }
-        self.register_ops()
-        self.irreps_out = irreps_out
-        self.weight_numel = self.tp.weight_numel
 
-    def register_ops(self) -> None:
-        """Register convolution operators for the current precision."""
-        self.operator_name = self.tp.op.register_ops()
-        self.tp.op.prepare_indexing()
-        self.operator_name64 = self.tp.op.index64_operator.register_ops()
-        self.aoti_config["dtype"] = str(self.tp.op.compute_dtype).removeprefix("torch.")
-
-    def _apply(self, fn, recurse: bool = True):
-        super()._apply(fn, recurse=recurse)
-        self.register_ops()
-        return self
-
-    def forward(
-        self,
-        node_feats: torch.Tensor,
-        edge_attrs: torch.Tensor,
-        conv_weights: torch.Tensor,
-        edge_index: torch.Tensor,
-    ) -> torch.Tensor:
-        if not node_feats.is_cuda:
+    @staticmethod
+    def prepare_graph(edge_index, num_nodes, attrs, edge_pairs=None):
+        """Sort shared edge features and radial row indices by receiver."""
+        if not edge_index.is_cuda:
             raise RuntimeError("TACE_USE_LUNA requires CUDA tensors.")
         order = torch.argsort(edge_index[1], stable=True)
-        source, target = edge_index[:, order]
-        wide = (
-            node_feats.size(0) > self.tp.op.index_node_limit
-            or source.size(0) > self.tp.op.index_edge_limit
+        source, target = edge_index.index_select(1, order)
+        if is_compiling():
+            tables = luna_graph(source, target, num_nodes)
+            graph = LunaTPGraph(
+                tables[0],
+                tables[1],
+                num_nodes,
+                *tables[2:6],
+                source_segments=SourceSegmentTables(*tables[6:]),
+            )
+        else:
+            graph = make_graph(source, target, num_nodes)
+        rows = (
+            order if edge_pairs is None else edge_pairs.inverse.index_select(0, order)
         )
-        tables = luna_graph(source, target, node_feats.size(0), 64 if wide else 32)
-        name = self.operator_name64 if wide else self.operator_name
-        output, _ = getattr(torch.ops.lunatp, name)(
-            node_feats.contiguous(),
-            edge_attrs[order].contiguous(),
-            conv_weights[order].contiguous(),
-            None,
-            tables,
-            node_feats.size(0),
-            False,
+        return graph, rows, attrs.index_select(0, order)
+
+    def forward(self, nodes, radial, projection, bias, topology):
+        """Project radial rows in the convolution, in destination order."""
+        if nodes.dtype != torch.float32 or self.tp.weight.dtype != torch.float32:
+            raise ValueError("TACE_USE_LUNA requires FP32 for fused radial projection.")
+        graph, rows, attrs = topology
+        return self.tp(
+            nodes,
+            attrs,
+            graph=graph,
+            radial_features=radial.index_select(0, rows),
+            projection_weight=projection.T,
+            projection_bias=bias,
         )
-        return output

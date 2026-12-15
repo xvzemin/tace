@@ -123,7 +123,7 @@ class TensorModel(torch.nn.Module):
         return (
             not self.lmp
             and getattr(rep, "reciprocal_radial", False)
-            and rep.interactions[0].use_eqx
+            and (rep.interactions[0].use_eqx or getattr(rep, "use_luna", False))
             and not (
                 self.flags.compute_edge_forces
                 or self.flags.compute_atomic_virials

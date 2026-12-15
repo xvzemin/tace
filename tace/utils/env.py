@@ -150,7 +150,11 @@ def acceleration_enabled(name: str, *, kernel: Optional[str] = None) -> Optional
         raise ValueError(
             f"Unknown TACE acceleration {name!r}; expected one of: {options}"
         ) from e
-    value = os.environ.get(env_name, "1" if name.lower() == "eqx" else None)
+    value = os.environ.get(env_name)
+    if value is None and name.lower() == "eqx":
+        if kernel == "conv" and os.environ.get("TACE_USE_LUNA") == "1":
+            return False
+        value = "1"
     if value is None:
         return None
     if name.lower() == "eqx" and value == "1":

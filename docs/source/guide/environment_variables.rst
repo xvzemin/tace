@@ -78,8 +78,9 @@ Operator backends and compilation
        element-dependent Linear maps, and Cartesian operators.
    * - ``TACE_USE_LUNA``
      - Not enabled
-     - Use LunaEquivariance for supported spherical CGTP convolutions.
-       Requires Linux, an NVIDIA GPU, and its CUDA build dependencies.
+     - Fuse the last radial Linear into FP32 spherical CGTP convolutions
+       with :ref:`LunaEquivariance 0.4.0+ <install-luna>`. This overrides the
+       default EQX convolution when ``TACE_USE_EQX`` is unset.
    * - ``TACE_USE_OEQ``
      - Not enabled
      - Use OpenEquivariance for supported tensor-product convolutions.
@@ -93,7 +94,7 @@ Operator backends and compilation
        compile predictions for evaluation. Independent of operator backends.
        See :doc:`acceleration` for supported training settings.
 
-When multiple backends are enabled, each operator selects the first supported
+When multiple backends are explicitly enabled, each operator selects the first supported
 one in **EQX > LunaEquivariance > OEQ > CUEQ** order. Install the dependencies for the
 chosen backend. Compilation support depends on the backend and requested
 outputs. For long-range training and its deployment limits, see :doc:`les`.

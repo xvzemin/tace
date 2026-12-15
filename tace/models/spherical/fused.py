@@ -492,7 +492,7 @@ class O3TensorProductConv(torch.nn.Module):
             backend=eqx_backend("conv"),
         )
         backend = select_acceleration("eqx", "luna", "oeq", "cue", kernel="conv")
-        self.use_luna = backend == "luna" and bool(instructions)
+        self.use_luna = backend == "luna"
         self.use_oeq = backend == "oeq"
         self.use_cue = backend == "cue"
         self.use_aoti = acceleration_enabled("compile")
@@ -505,6 +505,10 @@ class O3TensorProductConv(torch.nn.Module):
             self.use_cue = False
 
         if self.use_luna:
+            if not instructions or any(
+                path[3] not in ("uvu", "uvw") or not path[4] for path in instructions
+            ):
+                raise ValueError("TACE_USE_LUNA requires weighted uvu or uvw paths.")
             from ..backends.lunaequivariance import LunaTensorProductConv
 
             self.fused_tp = LunaTensorProductConv(
@@ -622,8 +626,20 @@ class O3TensorProductConv(torch.nn.Module):
         edge_index: torch.Tensor,
         *,
         num_nodes: int | None = None,
+        projection=None,
+        bias=None,
+        topology=None,
+        edge_pairs=None,
     ) -> torch.Tensor:
-
+        if self.use_luna:
+            if projection is None:
+                raise ValueError("TACE_USE_LUNA requires a fused final radial Linear.")
+            if topology is None:
+                topology = self.fused_tp.prepare_graph(
+                    edge_index, x.size(0), y, edge_pairs
+                )
+            result = self.fused_tp(x, w, projection, bias, topology)
+            return result if num_nodes is None else result[:num_nodes]
         if self.use_eqx:
             return self.forward_stream(
                 x,

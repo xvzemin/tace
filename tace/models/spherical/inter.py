@@ -11,7 +11,7 @@ from e3nn import o3
 from equivariantx.nn import indexed_weights
 from tace.utils.env import acceleration_enabled, eqx_backend, memory_first
 
-from ..conv_weights import convolution_network
+from ..conv_weights import convolution_network, hidden_features
 from ..lammps import Graph
 from ..layer_norm import get_normalization_layer
 from ..linear import IndexedFeatures, e3nnLinear, radial_features
@@ -268,6 +268,7 @@ class O3CgtpInteraction(Interaction):
         element=None,
         edge_pairs=None,
         shells=None,
+        luna_graph=None,
     ) -> torch.Tensor:
         # ML-IAP gathers from owned and ghost atoms, but pair_i only indexes
         # owned receivers. Other convolution providers keep their own contract.
@@ -278,6 +279,27 @@ class O3CgtpInteraction(Interaction):
             and getattr(self.rejector, "supports_receiver_count", False)
             else {}
         )
+        if getattr(self.rejector, "use_luna", False):
+            if self.radial_widths is not None or element is not None:
+                raise ValueError(
+                    "TACE_USE_LUNA requires one shared radial MLP without element or element2 weights."
+                )
+            if luna_graph is None and edge_cutoff is not None:
+                edge_attrs = edge_attrs * edge_cutoff
+            network = self.conv_network
+            radial = hidden_features(network, edge_feats)
+            last = network.mlp[-1]
+            return self.rejector(
+                node_feats,
+                edge_attrs,
+                radial,
+                edge_index,
+                projection=last.get_weight(),
+                bias=last.bias,
+                topology=luna_graph,
+                edge_pairs=edge_pairs,
+                **receiver,
+            )
         if self.use_eqx:
             radial, projection, radial_network = self._radial_projection(
                 edge_feats, element, edge_pairs
@@ -340,6 +362,7 @@ class O3CgtpInteraction(Interaction):
         element: tuple[torch.Tensor, torch.Tensor | None] | None = None,
         edge_pairs=None,
         shells=None,
+        luna_graph=None,
     ):
 
         lmp_data = graph.lmp_data
@@ -405,6 +428,8 @@ class O3CgtpInteraction(Interaction):
         node_feats = self.handle_lammps(node_feats, lmp_data, lmp_natoms, self.layer)
 
         message_inputs = {}
+        if luna_graph is not None:
+            message_inputs["luna_graph"] = luna_graph
         if shells is not None:
             message_inputs["shells"] = shells
         if magnetic_node_attrs is not None:
