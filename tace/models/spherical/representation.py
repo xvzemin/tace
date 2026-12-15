@@ -30,6 +30,7 @@ from .edge import (
     ElementEdgeEmbedding,
 )
 from .edge_inter import EDGE_INTERACTION
+from .fused import interaction_shells
 from .inter import (
     INTERACTION,
     O2CgtpInteraction,
@@ -48,6 +49,8 @@ from .ue import UniversalEquivariantEmbedding, UniversalInvariantEmbedding
 
 
 class NodeRepresentation(torch.nn.Module):
+    float64_buffers = ("degree_cutoffs",)
+
     def __init__(
         self,
         num_layers: int,
@@ -142,6 +145,27 @@ class NodeRepresentation(torch.nn.Module):
                 "Shared product weights require the TECE-OAM-RRA-1.0 architecture."
             )
         equivalent_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
+        schedule = atomic_basis["cutoff"]
+        if schedule is not None and any(
+            cls not in equivalent_cgtp for cls in interaction_classes
+        ):
+            raise ValueError(
+                "atomic_basis.cutoff requires cgtp, co3 or o2_cgtp interactions."
+            )
+        if schedule is not None and len(schedule) > 1:
+            self.shell_caps = tuple(cap for _, cap in schedule)
+            # Each degree ends at the last interval that still includes it.
+            self.register_buffer(
+                "degree_cutoffs",
+                torch.tensor(
+                    [
+                        max(r for r, cap in schedule if cap >= degree)
+                        for degree in range(lmax + 1)
+                    ],
+                    dtype=torch.float64,
+                ),
+                persistent=False,
+            )
         self.attenuation = attenuation
         if self.attenuation is not None:
             for layer, cls in enumerate(interaction_classes):
@@ -401,6 +425,22 @@ class NodeRepresentation(torch.nn.Module):
                 )
             )
             inter_irreps_out = self.interactions[layer].irreps_out
+            if hasattr(self, "degree_cutoffs"):
+                inter = self.interactions[layer]
+                if (
+                    type(inter) is O3CgtpInteraction
+                    and widths is None
+                    and not isinstance(self.edge_embedding, ElementEdgeEmbedding)
+                ):
+                    inter.rejector.prepare_shells(schedule)
+                inter.register_buffer(
+                    "path_degrees",
+                    torch.tensor(
+                        [path[1] for path in inter.rejector.instructions],
+                        dtype=torch.long,
+                    ),
+                    persistent=False,
+                )
 
             # === UEE ===
             if self.uee_embeddings is not None:
@@ -591,14 +631,22 @@ class NodeRepresentation(torch.nn.Module):
             else pairs.expand(pair_cutoff)
         )
         message_cutoff = None
+        if hasattr(self, "degree_cutoffs"):
+            message_cutoff = self.radial_basis.cutoff_fn(
+                radial_length, self.degree_cutoffs.to(radial_length)
+            )
+            if pairs is not None:
+                message_cutoff = pairs.expand(message_cutoff)
         if self.use_cutoff_scatter_norm:
             message_cutoff = CutoffScatterNorm.edge_weights(
-                edge_cutoff,
+                edge_cutoff if message_cutoff is None else message_cutoff,
                 data["edge_index"][1],
                 graph.lmp_natoms[0]
                 if graph.lmp_data is not None
                 else node_type.size(0),
-            ).to(self.model_dtype)
+            )
+        if message_cutoff is not None:
+            message_cutoff = message_cutoff.to(self.model_dtype)
 
         # === angular basis ===
         edge_wigner, edge_wigner_inv = self._spatial_frames(data, graph)
@@ -633,7 +681,7 @@ class NodeRepresentation(torch.nn.Module):
             ).to(self.model_dtype)
             if pairs is not None:
                 factor = pairs.expand(factor)
-            scale = message_cutoff if self.use_cutoff_scatter_norm else edge_cutoff
+            scale = edge_cutoff if message_cutoff is None else message_cutoff
             message_cutoff = factor if scale is None else scale * factor
         if cartesian_edge_attrs is not None:
             cartesian_edge_attrs = cartesian_edge_attrs.to(self.model_dtype)
@@ -728,6 +776,20 @@ class NodeRepresentation(torch.nn.Module):
             )
 
         # === representation Learning ===
+        shells = None
+        if hasattr(self, "degree_cutoffs") and any(
+            hasattr(inter.rejector, "outer_shells") and inter.use_eqx
+            for inter in self.interactions
+        ):
+            shells = interaction_shells(
+                radial_length,
+                self.degree_cutoffs,
+                self.shell_caps,
+                data["edge_index"],
+                edge_attrs,
+                message_cutoff,
+                pairs,
+            )
         prev_feats = []
         for idx, (edge_update, inter, prod) in enumerate(
             zip(self.edge_updates, self.interactions, self.products)
@@ -744,6 +806,8 @@ class NodeRepresentation(torch.nn.Module):
             if graph.lmp and idx > 0:
                 local_node_type = node_type_local
             interaction_inputs = {}
+            if shells and hasattr(inter.rejector, "outer_shells"):
+                interaction_inputs["shells"] = shells
             if pairs is not None:
                 interaction_inputs["edge_pairs"] = pairs
             if isinstance(inter, O3MagneticWigner6jInteraction):

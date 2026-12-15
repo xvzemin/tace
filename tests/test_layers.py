@@ -1102,13 +1102,13 @@ def test_cutoff_scatter_norm():
 
 @pytest.fixture
 def small_model():
-    def build(key, interaction="cgtp", *, num_layers=2, **sections):
+    def build(key, interaction="cgtp", *, num_layers=2, lmax=1, **sections):
         config = deepcopy(DEFAULT_MODEL_CONFIG)
         config.update(
             num_layers=num_layers,
             num_channel=2,
             Lmax=1,
-            lmax=1,
+            lmax=lmax,
             mmax=1,
             cutoff=4.0,
             max_neighbors=None,
@@ -1150,6 +1150,87 @@ def isolated_and_connected_atoms():
         ptr=torch.tensor([0, 4], device=DEVICE),
         fidelity_idx=torch.zeros(1, dtype=torch.long, device=DEVICE),
     )
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        [],
+        [[2, 2], [4, 1]],
+        [[2, 3], [4, 0]],
+        [[2, 3], [5, 1]],
+        [[0, 3], [4, 1]],
+        [[2, 3], [2, 1]],
+        [[2, 3], [3, 1], [4, 2]],
+        [[2, 3], [4, 1.5]],
+        [[float("nan"), 3], [4, 1]],
+        [2, 4],
+    ],
+)
+def test_invalid_interaction_cutoff(schedule):
+    with pytest.raises(ValueError, match="atomic_basis.cutoff"):
+        check_model_config(
+            dict(
+                cutoff=4.0,
+                lmax=3,
+                atomic_basis={"cutoff": schedule},
+                radial_basis={"apply_cutoff": False},
+            )
+        )
+
+
+@pytest.mark.parametrize("interaction", ["cgtp", "co3", "o2_cgtp"])
+def test_interaction_cutoff_force_training(
+    small_model, isolated_and_connected_atoms, monkeypatch, interaction
+):
+    results = []
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("TACE_USE_EQX", enabled)
+        model = small_model(
+            "cutoff",
+            interaction,
+            lmax=3,
+            atomic_basis={"cutoff": [[2.5, 3], [4, 1]]},
+            edge_update={"type": "identity"},
+        ).train()
+        rep = model.readout_fn.representation
+        assert rep.degree_cutoffs.tolist() == [4, 4, 2.5, 2.5]
+        if enabled == "0":
+            state = model.state_dict()
+        else:
+            model.load_state_dict(state, strict=True)
+        out = model({k: v.clone() for k, v in isolated_and_connected_atoms.items()})
+        gradient = torch.autograd.grad(
+            out["forces"].square().sum(),
+            next(rep.interactions[0].edge_info.parameters()),
+        )[0]
+        results.append((out["energy"], out["forces"], gradient))
+    torch.testing.assert_close(results[1], results[0], rtol=2e-8, atol=2e-10)
+
+
+def test_interaction_cutoff_boundary(
+    small_model, isolated_and_connected_atoms, monkeypatch
+):
+    monkeypatch.setenv("TACE_USE_EQX", "1")
+    model = small_model(
+        "identity", lmax=2, atomic_basis={"cutoff": [[2.5, 2], [4, 1]]}
+    ).train()
+    rep = model.readout_fn.representation
+    data = isolated_and_connected_atoms
+    data["positions"][1] = data["positions"].new_tensor([2.5, 0, 0])
+    data["edge_index"] = data["edge_index"][:, :2]
+    data["edge_shifts"] = data["edge_shifts"][:2]
+
+    def endpoint(layer, args, kwargs):
+        amplitudes = kwargs["message_cutoff"]
+        torch.testing.assert_close(amplitudes[:, :2], args[7].expand(-1, 2))
+        assert amplitudes[:, 2].count_nonzero() == 0
+        assert amplitudes[0, 1] > 0
+
+    handle = rep.interactions[0].register_forward_pre_hook(endpoint, with_kwargs=True)
+    y = model(data)
+    handle.remove()
+    assert torch.isfinite(y["forces"]).all()
 
 
 @pytest.mark.parametrize("interaction", ["cgtp", "uv_o2"])

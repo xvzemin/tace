@@ -16,6 +16,7 @@ from equivariantx.o3 import TransposeIrrepsLayout
 from equivariantx.o3 import UuuSymmetricContraction as EqxUuuSymmetricContraction
 from equivariantx.o3.cgtp import TensorProduct as EqxTensorProduct
 from equivariantx.o3.generalized import HornerContraction
+from equivariantx.utils import EdgePairs
 from tace.utils.env import (
     acceleration_enabled,
     eqx_backend,
@@ -385,6 +386,39 @@ class O3CartesianTensorProductConv(torch.nn.Module):
         )
 
 
+def interaction_shells(lengths, radii, caps, edge_index, attrs, amplitudes, pairs):
+    """Partition edges once, keeping reciprocal radial rows in the same shell."""
+    from tace.execution.fusion.matching import tracing_rows
+
+    if tracing_rows(edge_index) or (
+        lengths.is_cuda and torch.cuda.is_current_stream_capturing()
+    ):
+        return None
+    boundaries = radii[list(caps[:-1])].to(lengths)
+    labels = torch.bucketize(lengths.detach().flatten(), boundaries, right=True)
+    directed = labels if pairs is None else pairs.expand(labels)
+    groups = []
+    for i, cap in enumerate(caps):
+        edges = (directed == i).nonzero().flatten()
+        if not edges.numel():
+            continue
+        if pairs is None:
+            rows, local_pairs = edges, None
+        else:
+            rows = (labels == i).nonzero().flatten()
+            local_pairs = EdgePairs(
+                torch.searchsorted(edges, pairs.representatives[rows]),
+                torch.searchsorted(rows, pairs.inverse[edges]),
+            )
+        harmonics = attrs[edges, : (cap + 1) ** 2].split(
+            [2 * j + 1 for j in range(cap + 1)], dim=1
+        )
+        scales = amplitudes[edges, : cap + 1].split(1, dim=1)
+        values = torch.cat([y * c for y, c in zip(harmonics, scales)], dim=1)
+        groups.append((i, rows, edge_index[:, edges], values, local_pairs))
+    return groups
+
+
 class O3TensorProductConv(torch.nn.Module):
     supports_receiver_count = True
 
@@ -523,6 +557,58 @@ class O3TensorProductConv(torch.nn.Module):
                 "Falling back to e3nn for this tensor product."
             )
             self.use_cue = False
+
+    def prepare_shells(self, schedule):
+        """Restrict the radial projection and CG paths without changing output slots."""
+        self.outer_shells = torch.nn.ModuleList()
+        for _, cap in schedule[1:]:
+            selected = [i for i, path in enumerate(self.instructions) if path[1] <= cap]
+            tp = o3.TensorProduct(
+                self.irreps_in1,
+                self.irreps_in2[: cap + 1],
+                self.irreps_out,
+                [self.instructions[i] for i in selected],
+                shared_weights=False,
+                internal_weights=False,
+                compile_left_right=False,
+            )
+            op = eqx.o3.O3TensorProductConv(
+                tp,
+                backend=self.eqx_tp.backend,
+                normalize=False,
+                batch_paths=True,
+                radial_mode=self.eqx_tp.radial_mode,
+            )
+            width = self.weight_numel // len(self.instructions)
+            columns = (
+                torch.arange(self.weight_numel).view(-1, width)[selected].flatten()
+            )
+            op.register_buffer("columns", columns, persistent=False)
+            self.outer_shells.append(op)
+
+    def forward_shells(self, nodes, radial, projection, network, groups, **receiver):
+        """Sum shells in the full path layout before the common output projection."""
+        x = self.reshape_in(nodes)
+        total = None
+        for i, rows, index, attrs, pairs in groups:
+            op = self.eqx_tp if i == 0 else self.outer_shells[i - 1]
+            weights = projection if i == 0 else projection.index_select(1, op.columns)
+            if isinstance(radial, tuple):
+                features = ((radial[0][0][rows], radial[0][1]), *radial[1:])
+            else:
+                features = radial[rows]
+            contribution = op(
+                x,
+                attrs,
+                features,
+                weights,
+                index,
+                radial_network=network,
+                edge_pairs=pairs,
+                **receiver,
+            )
+            total = contribution if total is None else total + contribution
+        return self.reshape_out(total)
 
     @property
     def use_eqx(self) -> bool:

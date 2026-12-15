@@ -70,6 +70,7 @@ DEFAULT_MODEL_CONFIG = {
     },
     "atomic_basis": {
         "type": "cgtp",
+        "cutoff": None,
         "l1l2": None,
         "scatter_norm": "avg_num_neighbors",
         "nonlinear": "gate",
@@ -292,6 +293,41 @@ def resolve_layer_options(
     return atomic, product
 
 
+def check_interaction_cutoff(schedule, cutoff, lmax):
+    """Validate increasing radial endpoints and decreasing edge degrees."""
+    if not isinstance(schedule, (tuple, list)) or not schedule:
+        raise ValueError(
+            "atomic_basis.cutoff must be a nonempty list of [radius, lmax] pairs."
+        )
+    previous_radius, previous_degree = 0.0, None
+    for i, entry in enumerate(schedule):
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise ValueError(f"atomic_basis.cutoff[{i}] must be [radius, lmax].")
+        radius, degree = entry
+        if (
+            isinstance(radius, bool)
+            or not isinstance(radius, Real)
+            or not math.isfinite(radius)
+            or radius <= previous_radius
+        ):
+            raise ValueError(
+                "atomic_basis.cutoff radii must be finite, positive and strictly increasing."
+            )
+        if type(degree) is not int or degree < 1:
+            raise ValueError("atomic_basis.cutoff degrees must be integers >= 1.")
+        if i == 0 and degree != lmax:
+            raise ValueError(
+                "The first atomic_basis.cutoff degree must equal model.config.lmax."
+            )
+        if previous_degree is not None and degree >= previous_degree:
+            raise ValueError("atomic_basis.cutoff degrees must be strictly decreasing.")
+        previous_radius, previous_degree = radius, degree
+    if previous_radius != cutoff:
+        raise ValueError(
+            "The last atomic_basis.cutoff radius must equal model.config.cutoff."
+        )
+
+
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
@@ -360,6 +396,8 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         atomic_basis, product_basis, cfg["num_layers"]
     )
     cfg["atomic_basis"], cfg["product_basis"] = atomic_basis, product_basis
+    if atomic_basis["cutoff"] is not None:
+        check_interaction_cutoff(atomic_basis["cutoff"], cfg["cutoff"], cfg["lmax"])
     if radial["mlp_norm"] not in (None, "identity", "layer_norm", "rms_norm"):
         raise ValueError(
             "radial_basis.mlp_norm must be null, 'identity', 'layer_norm' or 'rms_norm'."
@@ -373,6 +411,10 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         for enabled, option in (
             (element_paths, f"edge_embedding.type='{embedding}'"),
             (atomic_basis["scatter_norm"] == "cutoff", "scatter_norm='cutoff'"),
+            (
+                atomic_basis["cutoff"] is not None and len(atomic_basis["cutoff"]) > 1,
+                "atomic_basis.cutoff",
+            ),
         ):
             if enabled:
                 raise ValueError(f"{option} requires radial_basis.apply_cutoff=false.")
