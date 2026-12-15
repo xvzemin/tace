@@ -64,6 +64,7 @@ def create_model(
     target_property: List[str],
     embedding_property: List[str] | None,
     state_dict: Mapping | None = None,
+    enable_compile: bool | None = None,
 ) -> torch.nn.Module:
     from tace.models import SphericalTACE
 
@@ -82,11 +83,9 @@ def create_model(
     wrapper_config = model_config.get("wrapper") or {}
     wrapper_path = wrapper_config.get("_target_", "tace.models.TensorModel")
 
-    if (
-        acceleration_enabled("compile")
-        and is_tace_model
-        and wrapper_path == "tace.models.TensorModel"
-    ):
+    if enable_compile is None:
+        enable_compile = acceleration_enabled("compile")
+    if enable_compile and is_tace_model and wrapper_path == "tace.models.TensorModel":
         wrapper_path = "tace.models.CompileTensorModel"
 
     # === wrapper cls ===

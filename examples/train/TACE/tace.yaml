@@ -25,7 +25,7 @@ misc:
     # Backend switches are independent of compilation. EQX is enabled by default; other backends are opt-in.
     # TACE_USE_OPTIMIZE: "0" # disable automatic model fusion and graph replay
     # TACE_USE_EQX: "1" # supported EquivariantX operators
-    # TACE_USE_COMPILE: "1" # torch.compile training/evaluation; not an exported AOTI package
+    # TACE_USE_COMPILE: "0" # disable automatic CUDA compilation
     # TACE_USE_LUNA: "1" # LunaEquivariance >=0.4.0: FP32 CGTP with fused final radial Linear
     # TACE_USE_OEQ: "1" # supported OpenEquivariance convolutions
     # TACE_USE_CUE: "1" # supported cuEquivariance operators

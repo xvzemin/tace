@@ -24,7 +24,7 @@ from tace.dataset.quantity import (
 from tace.dataset.records import record_from_atoms
 from tace.lightning import load_tace
 from tace.models.adapter import TensorModel
-from tace.utils.env import DEVICE, enable_acceleration
+from tace.utils.env import enable_acceleration, resolve_device
 
 
 def _single_model_input(model, graph, device):
@@ -129,9 +129,9 @@ class TACEAseCalc(Calculator):
     enable_oeq, enable_cue, enable_eqx, enable_luna : bool, optional
         Enable the corresponding acceleration backend when loading the model.
     enable_compile : bool, optional
-        Enable the compiled model path.
+        Compile predictions. Defaults to eager execution.
     optimize : bool, optional
-        Select an execution plan for native CUDA models. Defaults to True.
+        Select a specialized CUDA execution plan. Disabled by default.
     conv_weights : str, pathlib.Path or dict, optional
         Frozen radial evaluator: ``"spline"``, ``"sample"``, or its YAML settings.
         Omit for native weights or an already prepared model.
@@ -158,10 +158,10 @@ class TACEAseCalc(Calculator):
         neighbor_skin: float = 0.0,
         enable_oeq: bool = False,
         enable_cue: bool = False,
-        enable_compile: bool = False,
+        enable_compile: bool | None = None,
         enable_eqx: bool | None = None,
         enable_luna: bool = False,
-        optimize: bool = True,
+        optimize: bool | None = None,
         conv_weights: str | Path | dict | None = None,
         **kwargs,
     ):
@@ -169,13 +169,10 @@ class TACEAseCalc(Calculator):
         enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
-            enable_compile=enable_compile,
             enable_eqx=enable_eqx,
             enable_luna=enable_luna,
         )
-        self.device = DEVICE[device] or torch.device(
-            "cuda" if torch.cuda.is_available() else "cpu"
-        )
+        self.device = resolve_device(device)
         model = load_tace(
             model,
             self.device,
@@ -184,6 +181,7 @@ class TACEAseCalc(Calculator):
             target_property=target_property,
             dtype=dtype,
             matmul=matmul,
+            enable_compile=False,
         )
         model.eval().requires_grad_(False)
 
@@ -214,10 +212,12 @@ class TACEAseCalc(Calculator):
             from tace.models.conv_weights import prepare_conv_weights
 
             prepare_conv_weights(model, conv_weights)
-        elif optimize and self.device.type == "cuda":
+        else:
             from tace.execution.inference import prepare_inference
 
-            model = prepare_inference(model)
+            model = prepare_inference(
+                model, enable_compile=enable_compile, optimize=optimize
+            )
         self.keySpecification = KeySpecification()
         update_keyspec_from_kwargs(self.keySpecification, KEYS)
         self.model = model

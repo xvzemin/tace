@@ -4,16 +4,28 @@
 ################################################################################
 """Inference targets for TACE models."""
 
+from tace.utils.env import acceleration_enabled
 
-def prepare_inference(model):
-    """Plan eager inference, preserving explicit compiled and tabulated providers."""
+
+def prepare_inference(model, *, enable_compile=None, optimize=False):
+    """Apply an explicitly requested prediction graph or CUDA execution plan."""
     from tace.models.adapter import TensorModel
 
-    if type(model) is not TensorModel or getattr(model, "lmp", False):
+    if type(model) is not TensorModel or model.lmp:
         return model
-    from .. import optimize
+    if enable_compile is None:
+        enable_compile = acceleration_enabled("compile")
+    if enable_compile:
+        from ..compile.wrapper import as_compile_tensor_model
 
-    return optimize(model)
+        return as_compile_tensor_model(model)
+    if optimize is None:
+        optimize = acceleration_enabled("optimize")
+    if optimize:
+        from ..planner import prepare
+
+        return prepare(model)
+    return model
 
 
 def prepare_export(model, export_graph):

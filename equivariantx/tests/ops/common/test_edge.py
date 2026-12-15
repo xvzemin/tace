@@ -257,6 +257,7 @@ def test_frame_fusion_derivatives(dtype, channels, monkeypatch):
 
     if channels == 2:
         from e3nn import o3
+
         from equivariantx import o2
 
         irreps = [(channels, ir) for _, ir in o3.Irreps.spherical_harmonics(7)]

@@ -24,6 +24,7 @@ from .wrapper import (
     FlatLammpsModel,
     FlatTorchModel,
     GraphTensorModel,
+    as_compile_tensor_model,
 )
 
 TACE_AOTI_FORMAT = "tace_graph_v1"
@@ -484,19 +485,6 @@ def load_lammps_aotinductor(
     return AOTICompiledLammpsModel(compiled_model, metadata, device)
 
 
-def as_compile_tensor_model(model: torch.nn.Module) -> CompileTensorModel:
-    if isinstance(model, CompileTensorModel):
-        return model
-    if hasattr(model, "readout_fn"):
-        wrapped = CompileTensorModel(model.readout_fn)
-        wrapped.reset_fidelity_idx(model.get_fidelity_idx())
-        # The readout is the caller's live module. Keep its individual
-        # training/eval modes (e.g. frozen statistics during fine-tuning).
-        wrapped.training = model.training
-        return wrapped
-    raise TypeError("TACE graph .pt2 export requires a TensorModel-like model.")
-
-
 def _frozen_graph_model(model):
     wrapped = as_compile_tensor_model(model)
     CompileTensorModel._validate_compile_properties(wrapped.readout_fn)
@@ -506,11 +494,6 @@ def _frozen_graph_model(model):
             "has no inputs for per-structure Ewald topology."
         )
     return wrapped
-
-
-def as_joint_export_model(model, sample):
-    """Build the explicit-gradient export adapter."""
-    return as_compile_tensor_model(model)
 
 
 def synthetic_graph_sample(model: CompileTensorModel) -> Dict[str, torch.Tensor]:

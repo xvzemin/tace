@@ -23,9 +23,9 @@ from tace.foundations import resolve_model_path
 from tace.foundations.u_shift import shift_energy_labels
 from tace.models.adapter import TensorModel
 from tace.utils.env import (
-    DEVICE,
     DTYPE,
     get_tace_use_dens,
+    resolve_device,
     set_tf32,
 )
 from tace.utils.loss.uncertainty import UncertaintyLoss
@@ -453,6 +453,7 @@ class LightningWrapperModel(L.LightningModule):
         strict: Optional[bool] = True,
         use_ema: Union[int, bool] = 1,
         dtype: Optional[torch.dtype] = None,
+        enable_compile: bool | None = None,
     ) -> Any:
 
         checkpoint = torch.load(
@@ -477,6 +478,7 @@ class LightningWrapperModel(L.LightningModule):
                 target_property,
                 embedding_property=None,
                 state_dict=state_dict,
+                enable_compile=enable_compile,
             )
             if cfg.get("finetune"):
                 apply_finetune(model, cfg["finetune"])
@@ -580,13 +582,15 @@ def load_tace(
     dtype: Union[str, int, torch.dtype, None] = None,
     matmul: str | None = None,
     conv_weights: str | Path | dict | None = None,
+    enable_compile: bool | None = None,
     **kwargs: Any,
 ) -> TensorModel:
     """Load a model file, a registered foundation model, or a model instance.
 
     Foundation model names are downloaded and cached automatically. File paths
     support ``.pt``, ``.pth``, ``.ckpt``, and ``.pt2`` packages.
-    Loading does not change the default PyTorch dtype.
+    Loading does not change the default PyTorch dtype. Inference uses eager
+    EQX operators by default. Set ``enable_compile=True`` to compile predictions.
     When rebuilding TACE from saved weights, only current model options are
     applied over the defaults. ``strict`` controls state dictionary loading.
 
@@ -594,11 +598,8 @@ def load_tace(
     spatial radial heads for inference from an eager checkpoint.
     """
     set_tf32(matmul=matmul)
-    if isinstance(device, (str, torch.device)) and torch.device(device).type == "mps":
-        raise ValueError(
-            "TACE requires FP64 geometry; use CPU on macOS because MPS does not support float64."
-        )
-    device = DEVICE[device]
+    if device is not None or not isinstance(model, torch.nn.Module):
+        device = resolve_device(device)
     try:
         requested_dtype = DTYPE[dtype]
     except (KeyError, TypeError) as exc:
@@ -614,6 +615,7 @@ def load_tace(
                 strict=strict,
                 use_ema=use_ema,
                 dtype=requested_dtype,
+                enable_compile=enable_compile,
             )
         elif suffix == ".pt2":
             from tace.execution.compile import load_aotinductor
@@ -702,6 +704,7 @@ def load_tace(
                 target_property=model["target_property"],
                 embedding_property=model["embedding_property"],
                 state_dict=state_dict,
+                enable_compile=enable_compile,
             )
             if plan:
                 apply_finetune(model, plan)
@@ -730,6 +733,10 @@ def load_tace(
         from tace.models.conv_weights import prepare_conv_weights
 
         prepare_conv_weights(model, conv_weights)
+    elif not is_aoti and not prepared and enable_compile is not False:
+        from tace.execution.inference import prepare_inference
+
+        model = prepare_inference(model, enable_compile=enable_compile)
     return model
 
 

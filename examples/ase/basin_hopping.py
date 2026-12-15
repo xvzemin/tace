@@ -3,11 +3,10 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from ase.io import read, write
-from ase.optimize.basin import BasinHopping
-from ase.optimize import FIRE
-
 import torch
+from ase.io import read, write
+from ase.optimize import FIRE
+from ase.optimize.basin import BasinHopping
 
 from tace.interface.ase import TACEAseCalc
 

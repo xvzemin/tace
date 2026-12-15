@@ -62,17 +62,22 @@ DTYPE = {
     torch.float64: torch.float64,
 }
 
-num_gpus = 32
-DEVICE = {
-    None: None,
-    "cpu": torch.device("cpu"),
-    "cuda": torch.device("cuda"),
-    torch.device("cpu"): torch.device("cpu"),
-    torch.device("cuda"): torch.device("cuda"),
-    **{i: torch.device(f"cuda:{i}") for i in range(num_gpus)},
-    **{f"cuda:{i}": torch.device(f"cuda:{i}") for i in range(num_gpus)},
-    **{torch.device(f"cuda:{i}"): torch.device(f"cuda:{i}") for i in range(num_gpus)},
-}
+
+def resolve_device(device=None) -> torch.device:
+    """Select the execution device for FP64 geometry and model evaluation."""
+    if device is None or device == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = (
+        torch.device("cuda", device)
+        if isinstance(device, int)
+        else torch.device(device)
+    )
+    if device.type == "mps":
+        raise ValueError(
+            "TACE requires FP64 geometry; use CPU on macOS because MPS does not support float64."
+        )
+    return device
+
 
 LETTERS = list(ascii_letters)[3:]
 
@@ -122,7 +127,7 @@ def enable_acceleration(
     *,
     enable_oeq: bool = False,
     enable_cue: bool = False,
-    enable_compile: bool = False,
+    enable_compile: bool | None = None,
     enable_eqx: bool | None = None,
     enable_luna: bool = False,
     force: bool = False,
@@ -138,7 +143,7 @@ def enable_acceleration(
         "luna": enable_luna,
     }
     for name, enabled in enabled_accelerations.items():
-        if enabled or force or (name == "eqx" and enabled is not None):
+        if enabled or force or (name in ("eqx", "compile") and enabled is not None):
             os.environ[ACCELERATION_ENV[name]] = "1" if enabled else "0"
 
 

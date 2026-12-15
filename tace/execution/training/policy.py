@@ -9,15 +9,21 @@ from collections.abc import Mapping
 
 import torch
 
+from equivariantx.ops import resolve_backend
 from tace.utils.env import ACCELERATION_ENV, acceleration_enabled, memory_first
 from tace.utils.precision import resolve_precision
 
-from ..planner import enabled, release_schedule, supports_automatic_plan
+from ..planner import (
+    enabled,
+    release_schedule,
+    supports_automatic_plan,
+    supports_compilation,
+)
 
 
 def use_cuda(cfg):
     trainer = cfg.get("trainer", {})
-    if not enabled():
+    if not enabled(require_kernels=False):
         logging.debug(
             "Automatic fusion disabled by the selected backend or TACE_USE_OPTIMIZE=0."
         )
@@ -88,35 +94,23 @@ def capture_supported(cfg, strategy):
 
 
 def compile_supported(cfg, model):
-    """Select joint compilation for TF32 CGTP training without graph replay."""
-    from ..fusion.matching import custom_forward, spherical_release_representation
-
-    precision = resolve_precision(cfg, training=True)
+    """Select joint CUDA compilation for built-in differentiable losses."""
     if (
         acceleration_enabled("compile") is not None
-        or precision.model != "float32"
-        or precision.matmul != "tf32"
         or cfg.get("trainer", {}).get("fast_dev_run")
-        or cfg.get("loss", {}).get("_target_") != "tace.utils.loss.NormalLoss"
-        or spherical_release_representation(model) is None
-        or model.readout_fn.compile_backend != "inductor"
-        or hasattr(model.readout_fn, "les")
-        or model.get_embedding_property()
-        or cgtp_recipe(model, scheduled=False) != "ef"
-        or custom_forward(model, recursive=True)
-        or release_schedule(model, task="training")[0] is not None
+        or cfg.get("loss", {}).get("_target_")
+        not in ("tace.utils.loss.NormalLoss", "tace.utils.loss.UncertaintyLoss")
+        or not supports_compilation(model)
+        or (
+            resolve_backend() == "cuda"
+            and release_schedule(model, task="training")[0] is not None
+        )
     ):
         return False
 
     from ..compile.joint import supports_joint_runtime
 
-    if supports_joint_runtime():
-        from torch.utils._triton import has_triton
-
-        if has_triton():
-            return True
-    logging.debug("Joint E/F compilation unavailable on this PyTorch/CUDA runtime.")
-    return False
+    return supports_joint_runtime()
 
 
 def training_mode(cfg, model):
@@ -157,7 +151,8 @@ def training_mode(cfg, model):
     if trainer.get("sync_batchnorm"):
         logging.debug("Preserving Lightning synchronized batch normalization.")
         return "native"
-    if capture_supported(cfg, strategy):
+    native_kernels = resolve_backend() == "cuda"
+    if native_kernels and capture_supported(cfg, strategy):
         schedule, reason = release_schedule(model, task="joint_training")
         if schedule:
             logging.debug("Matched joint E/F/S training: %s.", schedule)
@@ -181,9 +176,9 @@ def training_mode(cfg, model):
         logging.debug("Preserving the configured Lightning strategy: %s", strategy)
         return "native"
     if compile_supported(cfg, model):
-        logging.debug("Selected automatic joint E/F compilation for TF32 CGTP.")
+        logging.debug("Selected automatic joint CUDA compilation.")
         return "compile"
-    return "regional"
+    return "regional" if native_kernels else "native"
 
 
 def log_training_backend(model, trainer):

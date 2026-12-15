@@ -8,7 +8,8 @@ from pathlib import Path
 import torch
 from ase.io import read, write
 from ase.mep import NEB
-from ase.optimize import LBFGS, FIRE
+from ase.optimize import FIRE, LBFGS
+
 from tace.interface.ase import TACEAseCalc
 
 model = "TACE-OAM-7M"

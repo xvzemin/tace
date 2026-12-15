@@ -3,15 +3,13 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-import numpy as np
-import torch
-
-
-from ase import units
-from ase.io import read, write
 import ase.optimize
 import ase.optimize.sciopt
-from ase.filters import UnitCellFilter, StrainFilter, ExpCellFilter, FrechetCellFilter
+import numpy as np
+import torch
+from ase import units
+from ase.filters import ExpCellFilter, FrechetCellFilter, StrainFilter, UnitCellFilter
+from ase.io import read, write
 
 filter_cls = {
     None: None,
@@ -35,7 +33,6 @@ optimizer_cls = {
 }
 
 from tace.interface.ase import TACEAseCalc, add_dispersion
-
 
 # Foundation models are downloaded and cached automatically.
 model = "TACE-OAM-7M"

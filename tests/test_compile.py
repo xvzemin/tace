@@ -349,6 +349,30 @@ def test_lammps_exchange_packs_rows_and_gradients(exported_op):
                     assert fn(mode.from_tensor(singleton)).stride() == actual.stride()
 
 
+def test_lammps_auto_backend(monkeypatch):
+    from tace.execution import planner
+    from tace.scripts import export_lammps
+
+    monkeypatch.setattr(sys, "argv", ["tace-export-lammps", "-m", "model.pt"])
+    backend = export_lammps.parse_args().backend
+    model = Mock()
+    model.get_model_dtype.return_value = torch.float32
+    monkeypatch.setattr(planner, "enabled", lambda: True)
+    match = Mock(return_value=("quadratic", ""))
+    monkeypatch.setattr(planner, "release_schedule", match)
+    choose = export_lammps.select_backend
+    assert choose(backend, model, "cuda:1") == "optimized-throughput"
+    assert choose(backend, model, "cpu") == "aoti"
+    for explicit in ("aoti", "mliap", "regional-mpi", "optimized"):
+        assert choose(explicit, model, "cuda") == explicit
+    model.get_model_dtype.return_value = torch.float64
+    assert choose(backend, model, "cuda") == "aoti"
+    match.assert_called_once_with(model, task="lammps")
+    model.get_model_dtype.return_value = torch.float32
+    match.return_value = (None, "")
+    assert choose(backend, model, "cuda") == "aoti"
+
+
 def test_lammps_aoti_dynamic_receiver_rows(tmp_path, monkeypatch):
     from tace.execution.compile import aot
     from tace.execution.compile.wrapper import FlatLammpsModel

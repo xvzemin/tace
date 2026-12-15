@@ -18,7 +18,7 @@ from tace.dataset.quantity import KEYS, KeySpecification, update_keyspec_from_kw
 from tace.execution.compile import export_aotinductor
 from tace.foundations import tace_foundations
 from tace.lightning import export_tace, load_tace
-from tace.utils.env import enable_acceleration
+from tace.utils.env import enable_acceleration, resolve_device
 
 ALLOWED_BACKEND = ["state_dict", "full_model", "aoti", "optimized"]
 
@@ -72,7 +72,10 @@ def parse_args():
         help="Model dtype",
     )
     parser.add_argument(
-        "--device", type=str, default="cuda", help="Load or compile device"
+        "--device",
+        type=str,
+        default=resolve_device().type,
+        help="Load or compile device",
     )
     parser.add_argument(
         "--sample",
@@ -198,6 +201,7 @@ def main():
         strict=True,
         use_ema=True,
         dtype=args.dtype,
+        enable_compile=args.backend == "aoti",
         **(
             {"matmul": "ieee", "target_property": ["energy", "forces", "stress"]}
             if args.backend == "optimized"

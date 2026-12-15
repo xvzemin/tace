@@ -18,9 +18,9 @@ Only Linux is supported for the full feature set. On macOS and Windows, only
 basic PyTorch model inference is guaranteed. Some acceleration backends may
 work, but the full range of acceleration options is generally unavailable.
 
-**Devices:** TACE supports CPUs and CUDA-enabled NVIDIA GPUs. Some features
-require CUDA. Other GPU backends, including Apple MPS and AMD ROCm, are not
-guaranteed to work.
+**Devices:** TACE selects CUDA when available and CPU otherwise. On macOS,
+use CPU for double-precision geometry. Apple MPS does not support FP64.
+Native CUDA kernels require an NVIDIA GPU.
 
 **Software:** TACE v0.2.5 requires Python 3.10 or newer and PyTorch 2.4 or
 newer. Use **PyTorch 2.13 or later** for :ref:`AOTInductor inference
@@ -88,9 +88,9 @@ EquivariantX (EQX)
 
 :doc:`EquivariantX </equivariantx>` accelerates TACE convolutions, many-body
 products and linear maps. It is **included in the checkout**: no extra or
-environment switch is needed. EQX selects CUDA on an available NVIDIA GPU
-and PyTorch otherwise. Native CUDA kernels need a compatible CUDA toolkit
-and C++ compiler; CPU execution needs no CUDA toolkit.
+environment switch is needed. EQX selects native NVIDIA kernels when a
+compatible CUDA toolkit, C++ compiler and Ninja are available. Otherwise
+it uses PyTorch on the selected device. CPU execution needs no CUDA toolkit.
 
 TACE also includes :ref:`automatic execution planning <execution-plans>`.
 No separate runtime package is required.
@@ -174,7 +174,7 @@ TorchSim
 ^^^^^^^^
 
 `TorchSim <https://torchsim.github.io/torch-sim/>`__ runs batched atomistic
-simulations. Install the TACE adapter's dependency (``torch-sim-atomistic>=0.6.1``):
+simulations. Use Python 3.12 or later for TorchSim 0.7:
 
 .. code-block:: bash
 

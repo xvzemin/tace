@@ -2,8 +2,8 @@
 
 import torch
 
-from ...common.torch.gate import expand_gates
 from ....utils.layout import permute
+from ...common.torch.gate import expand_gates
 
 
 def activate(module, features):

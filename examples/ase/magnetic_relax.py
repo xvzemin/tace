@@ -6,8 +6,8 @@
 """Relax magnetic moments and optional structural degrees of freedom."""
 
 import numpy as np
-from ase.io import read, write
 import torch
+from ase.io import read, write
 
 from tace.interface.ase import GeneralTACEAseCalc, MagneticFIRE
 

@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -5,6 +6,15 @@ from unittest.mock import Mock
 import pytest
 import torch
 from omegaconf import OmegaConf
+
+
+def test_training_help_without_config(monkeypatch, tmp_path, capsys):
+    from tace.scripts.train import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["tace-train", "--help"])
+    main()
+    assert "-cn tace.yaml" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("recipe", ["TACE/tace.yaml", "TACE-LES/tace-les.yaml"])
@@ -44,6 +54,11 @@ def test_training_policy(monkeypatch, optimizer):
     head.target_property = cfg["loss"]["loss_property"]
     model = TensorModel(head)
     monkeypatch.setattr(policy, "use_cuda", lambda cfg: True)
+    monkeypatch.setattr(policy, "resolve_backend", lambda: "cuda")
+    monkeypatch.setattr(policy, "supports_compilation", lambda model: True)
+    monkeypatch.setattr(
+        "tace.execution.compile.joint.supports_joint_runtime", lambda: True
+    )
     assert policy.training_mode(cfg, model) == "native"
     head.representation = torch.nn.Module()
     head.representation.interactions = torch.nn.ModuleList()
@@ -59,7 +74,7 @@ def test_training_policy(monkeypatch, optimizer):
     assert policy.training_mode(cfg, model) == "regional"
     cfg["trainer"]["strategy"] = "auto"
     match.return_value = (None, "")
-    assert policy.training_mode(cfg, model) == "regional"
+    assert policy.training_mode(cfg, model) == "compile"
     match.return_value = ("cgtp", "")
     assert (
         policy.training_mode(dict(cfg, finetune_from_model="base.pt"), model)

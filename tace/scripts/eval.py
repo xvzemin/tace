@@ -25,6 +25,7 @@ from tace.dataset.quantity import (
 from tace.dataset.read import HOW_TO_READ, check_keys
 from tace.foundations.u_shift import shift_energy_labels
 from tace.lightning import load_tace
+from tace.utils.env import resolve_device
 from tace.utils.logger import num_params
 from tace.utils.metrics import build_metrics, update_metrics
 
@@ -84,7 +85,7 @@ def parse_args():
     parser.add_argument(
         "--device",
         type=str,
-        default="cuda",
+        default=resolve_device().type,
         choices=["cpu", "cuda"],
         help="Device for inference",
     )

@@ -23,7 +23,7 @@ except ModuleNotFoundError as e:
 
 from tace.dataset.quantity import PROPERTIES
 from tace.lightning import load_tace
-from tace.utils.env import DEVICE, enable_acceleration
+from tace.utils.env import enable_acceleration, resolve_device
 
 from .neighbors import VerletNeighbors
 
@@ -57,9 +57,9 @@ class TACETorchSimCalc(ModelInterface):
     enable_oeq, enable_cue, enable_eqx, enable_luna : bool, optional
         Enable the corresponding acceleration backend when loading the model.
     enable_compile : bool, optional
-        Enable the compiled model path.
+        Compile predictions. Defaults to eager execution.
     optimize : bool, optional
-        Select an execution plan for native CUDA models. Defaults to True.
+        Select a specialized CUDA execution plan. Disabled by default.
 
     Examples
     --------
@@ -84,23 +84,20 @@ class TACETorchSimCalc(ModelInterface):
         target_property: list[str] | None = None,
         enable_oeq: bool = False,
         enable_cue: bool = False,
-        enable_compile: bool = False,
+        enable_compile: bool | None = None,
         enable_eqx: bool | None = None,
         enable_luna: bool = False,
-        optimize: bool = True,
+        optimize: bool | None = None,
     ) -> None:
         super().__init__()
         enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
-            enable_compile=enable_compile,
             enable_eqx=enable_eqx,
             enable_luna=enable_luna,
         )
 
-        self._device = DEVICE[device] or torch.device(
-            "cuda" if torch.cuda.is_available() else "cpu"
-        )
+        self._device = resolve_device(device)
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
         self.neighbor_list_fn = (
@@ -115,6 +112,7 @@ class TACETorchSimCalc(ModelInterface):
             target_property=target_property,
             dtype=dtype,
             matmul=matmul,
+            enable_compile=False,
         )
         self._dtype = model.get_model_dtype()
         target_property = model.get_target_property()
@@ -140,10 +138,11 @@ class TACETorchSimCalc(ModelInterface):
         model.reset_target_property(target_property)
         model.reset_fidelity_idx(fidelity_idx)
         model.eval().requires_grad_(False)
-        if optimize and self._device.type == "cuda":
-            from tace.execution.inference import prepare_inference
+        from tace.execution.inference import prepare_inference
 
-            model = prepare_inference(model)
+        model = prepare_inference(
+            model, enable_compile=enable_compile, optimize=optimize
+        )
         self.model = model
         self.r_max = model.get_cutoff()
         self.torch_element = model.get_torch_element()
@@ -249,7 +248,7 @@ class TACETorchSimCalc(ModelInterface):
             node_type=self.node_type,
             atomic_numbers=self.atomic_numbers,
             batch=self.system_idx,
-            pbc=pbc.reshape(1, 3).expand(self.n_systems, 3),
+            pbc=pbc.expand(self.n_systems, 3),
             lattice=lattice,
             positions=positions,
             edge_index=edge_index,

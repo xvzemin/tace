@@ -432,14 +432,14 @@ def export_training(
     --------
     >>> path = export_training(model, loss, batch, "train.pt2", dynamic_shapes=True)  # doctest: +SKIP
     """
-    from tace.execution.compile.aot import as_joint_export_model
     from tace.execution.compile.compile import inductor_options
     from tace.execution.compile.joint import trace_joint_training
+    from tace.execution.compile.wrapper import as_compile_tensor_model
     from tace.execution.training.contract import _training_host_contract
 
     require_cuda(model)
     if replay_bucket is None:
-        adapter = as_joint_export_model(model, sample)
+        adapter = as_compile_tensor_model(model)
         data = training_batch(model, objective, sample)
     else:
         if dynamic_shapes or max_edges is not None:
@@ -449,7 +449,7 @@ def export_training(
         replay_bucket = _fixed_bucket(replay_bucket)
         objective = _bucket_objective(model, objective)
         data = _bucket_data(model, sample, replay_bucket)
-        adapter = as_joint_export_model(model, data)
+        adapter = as_compile_tensor_model(model)
     if max_edges is not None and not (
         dynamic_shapes
         and type(max_edges) is int

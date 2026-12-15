@@ -1,10 +1,28 @@
 """Internal execution switches, read before operator dispatch."""
 
+import shutil
+from pathlib import Path
+
 import torch
 
-DEFAULT_BACKEND = (
-    "cuda" if torch.version.cuda and torch.cuda.is_available() else "torch"
-)
+
+def cuda_build_available():
+    """Check the tools and headers required by the CUDA launcher."""
+    if not torch.version.cuda or not torch.cuda.is_available():
+        return False
+    from torch.utils.cpp_extension import CUDA_HOME, get_cxx_compiler
+
+    if (
+        not CUDA_HOME
+        or not shutil.which(get_cxx_compiler())
+        or not shutil.which("ninja")
+    ):
+        return False
+    include = Path(CUDA_HOME) / "include"
+    return (include / "cuda.h").is_file() and (include / "nvrtc.h").is_file()
+
+
+DEFAULT_BACKEND = "cuda" if cuda_build_available() else "torch"
 
 # Keep the ordinary forward program independent of the optimized adjoints.
 TORCH_REFERENCE = False

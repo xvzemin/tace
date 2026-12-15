@@ -378,12 +378,15 @@ def test_calculator_loading_options(monkeypatch, interface, enabled, previous, m
         monkeypatch.setenv("TACE_USE_LUNA", previous)
     loader = Mock(side_effect=RuntimeError("model loading reached"))
     monkeypatch.setattr(module, "load_tace", loader)
+    monkeypatch.setenv("TACE_USE_COMPILE", "1")
     options = {"enable_luna": True} if enabled else {}
     if interface != "nvalchemi":
         options["matmul"] = matmul
     with pytest.raises(RuntimeError, match="model loading reached"):
         factory("model.pt2", device="cpu", **options)
     loader.assert_called_once()
+    assert loader.call_args.kwargs["enable_compile"] is False
+    assert os.environ["TACE_USE_COMPILE"] == "1"
     assert os.environ.get("TACE_USE_LUNA") == ("1" if enabled else previous)
 
     if interface != "nvalchemi":
@@ -420,7 +423,7 @@ def atoms():
     return atoms
 
 
-def test_ase(checkpoint, calculator, atoms):
+def test_ase(checkpoint, calculator, atoms, monkeypatch):
     atoms.calc = calculator
     with torch.no_grad():
         energy = atoms.get_potential_energy()
@@ -430,17 +433,13 @@ def test_ase(checkpoint, calculator, atoms):
     assert np.isfinite(energy)
     assert np.isfinite(forces).all() and np.isfinite(stress).all()
     np.testing.assert_allclose(forces.sum(axis=0), 0, atol=1e-8)
-    # Explicitly select the reference path, independent of the process environment.
-    from tace.utils.env import enable_acceleration
-
-    accelerated = os.environ.get("TACE_USE_EQX") == "1"
-    enable_acceleration(force=True)
     reference = atoms.copy()
-    reference.calc = TACEAseCalc(checkpoint, device="cpu", dtype="float64")
-    np.testing.assert_allclose(energy, reference.get_potential_energy(), atol=2e-7)
+    with monkeypatch.context() as env:
+        env.setenv("TACE_USE_EQX", "0")
+        reference.calc = TACEAseCalc(checkpoint, device="cpu", dtype="float64")
+        np.testing.assert_allclose(energy, reference.get_potential_energy(), atol=2e-7)
     np.testing.assert_allclose(forces, reference.get_forces(), atol=2e-7, rtol=2e-6)
     np.testing.assert_allclose(stress, reference.get_stress(voigt=False), atol=2e-8)
-    enable_acceleration(enable_eqx=accelerated, force=True)
     VelocityVerlet(atoms, timestep=0.1 * units.fs, logfile=None).run(2)
     assert np.isfinite(atoms.get_total_energy())
 
@@ -868,7 +867,9 @@ def torchsim_calculator():
     return create
 
 
-def test_torchsim_verlet_tracks_cutoff_images_and_systems(torchsim_calculator):
+def test_torchsim_verlet_tracks_cutoff_images_and_systems(
+    torchsim_calculator, torchsim_state
+):
     from torch_sim.neighbors import torchsim_nl
 
     search = Mock(wraps=torchsim_nl)
@@ -889,7 +890,7 @@ def test_torchsim_verlet_tracks_cutoff_images_and_systems(torchsim_calculator):
         dtype=torch.float64,
     )
     systems = torch.tensor([0, 0, 1, 1], device=DEVICE)
-    pbc = torch.tensor([True, True, True], device=DEVICE)
+    pbc = torch.ones_like(torchsim_state.pbc)
 
     def check():
         args = pos, cell, pbc, 1.0, systems
@@ -917,7 +918,7 @@ def test_torchsim_verlet_tracks_cutoff_images_and_systems(torchsim_calculator):
     assert sum(c.args[3] > 1 for c in search.call_args_list) == 1
     pos[0] += cell[0, 0]
     check()
-    pbc[0] = False
+    pbc[..., 0] = False
     check()
     systems[1] = 1
     check()
@@ -1002,9 +1003,13 @@ def test_torchsim_geometry_precision(torchsim_state, torchsim_calculator, dtype)
     )
 
 
-@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("periodic", [False, True, "mixed"])
 def test_torchsim_boundary_conditions(torchsim_state, torchsim_calculator, periodic):
-    torchsim_state.pbc.fill_(periodic)
+    torchsim_state.pbc.fill_(bool(periodic))
+    if periodic == "mixed":
+        if torchsim_state.pbc.ndim == 1:
+            pytest.skip("TorchSim uses shared boundary conditions for this batch.")
+        torchsim_state.pbc[1] = False
     if periodic:
         torchsim_state.positions[1, 0] = 7.0
     with torch.no_grad():
@@ -1019,7 +1024,8 @@ def test_torchsim_boundary_conditions(torchsim_state, torchsim_calculator, perio
     if periodic:
         forces[:2] *= -1
         stress[0, 0, 0] = 4.0 / 8**3
-        stress[1, 1, 1] = 9.0 / 8**3
+        if periodic is True:
+            stress[1, 1, 1] = 9.0 / 8**3
     torch.testing.assert_close(actual["energy"], energy, atol=1e-10, rtol=1e-10)
     torch.testing.assert_close(actual["forces"], forces, atol=1e-10, rtol=1e-10)
     torch.testing.assert_close(actual["stress"], stress, atol=1e-10, rtol=1e-10)

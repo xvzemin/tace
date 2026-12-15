@@ -136,30 +136,51 @@ def test_planner_preserves_generated_code_with_user_hooks():
     assert plan(model, backend="torch").regions
 
 
-def test_cgtp_energy_force_training_policy(monkeypatch):
+def test_inference_compile_is_opt_in(monkeypatch):
+    from tace.execution.compile import CompileTensorModel
+    from tace.lightning import load_tace
+
+    for variable in ACCELERATION_ENV.values():
+        monkeypatch.delenv(variable, raising=False)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = make_model().eval().to(device)
+    assert load_tace(model) is model
+    assert isinstance(load_tace(model, enable_compile=True), CompileTensorModel)
+    assert load_tace(model) is model
+    monkeypatch.setenv("TACE_USE_COMPILE", "1")
+    assert isinstance(load_tace(model), CompileTensorModel)
+    assert load_tace(model, enable_compile=False) is model
+
+
+def test_cuda_compile_policy(monkeypatch):
     from torch.utils import _triton
 
     from tace.execution.compile import joint
     from tace.execution.training import policy
 
+    # This file's native_source fixture opts out of automatic execution.
     for variable in ACCELERATION_ENV.values():
-        monkeypatch.delenv(variable, raising=False)
+        monkeypatch.delenv(variable)
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(policy, "use_cuda", lambda cfg: True)
+    monkeypatch.setattr(policy, "resolve_backend", lambda: "cuda")
     monkeypatch.setattr(joint, "supports_joint_runtime", lambda: True)
     monkeypatch.setattr(_triton, "has_triton", lambda: True)
     model = make_model()
-    model.readout_fn.compile_backend = "inductor"
-    model.reset_target_property(["energy", "forces"])
+    assert model.readout_fn.compile_backend == "inductor"
     cfg = {"loss": {"_target_": "tace.utils.loss.NormalLoss"}}
     assert policy.training_mode(cfg, model) == "compile"
-    assert (
-        policy.training_mode(dict(cfg, dtype={"matmul": "ieee"}), model) == "regional"
-    )
+    model.reset_target_property(["energy", "forces"])
+    assert policy.training_mode(dict(cfg, dtype={"matmul": "ieee"}), model) == "compile"
     with model.register_forward_hook(lambda *args: None):
         assert policy.training_mode(cfg, model) == "regional"
     with monkeypatch.context() as patch:
         patch.setattr(policy, "release_schedule", lambda *a, **kw: ("quadratic", ""))
         assert policy.training_mode(cfg, model) == "regional"
+        patch.setattr(policy, "resolve_backend", lambda: "torch")
+        assert policy.training_mode(cfg, model) == "compile"
+        patch.setattr(_triton, "has_triton", lambda: False)
+        assert policy.training_mode(cfg, model) == "native"
     monkeypatch.setattr(_triton, "has_triton", lambda: False)
     assert policy.training_mode(cfg, model) == "regional"
     monkeypatch.setattr(_triton, "has_triton", lambda: True)

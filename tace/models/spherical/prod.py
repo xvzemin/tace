@@ -19,7 +19,6 @@ from equivariantx.o3 import (
     UuuFullyConnectedSymmetricContraction,
 )
 from equivariantx.o3.generalized import HornerContraction
-from equivariantx.ops import config as eqx_config
 from tace.utils.env import acceleration_enabled, eqx_backend
 
 from ..linear import e3nnElementLinear, e3nnLinear, linear_weights
@@ -584,9 +583,8 @@ class FullyConnectedAsymmetricContraction(PathProduct):
         if (
             hasattr(self, "eqx_metadata")
             and node_feats.is_cuda
-            and eqx_config.DEFAULT_BACKEND == "cuda"
             and node_feats.dtype in (torch.float32, torch.float64)
-            and acceleration_enabled("eqx", kernel="product")
+            and eqx_backend("product") == "cuda"
             # Inductor reuses the native factors across force derivatives.
             and not (self.training and acceleration_enabled("compile"))
         ):
@@ -611,7 +609,7 @@ class FullyConnectedAsymmetricContraction(PathProduct):
                 and not self.use_generalized_cg
                 and node_feats.is_cuda
                 and node_feats.dtype in (torch.float32, torch.float64)
-                and acceleration_enabled("eqx", kernel="product")
+                and eqx_backend("product") == "cuda"
                 and self.training
                 and acceleration_enabled("compile")
             )

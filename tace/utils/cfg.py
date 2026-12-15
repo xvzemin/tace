@@ -4,7 +4,8 @@
 ################################################################################
 
 import math
-from functools import cache
+import sys
+from functools import cache, wraps
 from pathlib import Path
 
 import yaml
@@ -73,6 +74,7 @@ def resolve_path(path_str: str, expect: str = "file") -> str:
     return str(path)
 
 
+@cache
 def register_resolvers():
     """Register path and scalar arithmetic resolvers for training YAML."""
     OmegaConf.register_new_resolver("check_file", lambda s: resolve_path(s, "file"))
@@ -88,16 +90,23 @@ def register_resolvers():
     OmegaConf.register_new_resolver("floor", lambda x: math.floor(float(x)))
 
 
-# The fast entry composes first, then imports the ordinary builder (and its
-# decorated main). Both entry points must share one resolver registration.
-_register_training_resolvers = cache(register_resolvers)
-
-
 def training_cli(task):
-    """Compose in the invocation directory without importing a model or backend."""
+    """Compose the training configuration in the invocation directory."""
     from hydra import main
 
-    _register_training_resolvers()
-    return main(version_base="1.3", config_path=str(Path.cwd()), config_name="tace")(
-        task
-    )
+    register_resolvers()
+
+    @wraps(task)
+    def run(cfg=None):
+        if cfg is None and sys.argv[1:] in (["-h"], ["--help"]):
+            print(
+                "usage: tace-train [-cn tace.yaml] [key=value ...]\n"
+                "Run in the configuration directory. Use -cn FILE --help "
+                "to inspect a configuration or --hydra-help for Hydra options."
+            )
+            return
+        return main(
+            version_base="1.3", config_path=str(Path.cwd()), config_name="tace"
+        )(task)(cfg)
+
+    return run

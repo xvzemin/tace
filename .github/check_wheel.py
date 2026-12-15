@@ -110,10 +110,10 @@ def main():
     } & {"equivariantx"}
 
     from equivariantx.o3 import ElementwiseTensorProduct
-    from equivariantx.ops import resolve_backend
+    from equivariantx.ops import config, resolve_backend
 
     device = "cuda" if torch.version.cuda and torch.cuda.is_available() else "cpu"
-    assert resolve_backend() == ("cuda" if device == "cuda" else "torch")
+    assert resolve_backend() == ("cuda" if config.cuda_build_available() else "torch")
     tp = ElementwiseTensorProduct("1o", "1o", filter_ir_out=["0e"]).to(device)
     vector = torch.tensor([[1.0, 2.0, 3.0]], device=device, requires_grad=True)
     value = tp(vector, vector)

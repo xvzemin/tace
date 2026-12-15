@@ -90,11 +90,11 @@ def test_frozen_ase_energy_forces_stress(frozen_release, monkeypatch):
         dtype="float32",
         matmul="ieee",
         enable_eqx=True,
-        optimize=False,
         neighborlist_backend="ase",
         target_property=["energy", "forces", "stress"],
     )
     initial = calc.model
+    assert not hasattr(initial, "execution_plan")
     atoms = Atoms(
         "FeNiO",
         positions=[(0, 0, 0), (1.6, 1.7, 1.5), (0.4, 1.5, 1.9)],
@@ -132,6 +132,7 @@ def test_frozen_ase_energy_forces_stress(frozen_release, monkeypatch):
         dtype="float32",
         matmul="ieee",
         enable_eqx=True,
+        optimize=True,
         neighborlist_backend="ase",
         target_property=["energy", "forces", "stress"],
     )
@@ -191,11 +192,12 @@ def test_frozen_torchsim_keeps_independent_systems(frozen_release):
         [frame, other], device=torch.device("cuda"), dtype=torch.float64
     )
     calc = TACETorchSimCalc(
-        frozen_release, device="cuda", matmul="ieee", enable_eqx=True, optimize=False
+        frozen_release, device="cuda", matmul="ieee", enable_eqx=True
     )
+    assert not hasattr(calc.model, "execution_plan")
     original = calc(state)
     calc = TACETorchSimCalc(
-        frozen_release, device="cuda", matmul="ieee", enable_eqx=True
+        frozen_release, device="cuda", matmul="ieee", enable_eqx=True, optimize=True
     )
     assert calc.model._ase_frozen_force_model
     result = calc(state)

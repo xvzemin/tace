@@ -132,7 +132,7 @@ class mlpLinear(AdaptableWeights, torch.nn.Module):
                 weight.is_cuda
                 and weight.dtype in (torch.float32, torch.float64)
                 and len(input) > 1
-                and acceleration_enabled("eqx", kernel="linear")
+                and eqx_backend("linear") == "cuda"
             ):
                 from equivariantx.ops.common.layout import gather_sum
 

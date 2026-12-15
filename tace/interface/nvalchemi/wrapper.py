@@ -3,7 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +29,7 @@ from tace.foundations import resolve_model_path
 from tace.lightning import export_tace, load_tace
 from tace.models.adapter import TensorModel
 from tace.models.utils import compute_symmetric_displacement, stress_from_virials
-from tace.utils.env import ACCELERATION_ENV, enable_acceleration, select_acceleration
+from tace.utils.env import enable_acceleration, resolve_device, select_acceleration
 
 
 class TACEWrapper(nn.Module, BaseModelMixin):
@@ -295,7 +294,7 @@ class TACEWrapper(nn.Module, BaseModelMixin):
     def from_checkpoint(
         cls,
         checkpoint_path: str | Path,
-        device: str | torch.device = "cpu",
+        device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
         fidelity_idx: int | None = None,
         *,
@@ -328,7 +327,6 @@ class TACEWrapper(nn.Module, BaseModelMixin):
             raise ValueError(
                 "Use an exported .pt2 package for compiled NValCHEMI inference."
             )
-        os.environ[ACCELERATION_ENV["compile"]] = "0"
         enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
@@ -342,7 +340,12 @@ class TACEWrapper(nn.Module, BaseModelMixin):
             raise ValueError(
                 "TACE cuEquivariance (CUEQ) currently conflicts with AOTI."
             )
-        model = load_tace(checkpoint_path, device=device, dtype=dtype)
+        model = load_tace(
+            checkpoint_path,
+            device=resolve_device(device),
+            dtype=dtype,
+            enable_compile=False,
+        )
         model.eval()
         wrapper = cls(model, fidelity_idx=fidelity_idx)
         wrapper.eval()

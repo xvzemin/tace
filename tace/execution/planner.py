@@ -4,6 +4,7 @@
 ################################################################################
 """Plan TACE execution from the live module structure."""
 
+import logging
 import sys
 from dataclasses import replace
 from importlib import import_module
@@ -248,9 +249,10 @@ def plan(model, *, task=None, backend=None, regional_only=False):
     return ExecutionPlan(task, backend, "regional", (*regions, *heads), reason)
 
 
-def enabled():
+def enabled(*, require_kernels=True):
     return (
-        acceleration_enabled("optimize") is not False
+        (not require_kernels or resolve_backend() == "cuda")
+        and acceleration_enabled("optimize") is not False
         and acceleration_enabled("eqx")
         and not any(acceleration_enabled(name) for name in ("oeq", "cue", "luna"))
     )
@@ -265,6 +267,29 @@ def supports_automatic_plan(model):
         and hasattr(rep, "interactions")
         and not any(hasattr(layer, "conv_weights") for layer in rep.interactions)
     )
+
+
+def supports_compilation(model):
+    """Check the CUDA compiler, outputs and hooks before automatic graph capture."""
+    from .compile import CompileTensorModel
+
+    if (
+        not torch.version.cuda
+        or not supports_automatic_plan(model)
+        or getattr(model, "finetune_config", None) is not None
+        or custom_forward(model, recursive=True)
+    ):
+        return False
+    try:
+        CompileTensorModel._validate_compile_properties(model.readout_fn)
+    except ValueError as error:
+        logging.debug("Keeping eager outputs: %s", error)
+        return False
+    if getattr(model.readout_fn, "compile_backend", "inductor") == "inductor":
+        from torch.utils._triton import has_triton
+
+        return has_triton()
+    return True
 
 
 def prepare(model, *, loss_fn=None):

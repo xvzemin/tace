@@ -28,7 +28,7 @@ jobs:
         working-directory: ${{ runner.temp }}/wheels
         run: |
           wheels=(tace-*.whl)
-          python -m pip install "./${wheels[0]}[dev,spb]" "torch-sim-atomistic==0.6.2"
+          python -m pip install "./${wheels[0]}[dev,spb,torchsim]" "torch-sim-atomistic>=0.7"
       - name: Verify the installed distribution and CPU execution
         run: python -I .github/check_wheel.py
       - name: Test TACE CPU operations and interfaces

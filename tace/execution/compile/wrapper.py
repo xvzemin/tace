@@ -261,6 +261,19 @@ class CompileTensorModel(GraphTensorModel):
                 )
 
 
+def as_compile_tensor_model(model: torch.nn.Module) -> CompileTensorModel:
+    if isinstance(model, CompileTensorModel):
+        return model
+    if hasattr(model, "readout_fn"):
+        wrapped = CompileTensorModel(model.readout_fn)
+        wrapped.reset_fidelity_idx(model.get_fidelity_idx())
+        # The readout is the caller's live module. Keep its individual
+        # training/eval modes (e.g. frozen statistics during fine-tuning).
+        wrapped.training = model.training
+        return wrapped
+    raise TypeError("Graph compilation requires a TensorModel-like model.")
+
+
 class FlatTorchModel(torch.nn.Module):
     def __init__(
         self,

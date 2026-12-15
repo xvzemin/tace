@@ -27,8 +27,9 @@ energy and forces are needed.
 For a multi-fidelity model, set ``fidelity_idx`` on the calculator or pass
 an integer tensor of shape ``(n_systems,)`` in ``state.system_extras["fidelity_idx"]``.
 
-For repeated CUDA calculations, see :ref:`execution-plans`. Set ``optimize=False``
-on ``TACETorchSimCalc`` to compare with the same unplanned model.
+The calculator uses eager EQX operators by default. For repeated CUDA
+calculations, pass ``optimize=True`` to select a supported :ref:`execution plan
+<execution-plans>` or ``enable_compile=True`` to compile predictions.
 
 .. _torchsim-neighbor-lists:
 
@@ -41,6 +42,8 @@ and returns ``(edge_index, system_mapping, unit_shifts)``.
 For repeated MD steps, set ``neighbor_skin=0.5`` (angstroms) on the
 calculator to reuse candidate pairs between searches. Each system uses its
 own cell, and the model receives only edges inside its original cutoff.
+With TorchSim 0.7 or newer, ``pbc`` has shape ``(n_systems, 3)``. Periodic
+and nonperiodic structures can share a batch.
 Use an uncapped neighbor search with this option. Leave it at zero for
 independent structures or custom lists that do not use a distance cutoff.
 See :doc:`neighbor_list` and the

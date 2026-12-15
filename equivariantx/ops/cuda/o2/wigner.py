@@ -2,8 +2,9 @@
 
 import torch
 
-from ...common.wigner import alignment_cuda, packed_wigner, rotation
 from equivariantx.ops.common.quaternion import quaternion_wigner
+
+from ...common.wigner import alignment_cuda, packed_wigner, rotation
 
 
 def packed(module, vectors, method):

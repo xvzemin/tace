@@ -3,23 +3,63 @@
 Acceleration
 ============
 
-Choose the command by what you need to keep: **a training checkpoint** or
-**a compiled model for inference**. Enabling compilation while training
-does not create a deployable package.
+Default execution
+-----------------
+
+EQX is enabled by default. It uses native CUDA kernels when available
+and PyTorch operators on the selected device otherwise. Using EQX does
+not require compiling the model.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 33 13 22 32
+
+   * - Workflow
+     - EQX
+     - Graph compilation
+     - Model optimization
+   * - CUDA training
+     - On
+     - When supported
+     - Automatic, based on the model and training settings
+   * - CPU training
+     - PyTorch
+     - Off
+     - Off
+   * - Inference from weights (Python, ASE, TorchSim, ``tace-eval``)
+     - On
+     - Off
+     - Off
+   * - LAMMPS export, general models
+     - On
+     - AOTI
+     - General ``aoti`` loader
+   * - LAMMPS export, supported FP32 CUDA models
+     - On
+     - AOTI
+     - ``optimized-throughput`` (single rank)
+
+.. important::
+
+   By default, ``tace-export-lammps`` selects the single-rank loader for
+   matching TACE-OAM-7M, TACE-OAM-L and TECE-OAM-RRA-1.0 architectures.
+   It runs one MPI process on one GPU. To split one simulation across
+   :ref:`multiple GPUs <lammps-multiple-gpus>`, export with ``--backend aoti``
+   and run one MPI rank per GPU.
 
 Train with EQX
 --------------
 
-EQX is enabled by default. Start with ``tace-train -cn tace.yaml``.
-TACE selects eligible fusions and CUDA Graphs automatically. To request
-compilation explicitly, use the same YAML:
+Start with ``tace-train -cn tace.yaml``. To disable compilation while keeping
+the same model and operators:
 
 .. code-block:: bash
 
-   TACE_USE_COMPILE=1 tace-train -cn tace.yaml
+   TACE_USE_COMPILE=0 tace-train -cn tace.yaml
 
-Both commands produce the same kind of training checkpoint. When comparing
-epoch times, exclude initial compilation. For long-range energy, force and
+Compiling during training still produces a regular checkpoint, not an
+:ref:`AOTI package <tace-export-tutorial>`. Exclude initial
+compilation when comparing epoch times. For long-range energy, force and
 stress training, see the :doc:`LES recipe <les>`.
 
 .. _eqx-streaming:
@@ -124,11 +164,11 @@ See :doc:`checkpoint` for noncompiled exports.
 Run a simulation
 ----------------
 
-:doc:`ASE <ase>` and :doc:`TorchSim <torchSim>` plan supported CUDA models
-automatically. Pass ``optimize=False`` to either calculator for a baseline.
-For repeated small structures, TACE compares direct evaluation and CUDA
-Graph replay on the current device. Changing the neighbors does not require
-reusing the previous edge list.
+:doc:`ASE <ase>` and :doc:`TorchSim <torchSim>` use eager EQX operators by
+default, including on CUDA. Pass ``enable_compile=True`` to compile predictions
+or ``optimize=True`` to select a specialized CUDA plan. For repeated small
+structures, supported plans compare direct evaluation and CUDA Graph replay
+on the current device.
 
 For a portable TACE checkpoint, keep the training output. For a CUDA
 inference package, see :ref:`tace-export-tutorial`. To request a supported

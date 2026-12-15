@@ -26,7 +26,6 @@ import numpy as np
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-
 TRUE_W = np.array([0.40, 0.08])
 TRUE_J = -2.00
 TRUE_PARAMETERS = np.append(TRUE_W, TRUE_J)

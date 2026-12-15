@@ -5,7 +5,6 @@ from importlib import import_module
 from pathlib import Path
 
 import pytest
-import torch
 
 
 @pytest.fixture
@@ -30,20 +29,3 @@ def subprocess_package_env():
         return {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
 
     return for_packages
-
-
-@pytest.fixture(autouse=True)
-def numerical_state():
-    dtype = torch.get_default_dtype()
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(0)
-        try:
-            yield
-        finally:
-            torch.set_default_dtype(dtype)
-
-
-@pytest.fixture
-def double_precision():
-    torch.set_default_dtype(torch.float64)
-    torch.manual_seed(12)

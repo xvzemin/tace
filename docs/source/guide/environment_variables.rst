@@ -69,11 +69,11 @@ Operator backends and compilation
      - Unset
      - Effect of ``1``
    * - ``TACE_USE_OPTIMIZE``
-     - Automatic on supported NVIDIA GPUs
+     - Automatic for supported CUDA training, off for ASE and TorchSim
      - Allow :ref:`execution planning <execution-plans>`. Set ``0`` to keep the
        configured operators without automatic model fusion.
    * - ``TACE_USE_EQX``
-     - Enabled (CUDA on NVIDIA GPUs, PyTorch on CPU); ``0`` disables EQX
+     - Enabled (native CUDA when available, PyTorch otherwise); ``0`` disables EQX
      - Use EquivariantX for supported convolutions, ACE contractions,
        element-dependent Linear maps, and Cartesian operators.
    * - ``TACE_USE_LUNA``
@@ -89,9 +89,10 @@ Operator backends and compilation
      - Use cuEquivariance for supported convolutions and MACE symmetric
        contractions.
    * - ``TACE_USE_COMPILE``
-     - Automatic for eligible joint training, otherwise eager
+     - Automatic for supported CUDA training, off for ordinary inference
      - Jointly compile training predictions, loss, and parameter gradients;
        compile predictions for evaluation. Independent of operator backends.
+       Set ``0`` to disable compilation or ``1`` to request it explicitly.
        See :doc:`acceleration` for supported training settings.
 
 When multiple backends are explicitly enabled, each operator selects the first supported
@@ -99,14 +100,15 @@ one in **EQX > LunaEquivariance > OEQ > CUEQ** order. Install the dependencies f
 chosen backend. Compilation support depends on the backend and requested
 outputs. For long-range training and its deployment limits, see :doc:`les`.
 
-``enable_acceleration(enable_eqx=True, enable_compile=True)`` and corresponding
-calculator arguments set the relevant flags to ``1``. False arguments leave
-existing flags unchanged unless ``force=True`` is used. The helper controls
-only these six acceleration flags.
+Pass ``enable_compile=True`` to ``load_tace``, ``TACEAseCalc`` or
+``TACETorchSimCalc`` to compile one model. The default ``None`` follows
+``TACE_USE_COMPILE`` and runs eagerly when it is unset.
+``enable_acceleration`` sets process-wide flags. For ``enable_eqx`` and
+``enable_compile``, both ``True`` and ``False`` override the existing flag.
 
 For AOTI deployment, use ``tace-export-eval --backend aoti`` or
-``tace-export-lammps --backend aoti``; these commands enable compilation
-automatically. Set the backend, precision, and fusion options before export.
+``tace-export-lammps``. The latter selects a single-rank throughput package
+when supported. Use ``--backend aoti`` for MPI. See :doc:`lammps`.
 Changing variables when loading a ``.pt2`` package does not rebuild its graph.
 The nvalchemi toolkit wrapper disables in-process compilation and loads AOTI
 packages for compiled deployment; see :doc:`nvalchemi`.

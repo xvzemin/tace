@@ -1,13 +1,13 @@
 """Indexed feature sums and their transposes."""
 
 import torch
-from ..precision import validate_uniform
 
 from ...utils.outputs import (
     gather_sum_output,
     grouped_permute_output,
     indexed_sum_output,
 )
+from ..precision import validate_uniform
 
 
 @torch.library.custom_op("eqx::gather_sum", mutates_args=(), device_types="cuda")

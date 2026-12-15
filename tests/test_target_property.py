@@ -2277,7 +2277,7 @@ def test_native_les_model_training_and_reload(
     """The ordinary E/F/S path trains all latent heads without the LES package."""
     import sys
 
-    from tace.execution.compile.aot import _frozen_graph_model, as_joint_export_model
+    from tace.execution.compile.aot import _frozen_graph_model, as_compile_tensor_model
     from tace.execution.compile.wrapper import FlatTorchModel
     from tace.models.les import LES_INPUTS, LatentMultipoleEwald
 
@@ -2391,7 +2391,7 @@ def test_native_les_model_training_and_reload(
         )
     with pytest.raises(ValueError, match="Frozen AOTI export does not support LES"):
         _frozen_graph_model(model)
-    joint = as_joint_export_model(model, batch)
+    joint = as_compile_tensor_model(model)
     prepared = joint.prepare_property_data(batch)
     keys = joint._input_keys(prepared)
     assert set(LES_INPUTS).issubset(keys) and "total_charge" in keys

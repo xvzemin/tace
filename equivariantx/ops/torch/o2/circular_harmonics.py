@@ -3,8 +3,8 @@
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 
-from ... import config
 from ....utils.autograd import nested_forward_ad
+from ... import config
 
 
 def reference(vectors, mmax):

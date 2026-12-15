@@ -307,10 +307,10 @@ def validate_training_model(step, model, objective, data):
     if not saved or "contract" not in saved:
         reason = (saved or {}).get("unsupported", "missing host contract; re-export")
         raise ValueError(f"Cannot verify joint training model: {reason}")
-    from tace.execution.compile.aot import as_joint_export_model
     from tace.execution.compile.joint import trace_joint_training
+    from tace.execution.compile.wrapper import as_compile_tensor_model
 
-    adapter = as_joint_export_model(model, data)
+    adapter = as_compile_tensor_model(model)
     try:
         if getattr(step, "replay_bucket", None) is not None:
             from ..compile.training import _bucket_trace

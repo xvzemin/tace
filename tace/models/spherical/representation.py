@@ -616,7 +616,8 @@ class NodeRepresentation(torch.nn.Module):
             packed = None if producer is None else producer(self, graph)
             return packed, packed
         if getattr(self, "use_packed_wigner", False) and (
-            not self.use_so2 or graph.edge_vector.is_cuda
+            not self.use_so2
+            or (graph.edge_vector.is_cuda and eqx_backend("conv") == "cuda")
         ):
             packed = self.o2_angular_basis.forward_packed(graph.edge_vector)
             return packed, packed

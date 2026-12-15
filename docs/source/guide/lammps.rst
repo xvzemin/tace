@@ -69,13 +69,19 @@ and the `example build script <https://github.com/xvzemin/tace/blob/main/example
 Check a single configuration
 ----------------------------
 
-From the **TACE repository root**, export an eager ML-IAP loader next to the
+From the **TACE repository root**, export an ML-IAP loader next to the
 `bundled periodic H/C/N cell <https://github.com/xvzemin/tace/tree/main/examples/lammps/md-cof>`__:
 
 .. code-block:: bash
 
    cd examples/lammps/md-cof
-   tace-export-lammps -m TACE-OAM-7M --backend mliap --device cuda -o model-lammps.pt
+   tace-export-lammps -m TACE-OAM-7M --device cuda -o model-lammps.pt
+
+The default ``--backend auto`` enables EQX and AOTInductor (PyTorch **2.13+**).
+On CUDA, matching FP32 models such as TACE-OAM-7M, TACE-OAM-L and
+TECE-OAM-RRA-1.0 use ``optimized-throughput`` for **one MPI rank**.
+Other models use ``aoti``. The export log shows the selected backend.
+Pass the loader (``.pt``) to LAMMPS, not the compiled graph (``.pt2``).
 
 Save the following as ``in.check`` in the same directory:
 
@@ -113,11 +119,11 @@ Once this passes, adapt the supplied ``in.lmp`` for dynamics. Its original
 input includes a minimization and **two million MD steps**; change the
 model filename and run length before submitting it.
 
-Compiled inference
-------------------
+Choose a backend
+----------------
 
-Use PyTorch **2.13+** and export **both** files on a machine with a software
-stack and GPU architecture compatible with the deployment nodes:
+Export on a machine with a software stack and GPU architecture compatible
+with the deployment nodes. For the general compiled loader, including MPI:
 
 .. code-block:: bash
 
@@ -125,14 +131,22 @@ stack and GPU architecture compatible with the deployment nodes:
      --aoti-package model-aoti.pt2 -o model-aoti-lammps.pt
 
 Change the filename in ``pair_style`` to ``model-aoti-lammps.pt`` and repeat
-the same check. LAMMPS reads the **loader** (``.pt``), not the raw ``.pt2``;
-the compiled package must be accessible to it. LAMMPS supplies the neighbor
-list for either loader.
+the same check. The loader embeds the compiled graph. Use ``--backend mliap``
+for eager execution without AOTInductor, or ``--backend optimized`` for
+capacity-oriented single-rank execution on supported models.
+
+.. _lammps-multiple-gpus:
 
 Multiple GPUs
 -------------
 
-Use one MPI rank per GPU and a CUDA-aware MPI build. For two GPUs visible
+An MPI rank is one process in the simulation. The ``optimized`` and
+``optimized-throughput`` loaders require exactly one rank and use one GPU.
+Making more GPUs visible does not distribute the model.
+
+To split a simulation across GPUs, export the same weights with
+``--backend aoti`` or ``--backend mliap`` and point ``pair_style`` to the new
+loader. Use a CUDA-aware MPI build and one rank per GPU. For two GPUs
 on one node:
 
 .. code-block:: bash
@@ -143,9 +157,7 @@ For multiple nodes, use the scheduler's MPI launcher, make the loader and its
 dependencies available to each rank, and set the GPU count per node according
 to the `Kokkos launch guide <https://docs.lammps.org/Speed_kokkos.html>`__.
 For supported regional distributed models, ``--backend regional-mpi``
-exports a dedicated ML-IAP loader. The FP32 ``optimized`` (capacity)
-and ``optimized-throughput`` loaders are **single-rank**, not MPI
-replacements. See :ref:`execution-plans`.
+exports a dedicated ML-IAP loader. See :ref:`execution-plans`.
 
 .. dropdown:: Check MPI exchange with only one GPU
 

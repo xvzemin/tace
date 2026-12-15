@@ -1900,9 +1900,12 @@ def test_ase_mixed_precision_calculators(precision_model, tmp_path):
         atoms.calc = calculator
         results.append((atoms.get_potential_energy(), atoms.get_forces()))
         assert torch.get_default_dtype() == default_dtype
-    for actual, expected in zip(results, results[::-1]):
-        for a, b in zip(actual, expected):
-            np.testing.assert_array_equal(a, b)
+    for index, (energy, forces) in enumerate(results[:2]):
+        reference_energy, reference_forces = results[-1 - index]
+        assert energy == reference_energy
+        # CUDA FP32 force adjoints accumulate in parallel.
+        atol = 1e-11 if device.type == "cuda" and index == 0 else 0
+        np.testing.assert_allclose(forces, reference_forces, atol=atol, rtol=0)
     for a, b in zip(results[0], results[1]):
         np.testing.assert_allclose(a, b, atol=5e-6, rtol=5e-6)
 
@@ -2924,7 +2927,12 @@ def test_local_model_dispatch(foundation_model, tmp_path, monkeypatch, suffix):
     assert aoti.call_count == (suffix == ".pt2")
     if suffix == ".ckpt":
         checkpoint.assert_called_once_with(
-            path, map_location=device, strict=True, use_ema=False, dtype=None
+            path,
+            map_location=device,
+            strict=True,
+            use_ema=False,
+            dtype=None,
+            enable_compile=None,
         )
     elif suffix == ".pt2":
         aoti.assert_called_once_with(path, device)
