@@ -9,6 +9,8 @@ from typing import Callable, Dict, List, Tuple, Union
 import torch
 from e3nn import o3
 
+from equivariantx.utils import undirected_edge_pairs
+from tace.dataset.quantity import DIRECT_PROPERTIES, PROPERTIES
 from tace.utils.torch_scatter import scatter_sum
 
 to_irrep = {
@@ -19,16 +21,22 @@ to_irrep = {
     "direct_virials": ["0e", "2e"],
     "direct_dipole": ["1o"],
     "direct_polarizability": ["0e", "2e"],
-    "direct_diagonal_hessian": ["0e", "2e"],
+    "direct_hessian": ["0e", "1o", "2e"],
     "abs_final_collinear_magmoms": ["0e"],  # TODO, check
 }
 
 
-def get_target_irreps(target_property: List[str]) -> o3.Irreps:
+def get_target_irreps(
+    target_property: List[str], parity: bool | None = None
+) -> List[str]:
+    """Return node targets, including physical output irreps for automatic parity."""
     target_irreps: List[str] = ["0e"]
     for p in target_property:
         target_irreps.extend(to_irrep.get(p, []))
-    # return o3.Irreps(list(set(target_irreps)))
+        if parity is None and p in DIRECT_PROPERTIES:
+            target_irreps.extend(
+                str(ir) for _, ir in o3.Irreps(PROPERTIES[p]["irreps"])
+            )
     return list(set(target_irreps))
 
 
@@ -178,188 +186,6 @@ def stress_from_virials(
     return torch.where(valid[:, None, None], stress, torch.zeros_like(stress))
 
 
-def compute_hessians_vmap(
-    forces: torch.Tensor,
-    positions: torch.Tensor,
-) -> torch.Tensor:
-    forces_flatten = forces.view(-1)
-    num_elements = forces_flatten.shape[0]
-
-    def get_vjp(v):
-        return torch.autograd.grad(
-            -1 * forces_flatten,
-            positions,
-            v,
-            retain_graph=True,
-            create_graph=False,
-            allow_unused=False,
-        )
-
-    I_N = torch.eye(num_elements).to(forces.device)
-    try:
-        chunk_size = 1 if num_elements < 64 else 16
-        gradient = torch.vmap(get_vjp, in_dims=0, out_dims=0, chunk_size=chunk_size)(
-            I_N
-        )[0]
-    except RuntimeError:
-        gradient = compute_hessians_loop(forces, positions)
-    if gradient is None:
-        return torch.zeros((positions.shape[0], forces.shape[0], 3, 3))
-    return gradient
-
-
-def compute_hessians_loop(
-    forces: torch.Tensor,
-    positions: torch.Tensor,
-) -> torch.Tensor:
-    hessian = []
-    for grad_elem in forces.view(-1):
-        hess_row = torch.autograd.grad(
-            outputs=[-1 * grad_elem],
-            inputs=[positions],
-            grad_outputs=torch.ones_like(grad_elem),
-            retain_graph=True,
-            create_graph=False,
-            allow_unused=False,
-        )[0]
-        hess_row = hess_row.detach()  # this makes it very slow? but needs less memory
-        if hess_row is None:
-            hessian.append(torch.zeros_like(positions))
-        else:
-            hessian.append(hess_row)
-    hessian = torch.stack(hessian)
-    return hessian
-
-
-def sample_force_components(
-    n_atoms: int,
-    num_samples: int,
-    device: torch.device,
-) -> torch.Tensor:
-    k = min(num_samples, n_atoms)
-    atom_idx = torch.randperm(n_atoms, device=device)[:k]
-    xyz_idx = torch.randint(0, 3, (k,), device=device)
-    return torch.stack([atom_idx, xyz_idx], dim=1)
-
-
-def build_grad_outputs(
-    samples_per_graph: List[torch.Tensor],
-    ptr: torch.Tensor,
-    total_atoms: int,
-    device: torch.device,
-) -> torch.Tensor:
-
-    all_samples = []
-
-    # Convert local atom indices to global (batch-fidelity_idx) indices
-    for graph_id, samples in enumerate(samples_per_graph):
-        offset = ptr[graph_id]
-        s = samples.clone()
-        s[:, 0] += offset  # local -> global atom index
-        all_samples.append(s)
-
-    all_samples = torch.cat(all_samples, dim=0)  # 1D, effective global atoms
-    K_total = all_samples.shape[0]
-
-    grad_outputs = torch.zeros(
-        (K_total, total_atoms, 3),
-        device=device,
-        dtype=all_samples.dtype,
-    )  # TODO, dtype may have bug
-
-    grad_outputs[
-        torch.arange(K_total, device=device),
-        all_samples[:, 0],
-        all_samples[:, 1],
-    ] = 1.0
-
-    return grad_outputs
-
-
-def compute_force_jacobian(
-    forces: torch.Tensor,
-    positions: torch.Tensor,
-    grad_outputs: torch.Tensor,
-    create_graph: bool = True,
-) -> torch.Tensor:
-    def single_grad(go):
-        return torch.autograd.grad(
-            outputs=forces,
-            inputs=positions,
-            grad_outputs=go,
-            retain_graph=True,
-            create_graph=create_graph,
-        )[0]
-
-    return torch.vmap(single_grad)(grad_outputs)
-
-
-def split_jacobian_per_graph(
-    jac: torch.Tensor,
-    samples_per_graph: List[torch.Tensor],
-    ptr: torch.Tensor,
-) -> List[torch.Tensor]:
-    jacs_per_graph = []
-    row_offset = 0
-
-    for graph_id, samples in enumerate(samples_per_graph):
-        k_g = samples.shape[0]
-        start, end = ptr[graph_id], ptr[graph_id + 1]
-
-        jac_graph = jac[row_offset : row_offset + k_g, start:end, :]
-        jacs_per_graph.append(jac_graph)
-
-        row_offset += k_g
-
-    return jacs_per_graph
-
-
-def sample_force_jacobian(
-    forces: torch.Tensor,
-    positions: torch.Tensor,
-    ptr: torch.Tensor,
-    num_samples: int = 2,
-    create_graph: bool = True,
-) -> Tuple[List[torch.Tensor], List[torch.Tensor]]:
-
-    device = forces.device
-    num_graphs = ptr.numel() - 1
-    total_atoms = forces.shape[0]
-
-    samples_per_graph = []
-    for g in range(num_graphs):
-        n_atoms = (ptr[g + 1] - ptr[g]).item()
-        samples = sample_force_components(
-            n_atoms=n_atoms,
-            num_samples=num_samples,
-            device=device,
-        )  # [num_samples, 2]
-        samples_per_graph.append(samples)
-
-    grad_outputs = build_grad_outputs(
-        samples_per_graph=samples_per_graph,
-        ptr=ptr,
-        total_atoms=total_atoms,
-        device=device,
-    )
-
-    jac = compute_force_jacobian(
-        forces=forces,
-        positions=positions,
-        grad_outputs=grad_outputs,
-        create_graph=create_graph,
-    )
-
-    # 4. Split back per graph
-    jacs_per_graph = split_jacobian_per_graph(
-        jac=jac,
-        samples_per_graph=samples_per_graph,
-        ptr=ptr,
-    )
-
-    return jacs_per_graph, samples_per_graph
-
-
 def replace_module_recursively(
     model: torch.nn.Module,
     target_cls: type,
@@ -379,3 +205,12 @@ def repr_without(module: torch.nn.Module, *names: str) -> str:
         name: child for name, child in module._modules.items() if name not in names
     }
     return torch.nn.Module.__repr__(visible)
+
+
+def prepare_edge_pairs(data):
+    """Populate the reciprocal edge map before tracing the model."""
+    if "edge_pair_rows" not in data:
+        pairs = undirected_edge_pairs(
+            data["edge_index"], data["edge_shifts"], num_nodes=data["positions"].size(0)
+        )
+        data["edge_pair_rows"], data["edge_pair_inverse"] = pairs

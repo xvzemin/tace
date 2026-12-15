@@ -9,11 +9,13 @@ from pathlib import Path
 
 import torch
 
+from tace.execution.compile import export_lammps_aotinductor
 from tace.lightning import load_tace
-from tace.models.compile import export_lammps_aotinductor
 from tace.utils.env import enable_acceleration
 
-ALLOWED_BACKEND = ["mliap", "aoti"]
+SINGLE_RANK_BACKENDS = ("optimized", "optimized-throughput")
+REGIONAL_MPI = "regional-mpi"
+ALLOWED_BACKEND = ["mliap", "aoti", REGIONAL_MPI, *SINGLE_RANK_BACKENDS]
 
 
 def parse_args():
@@ -29,6 +31,9 @@ def parse_args():
         help="Model file or registered foundation model name",
     )
     parser.add_argument("-o", "--output", type=str, default=None, help="Output path")
+    parser.add_argument(
+        "--conv-weights", help="Frozen radial weights: spline, sample, or a YAML file"
+    )
     parser.add_argument(
         "--backend",
         type=str,
@@ -83,7 +88,16 @@ def main():
         datefmt="%H:%M:%S",
         force=True,
     )
-    if args.backend == "aoti":
+    if args.backend == REGIONAL_MPI and args.aoti_package is not None:
+        raise ValueError(
+            "The regional MPI loader is eager and does not produce a .pt2 package."
+        )
+    if args.backend in SINGLE_RANK_BACKENDS:
+        if torch.device(args.device).type != "cuda" or args.dtype == "float64":
+            raise ValueError("The single-rank TACE package requires FP32 on CUDA.")
+        args.dtype = "float32"
+        enable_acceleration(enable_eqx=True, enable_compile=True, force=True)
+    elif args.backend == "aoti":
         enable_acceleration(enable_compile=True)
     model = load_tace(
         args.model,
@@ -96,6 +110,31 @@ def main():
     model.eval()
     for param in model.parameters():
         param.requires_grad = False
+    if args.conv_weights is not None:
+        from tace.models.conv_weights import prepare_conv_weights
+
+        prepare_conv_weights(model, args.conv_weights)
+
+    if args.backend == REGIONAL_MPI:
+        from tace.execution.inference.lammps import export_distributed
+
+        path = export_distributed(
+            model, args.output or f"{args.model}-{REGIONAL_MPI}.pt"
+        )
+        print(f"[Done] Distributed TACE ML-IAP loader saved to: {path}")
+        return
+
+    if args.backend in SINGLE_RANK_BACKENDS:
+        from tace.execution.inference.lammps import export
+
+        path = export(
+            model,
+            args.output or f"{args.model}-{args.backend}.pt",
+            capacity=args.backend == "optimized",
+            aoti_package=args.aoti_package,
+        )
+        print(f"[Done] Single-rank TACE ML-IAP loader saved to: {path}")
+        return
 
     try:
         from tace.interface.lammps import TACEAOTILammpsCalc, TACELammpsCalc

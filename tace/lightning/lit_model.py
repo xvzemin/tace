@@ -5,6 +5,7 @@
 
 import copy
 import importlib
+import inspect
 import logging
 from collections import Counter
 from collections.abc import Mapping
@@ -17,20 +18,29 @@ import torch.distributed as dist
 from omegaconf import OmegaConf
 from torchmetrics import MetricCollection
 
-from tace.dataset.quantity import get_embedding_property, get_target_property
+from tace.dataset.quantity import get_target_property
 from tace.foundations import resolve_model_path
+from tace.foundations.u_shift import shift_energy_labels
 from tace.models.adapter import TensorModel
-from tace.utils._global import DEVICE, DTYPE
-from tace.utils.env import get_tace_apply_u_shift, get_tace_use_dens, set_tf32
+from tace.utils.env import (
+    DEVICE,
+    DTYPE,
+    get_tace_use_dens,
+    set_tf32,
+)
 from tace.utils.loss.uncertainty import UncertaintyLoss
 from tace.utils.metrics import build_metrics, update_metrics
-from tace.utils.utils import torch_default_dtype
+from tace.utils.precision import (
+    configure_model_precision,
+    resolve_precision,
+    torch_default_dtype,
+)
 
 from ..utils.loss.dens import add_gaussian_noise_to_position
-from .lora import to_lora_model
+from .finetune import apply_finetune, merge_finetune
 from .loss_skip import LossSkipController
+from .optimizer import clip_gradient_norm, get_optimizer_param_groups
 from .torch_model import create_model
-from .u_shift import apply_u_shift
 
 
 def get_class_from_cfg(cfg):
@@ -63,11 +73,14 @@ class LightningWrapperModel(L.LightningModule):
     ):
         super().__init__()
         cfg = copy.deepcopy(cfg)
-        self.save_hyperparameters(ignore=["model"])
         self.cfg = cfg
         self.statistics = statistics
-        self.model = to_lora_model(cfg.get("finetune", {}), model)
-        # self.normalizers = copy.deepcopy(self.model.readout_fn.normalizers)
+        self.model = model
+        if cfg.get("finetune") or cfg.get("finetune_from_model"):
+            apply_finetune(model, cfg.get("finetune"))
+        if hasattr(model, "finetune_config"):
+            cfg["finetune"] = model.finetune_config
+        self.save_hyperparameters(ignore=["model"])
 
         # === Loss ===
         loss_cls, loss_cfg = get_class_from_cfg(cfg["loss"])
@@ -102,7 +115,6 @@ class LightningWrapperModel(L.LightningModule):
                 self._create_metrics(f"test_{i}")
 
         # === Misc ===
-        self.force_dtype = DTYPE[cfg.get("dataset", {}).get("force_dtype", None)]
         self.no_valid_set = cfg.get("dataset", {}).get("no_valid_set", False)
 
         self.skip_controller = None
@@ -116,71 +128,43 @@ class LightningWrapperModel(L.LightningModule):
                 skip_large=cfg["misc"]["LossSkipController"].get("skip_large", True),
             )
 
-        # from tace.utils.optimizer.hybrid_muon import get_adam_route, get_effective_shape, get_matrix_view_shape
-        # for name, param in model.named_parameters():
-        #     route = get_adam_route(name)
-        #     eff_shape = get_effective_shape(param.shape)
-        #     if route == "muon":
-        #         mat_view = get_matrix_view_shape(eff_shape, muon_mode="slice")
-        #         logging.info(f"{name:40s} shape={str(param.shape):15s} -> Muon {mat_view}")
-        #     else:
-        #         logging.info(f"{name:40s} shape={str(param.shape):15s} -> {route}")
-        # import sys
-        # sys.exit()
-
     def _create_metrics(self, prefix):
         metric_collection = MetricCollection(build_metrics(prefix, self.loss_property))
         setattr(self, f"{prefix}_metrics", metric_collection)
 
     def _process_batch(self, batch):
-        output = self.model(batch)  # normalized predict value
-
-        # # # normalize label value
-        # with torch.no_grad():
-        #     normalizerd_batch = copy.copy(batch)
-        #     for k, v in self.normalizers.items():
-        #         if k == 'energy':
-        #             normalizerd_batch[k] = v.norm(normalizerd_batch[k] - output['e_base_graph'].detach())
-        #         else:
-        #             normalizerd_batch[k] = v.norm(normalizerd_batch[k])
-        # loss = self.loss_fn(output, normalizerd_batch)
+        if self.training and hasattr(self.model, "forward_loss"):
+            return self.model.forward_loss(batch, self.loss_fn)
+        batch = self.model.prepare_property_data(batch)
+        output = self.model(batch)
         loss = self.loss_fn(output, batch)
         return output, loss
 
-    # def on_before_optimizer_step(self, optimizer):
+    def backward(self, loss, *args, **kwargs):
+        """Accumulate parameter gradients without differentiating input labels."""
+        if not isinstance(
+            getattr(self._trainer, "model", None),
+            torch.nn.parallel.DistributedDataParallel,
+        ):
+            kwargs.setdefault(
+                "inputs", tuple(p for p in self.parameters() if p.requires_grad)
+            )
+        super().backward(loss, *args, **kwargs)
 
     def _shared_step(self, batch, batch_idx, prefix):
 
         with torch.no_grad():
-            if get_tace_apply_u_shift() == "1":
-                batch["energy"] = apply_u_shift(batch, batch["energy"])
+            batch = shift_energy_labels(batch)
 
-            if get_tace_use_dens() == "1":
-                batch = add_gaussian_noise_to_position(batch)
+            if prefix == "train" and get_tace_use_dens() == "1":
+                batch = add_gaussian_noise_to_position(copy.copy(batch))
 
-        if "forces" in batch:
-            batch["direct_forces"] = batch["forces"]
-            batch["direct_forces_weight"] = batch["forces_weight"]
-        if "stress" in batch:
-            batch["direct_stress"] = batch["stress"]
-            batch["direct_stress_weight"] = batch["stress_weight"]
-            if "stress_mask" in batch:
-                batch["direct_stress_mask"] = batch["stress_mask"]
-
-        if self.force_dtype is not None:
-            batch = batch.apply(
-                lambda x: x.to(self.force_dtype) if x.is_floating_point() else x
-            )
-
-        # always use normalized value to caculate loss
         output, loss = self._process_batch(batch)
 
         if prefix == "train" and self.skip_controller is not None:
             skip, reason_code, threshold = self.skip_controller.check(
                 loss, self.global_step
             )
-            # if self.global_step % 5000 == 0:
-            #     self.skip_controller.log_status(self.global_step)
             if skip:
                 if (not dist.is_initialized()) or dist.get_rank() == 0:
                     if reason_code == 1:
@@ -202,7 +186,8 @@ class LightningWrapperModel(L.LightningModule):
 
                 for p in self.parameters():
                     if p.grad is not None:
-                        p.grad.detach_()
+                        if p.grad.requires_grad:
+                            p.grad = p.grad.detach()
                         p.grad.zero_()
 
                 for p in self.parameters():
@@ -218,7 +203,7 @@ class LightningWrapperModel(L.LightningModule):
             f"{prefix}/loss",
             loss.detach(),
             prog_bar=(prefix == "train"),
-            batch_size=len(batch),
+            batch_size=batch["ptr"].numel() - 1,
             on_step=(prefix == "train"),
             on_epoch=True,
             logger=True,
@@ -236,16 +221,6 @@ class LightningWrapperModel(L.LightningModule):
             )
 
         metrics = getattr(self, f"{prefix}_metrics")
-        # with torch.no_grad():
-        #     unnormalizerd_output = copy.copy(output)
-        #     if self.model.training:
-        #         for k, v in self.normalizers.items():
-        #             unnormalizerd_output[k] = v.denorm(unnormalizerd_output[k])
-        #         if unnormalizerd_output['e_base_graph'] is not None:
-        #             unnormalizerd_output['energy'] += unnormalizerd_output['e_base_graph']
-        #         update_metrics(metrics, prefix, unnormalizerd_output, batch, self.loss_property)
-        #     else:
-        #         update_metrics(metrics, prefix, output, batch, self.loss_property)
         with torch.no_grad():
             update_metrics(metrics, prefix, output, batch, self.loss_property)
         return loss
@@ -253,6 +228,25 @@ class LightningWrapperModel(L.LightningModule):
     def training_step(self, batch, batch_idx):
         loss = self._shared_step(batch, batch_idx, "train")
         return loss
+
+    def configure_gradient_clipping(
+        self, optimizer, gradient_clip_val=None, gradient_clip_algorithm=None
+    ):
+        """Keep global norm clipping finite for large coordinate-loss gradients."""
+        if (
+            gradient_clip_algorithm in (None, "norm")
+            and gradient_clip_val is not None
+            and gradient_clip_val > 0
+        ):
+            clip_gradient_norm(
+                (p for group in optimizer.param_groups for p in group["params"]),
+                gradient_clip_val,
+                return_norm=False,
+            )
+        else:
+            super().configure_gradient_clipping(
+                optimizer, gradient_clip_val, gradient_clip_algorithm
+            )
 
     def validation_step(self, batch, batch_idx):
         with torch.enable_grad():
@@ -305,11 +299,13 @@ class LightningWrapperModel(L.LightningModule):
                         f"{k}: weight(log_sigma)|{0.5 * torch.exp(-v).item():.3f}({v.item():.3f})"
                     )
 
-    def on_train_epoch_start(self):
-        dataloader = self.trainer.train_dataloader
-        sampler = dataloader.sampler
-        if hasattr(sampler, "step_epoch"):
-            sampler.step_epoch(self.current_epoch)
+    def configure_callbacks(self):
+        sampler_options = self.cfg.get("dataset", {}).get("epoch_sampler") or {}
+        if sampler_options.get("epoch_size") is not None:
+            from tace.utils.callbacks import EpochSamplerCallback
+
+            return [EpochSamplerCallback()]
+        return []
 
     def on_validation_epoch_end(self):
         self.on_epoch_end("val")
@@ -332,6 +328,9 @@ class LightningWrapperModel(L.LightningModule):
             logging.info("═" * 50 + "\n")
 
     def on_fit_start(self):
+        from tace.execution.training.policy import log_training_backend
+
+        log_training_backend(self.model, self.trainer)
         if hasattr(self, "ema") and self.ema is not None:
             self.ema.to(self.device)
         if isinstance(self.loss_fn, UncertaintyLoss):
@@ -342,115 +341,67 @@ class LightningWrapperModel(L.LightningModule):
                         f"{k}: weight(log_sigma)|{0.5 * torch.exp(-v).item():.3f}({v.item():.3f})"
                     )
 
-    # # Used for check unused params
-    # def on_after_backward(self):
-
-    #     for name, p in self.named_parameters():
-    #         if not p.requires_grad:
-    #             continue
-    #         if p.grad is None:
-    #             logging.warning(f"[NO_GRAD] {name}")
-    #         else:
-    #             grad_norm = p.grad.norm().item()
-    #             if grad_norm == 0:
-    #                 logging.warning(f"[ZERO_GRAD] {name}")
-
     def setup(self, stage: Union[str, None] = None):
         if self.trainer.world_size > 1:
             self.sync_dist = True
         else:
             self.sync_dist = False
-        # if self.ema is not None:
-        #     self.ema.to(self.device)
 
-    # def on_load_checkpoint(self, checkpoint):
-    #     for opt_state in checkpoint["optimizer_states"]:
-    #         for group in opt_state["param_groups"]:
-    #             print(group["weight_decay"])
-    #             if group["weight_decay"] != 0.0:
-    #                 group["weight_decay"] = 1e-8
+    def update_spectral_state(self, optimizer, args, kwargs):
+        """Advance spectral vectors after the complete optimizer update."""
+        from tace.models.sigma_reparam import update_sigma_reparam
 
-    def configure_optimizers(self):
+        update_sigma_reparam(self.model)
+
+    def configure_optimizers(self, *, shard_muon: bool = False):
+        """Build the optimizer and attach its scheduler after optional sharding."""
+        from tace.utils.optimizer import HybridMuonOptimizer
 
         optimizer_cfg = copy.deepcopy(self.cfg["optimizer"])
 
         optimizer_target = optimizer_cfg.pop("_target_")
-        weight_decay = float(optimizer_cfg.pop("weight_decay", 0.0))
 
         optimizer_cfg.pop("extra", None)
         optimizer_cfg.pop("params", None)
-
-        decay_params = []
-        no_decay_params = []
-        no_decay_names = []
-
-        all_named_params = []
-
-        for module_name, module in self.named_modules():
-            for param_name, param in module.named_parameters(recurse=False):
-                if not param.requires_grad:
-                    continue
-
-                full_name = f"{module_name}.{param_name}" if module_name else param_name
-                all_named_params.append((full_name, param))
-
-                if (
-                    param_name.endswith("bias")
-                    or "_readout" in full_name
-                    or "_readouts" in full_name
-                    or ".node_embedding." in full_name
-                    or ".source_embedding." in full_name
-                    or ".target_embedding." in full_name
-                    or ".uie." in full_name
-                    or ".uee." in full_name
-                    or ".embedding." in full_name
-                    or ".router." in full_name
-                    or ".radial_basis" in full_name
-                    or isinstance(module, torch.nn.LayerNorm)
-                    or isinstance(module, torch.nn.RMSNorm)
-                    or isinstance(module, torch.nn.Embedding)
-                ):
-                    no_decay_params.append(param)
-                    no_decay_names.append(full_name)
-                else:
-                    decay_params.append(param)
-
-        if weight_decay > 0 and len(no_decay_names) > 0:
-            logging.debug("Parameters excluded from weight decay:")
-            for name in no_decay_names:
-                logging.debug(f"  {name}")
-        else:
-            logging.debug("All parameters use same weight decay")
-
-        decay_ids = set(map(id, decay_params))
-        no_decay_ids = set(map(id, no_decay_params))
-        overlap = decay_ids.intersection(no_decay_ids)
-        if len(overlap) > 0:
-            raise RuntimeError(
-                "Some parameters appear in both decay and no_decay groups"
-            )
-
-        param_groups = [
-            {"params": decay_params, "weight_decay": weight_decay},
-            {"params": no_decay_params, "weight_decay": 0.0},
-        ]
 
         module_path, class_name = optimizer_target.rsplit(".", 1)
         module = importlib.import_module(module_path)
         OptimizerClass = getattr(module, class_name)
 
-        if optimizer_target == "tace.utils.optimizer.HybridMuonOptimizer":
+        hybrid_muon = inspect.isclass(OptimizerClass) and issubclass(
+            OptimizerClass, HybridMuonOptimizer
+        )
+        default_weight_decay = (
+            inspect.signature(OptimizerClass).parameters["weight_decay"].default
+            if hybrid_muon
+            else 0.0
+        )
+        weight_decay = float(optimizer_cfg.pop("weight_decay", default_weight_decay))
+        param_groups = get_optimizer_param_groups(
+            self,
+            weight_decay,
+            use_muon=hybrid_muon,
+            muon_mode=optimizer_cfg.get("muon_mode", "slice"),
+        )
+        if hybrid_muon:
             optimizer = OptimizerClass(
                 params=param_groups,
-                named_parameters=all_named_params,
+                named_parameters=[
+                    (name, p) for name, p in self.named_parameters() if p.requires_grad
+                ],
                 **optimizer_cfg,
             )
+            if shard_muon:
+                optimizer = optimizer.shard()
         else:
             optimizer = OptimizerClass(
                 params=param_groups,
                 **optimizer_cfg,
             )
+        from tace.models.sigma_reparam import SigmaReparam
 
+        if any(isinstance(layer, SigmaReparam) for layer in self.model.modules()):
+            optimizer.register_step_post_hook(self.update_spectral_state)
         if "scheduler" not in self.cfg:
             return {"optimizer": optimizer}
 
@@ -505,45 +456,89 @@ class LightningWrapperModel(L.LightningModule):
     ) -> Any:
 
         checkpoint = torch.load(
-            ckpt_path, map_location=map_location, weights_only=False
+            ckpt_path,
+            map_location=map_location,
+            weights_only=False,
         )
-        checkpoint_dtype = _dominant_floating_dtype(
-            value
-            for name, value in checkpoint["state_dict"].items()
-            if name.startswith("model.")
-        )
-        model_dtype = dtype or checkpoint_dtype
         cfg = checkpoint["hyper_parameters"]["cfg"]
+        checkpoint_dtype = getattr(torch, cfg["dtype"]["model"])
+        model_dtype = dtype or checkpoint_dtype
         target_property = get_target_property(cfg)
-        embedding_property = get_embedding_property(cfg)
         statistics = checkpoint["hyper_parameters"]["statistics"]
-        with torch_default_dtype(model_dtype):
-            model = create_model(
-                cfg["model"]["config"],
-                statistics,
-                target_property,
-                embedding_property,
-            )
-            model = to_lora_model(cfg.get("finetune", {}), model)
         state_dict = {
             k[len("model.") :]: v
             for k, v in checkpoint["state_dict"].items()
             if k.startswith("model.")
         }
-        # === EMA ===
-        if bool(use_ema) and "ema_state_dict" in checkpoint:
-            ema_params = checkpoint["ema_state_dict"]["shadow_params"]
-            for idx, (name, _) in enumerate(model.named_parameters()):
-                state_dict[name] = ema_params[idx]
-
+        with torch_default_dtype(model_dtype):
+            model = create_model(
+                saved_radial_config(cfg["model"]["config"], state_dict),
+                statistics,
+                target_property,
+                embedding_property=None,
+                state_dict=state_dict,
+            )
+            if cfg.get("finetune"):
+                apply_finetune(model, cfg["finetune"])
         _load_model_state_dict(
             model,
             state_dict,
             strict=strict,
             rebuild_constants=model_dtype != checkpoint_dtype,
         )
+        if bool(use_ema) and "ema_state_dict" in checkpoint:
+            ema_params = checkpoint["ema_state_dict"]["shadow_params"]
+            parameters = set(dict(model.named_parameters()))
+            from tace.models.linear import IrrepLinear
 
-        return model.to(device=map_location, dtype=model_dtype)
+            parameters.update(
+                f"{name}.weight" if name else "weight"
+                for name, module in model.named_modules()
+                if isinstance(module, IrrepLinear) and module.internal_weights
+            )
+            # Use checkpoint order before splitting legacy O(3) matrices.
+            ema_state = dict(state_dict)
+            names = (name for name in state_dict if name in parameters)
+            for name, value in zip(names, ema_params, strict=True):
+                if state_dict[name].shape != value.shape:
+                    raise ValueError(f"EMA parameter shape mismatch for {name}")
+                ema_state[name] = value
+            _load_model_state_dict(
+                model,
+                ema_state,
+                strict=strict,
+                rebuild_constants=model_dtype != checkpoint_dtype,
+            )
+
+            from tace.models.sigma_reparam import SigmaReparam, update_sigma_reparam
+
+            update_sigma_reparam(model, SigmaReparam.initial_iterations)
+
+        return configure_model_precision(model, model_dtype, device=map_location)
+
+
+def saved_radial_config(config, state):
+    """Restore the selector and spectral cutoff of a pre-SPB state dictionary."""
+    radial = config.get("radial_basis", {})
+    if radial.get("radial_basis") != "physical_basis":
+        return config
+    radial = {**radial, "radial_basis": "spb"}
+    if radial.get("num_radial_basis") is None and radial.get("max_eigenvalue") is None:
+        from tace.models.physical_basis import space_spectrum
+
+        # Historical default thresholds differed. Use the actual number of
+        # Fourier rows in the saved model instead of today's default.
+        key = next(
+            k
+            for k in state
+            if k.endswith(".representation.radial_basis.radial_fn.coefficients")
+        )
+        coefficients = state[key]
+        n = coefficients.shape[0] if coefficients.ndim == 2 else coefficients.shape[-1]
+        spectrum = space_spectrum().E_ln[: config["lmax"] + 1].flatten()
+        spectrum.partition(n - 1)
+        radial["max_eigenvalue"] = float(spectrum[n - 1])
+    return {**config, "radial_basis": radial}
 
 
 def _dominant_floating_dtype(values) -> torch.dtype:
@@ -583,6 +578,8 @@ def load_tace(
     use_ema: bool = True,
     target_property: Optional[list[str]] = None,
     dtype: Union[str, int, torch.dtype, None] = None,
+    matmul: str | None = None,
+    conv_weights: str | Path | dict | None = None,
     **kwargs: Any,
 ) -> TensorModel:
     """Load a model file, a registered foundation model, or a model instance.
@@ -590,8 +587,17 @@ def load_tace(
     Foundation model names are downloaded and cached automatically. File paths
     support ``.pt``, ``.pth``, ``.ckpt``, and ``.pt2`` packages.
     Loading does not change the default PyTorch dtype.
+    When rebuilding TACE from saved weights, only current model options are
+    applied over the defaults. ``strict`` controls state dictionary loading.
+
+    Pass ``conv_weights="spline"``, ``"sample"``, or a YAML path to prepare
+    spatial radial heads for inference from an eager checkpoint.
     """
-    set_tf32()
+    set_tf32(matmul=matmul)
+    if isinstance(device, (str, torch.device)) and torch.device(device).type == "mps":
+        raise ValueError(
+            "TACE requires FP64 geometry; use CPU on macOS because MPS does not support float64."
+        )
     device = DEVICE[device]
     try:
         requested_dtype = DTYPE[dtype]
@@ -610,7 +616,7 @@ def load_tace(
                 dtype=requested_dtype,
             )
         elif suffix == ".pt2":
-            from tace.models.compile import load_aotinductor
+            from tace.execution.compile import load_aotinductor
 
             model = load_aotinductor(model_path, device)
             is_aoti = True
@@ -638,11 +644,19 @@ def load_tace(
             "Model must be a file path, foundation model name, or torch.nn.Module"
         )
 
-    model_dtype = (
-        _dominant_floating_dtype(model["state_dict"].values())
-        if isinstance(model, dict)
-        else model.get_model_dtype()
-    )
+    if isinstance(model, dict):
+        stored_dtype = model.get("dtype", {}).get("model")
+        model_dtype = (
+            DTYPE[stored_dtype]
+            if stored_dtype is not None
+            else _dominant_floating_dtype(
+                value
+                for name, value in model["state_dict"].items()
+                if name.endswith(("weight", "weight.0")) and value.is_floating_point()
+            )
+        )
+    else:
+        model_dtype = model.get_model_dtype()
     target_dtype = requested_dtype or model_dtype
     if is_aoti and target_dtype != model_dtype:
         raise ValueError(
@@ -650,6 +664,15 @@ def load_tace(
             f"requested {target_dtype}. Re-export the package with the target dtype."
         )
 
+    packed_heads = model.get("conv_weights") if isinstance(model, dict) else None
+    prepared = packed_heads is not None or (
+        isinstance(model, torch.nn.Module)
+        and any(hasattr(layer, "conv_weights") for layer in model.modules())
+    )
+    if prepared and (target_dtype != model_dtype or conv_weights is not None):
+        raise ValueError(
+            "Change conv_weights or dtype on the original eager checkpoint."
+        )
     training = None
     if isinstance(model, torch.nn.Module) and target_dtype != model_dtype:
         try:
@@ -662,6 +685,7 @@ def load_tace(
         training = model.training
         model = {
             "state_dict": model.state_dict(),
+            "finetune": getattr(model, "finetune_config", None),
             "cfg": model_config,
             "statistics": statistics,
             "target_property": model.get_target_property(),
@@ -670,14 +694,17 @@ def load_tace(
 
     if isinstance(model, dict):
         state_dict = model["state_dict"]
+        plan = model.get("finetune")
         with torch_default_dtype(target_dtype):
             model = create_model(
-                model_config=model["cfg"],
+                model_config=saved_radial_config(model["cfg"], state_dict),
                 statistics=model["statistics"],
                 target_property=model["target_property"],
                 embedding_property=model["embedding_property"],
-                prune_removed_keys=True,
+                state_dict=state_dict,
             )
+            if plan:
+                apply_finetune(model, plan)
         _load_model_state_dict(
             model,
             state_dict,
@@ -690,11 +717,19 @@ def load_tace(
     if is_aoti:
         model = model.to(device=device)
     else:
-        model = model.to(device=device, dtype=target_dtype)
+        model = configure_model_precision(model, target_dtype, device=device)
 
     if target_property:
         model.reset_target_property(target_property)
 
+    if packed_heads is not None:
+        from tace.models.conv_weights import restore_conv_weights
+
+        restore_conv_weights(model, packed_heads)
+    if conv_weights is not None:
+        from tace.models.conv_weights import prepare_conv_weights
+
+        prepare_conv_weights(model, conv_weights)
     return model
 
 
@@ -710,7 +745,7 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
         other CGTP implementations to spherical ones. Select ``"o2"`` or
         ``"o3"`` to convert all CGTP
         interactions to aligned-frame or spherical tensor products. Select
-        ``"co3"`` for Cartesian ICTP/ICTC contractions with spherical products.
+        ``"co3"`` for Cartesian ICTD contractions with spherical products.
 
     Returns
     -------
@@ -725,10 +760,10 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
     up to floating-point roundoff. Other interaction types are unchanged.
     Recreate any optimizer for the returned model before further training.
     """
-    from tace.models._e3nn.inter import (
+    from tace.models.spherical.inter import (
         O2CgtpInteraction,
-        O3CartesianIctpIctcInteraction,
         O3CgtpInteraction,
+        O3IctdInteraction,
     )
 
     if implementation not in ("auto", "o2", "o3", "co3"):
@@ -744,12 +779,17 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
     selected = [
         index
         for index, interaction in enumerate(interactions)
-        if type(interaction) in (
-            O3CgtpInteraction, O2CgtpInteraction, O3CartesianIctpIctcInteraction
+        if type(interaction)
+        in (
+            O3CgtpInteraction,
+            O2CgtpInteraction,
+            O3IctdInteraction,
         )
     ]
     if not selected:
-        raise ValueError("The model has no cgtp, o2_cgtp or co3 interactions to convert.")
+        raise ValueError(
+            "The model has no cgtp, o2_cgtp or co3 interactions to convert."
+        )
     for index in selected:
         to_o2 = (
             type(interactions[index]) is O3CgtpInteraction
@@ -762,6 +802,7 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
     config["atomic_basis"]["type"] = types
     config["target_property"] = model.get_target_property()
     config["embedding_property"] = model.get_embedding_property()
+    source_state = model.state_dict()
     with (
         torch.random.fork_rng(devices=[]),
         torch_default_dtype(model.get_model_dtype()),
@@ -771,9 +812,11 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
             model.readout_fn.statistics,
             config["target_property"],
             config["embedding_property"],
-            prune_removed_keys=True,
+            state_dict=source_state,
         )
-    converted.to(device=model.readout_fn.cutoff.device, dtype=model.get_model_dtype())
+    configure_model_precision(
+        converted, model.get_model_dtype(), device=model.readout_fn.cutoff.device
+    )
     parameters = dict(model.named_parameters())
     converted_parameters = dict(converted.named_parameters())
     if parameters.keys() != converted_parameters.keys() or any(
@@ -785,11 +828,12 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
         )
 
     # Reuse matching state and retain freshly constructed implementation-specific buffers.
-    source_state = model.state_dict()
     converted_state = converted.state_dict()
-    for name in converted_state.keys() & source_state.keys():
-        if converted_state[name].shape == source_state[name].shape:
-            converted_state[name] = source_state[name]
+    for name, value in source_state.items():
+        if name.endswith(".block_weights") or (
+            name in converted_state and converted_state[name].shape == value.shape
+        ):
+            converted_state[name] = value
     converted.load_state_dict(converted_state, strict=True)
     for name, parameter in converted_parameters.items():
         parameter.requires_grad_(parameters[name].requires_grad)
@@ -805,22 +849,41 @@ def export_tace(
     model: torch.nn.Module,
     name: str,
 ) -> None:
+    from tace.models.conv_weights import radial_owners
+
+    packed_heads = (
+        {
+            name: owner.conv_weights.pack()
+            for name, _, owner, _ in radial_owners(model)
+            if hasattr(owner, "conv_weights")
+        }
+        if any(hasattr(layer, "conv_weights") for layer in model.modules())
+        else {}
+    )
+    state = model.state_dict()
+    if packed_heads:
+        state = {name: v for name, v in state.items() if ".conv_weights." not in name}
     torch.save(
         {
-            "state_dict": model.state_dict(),
+            "state_dict": state,
+            **(
+                {"finetune": model.finetune_config}
+                if hasattr(model, "finetune_config")
+                else {}
+            ),
+            **({"conv_weights": packed_heads} if packed_heads else {}),
             "cfg": model.readout_fn.model_config,
             "target_property": model.get_target_property(),
             "embedding_property": model.get_embedding_property(),
             "statistics": model.readout_fn.statistics,
+            "dtype": {"model": str(model.get_model_dtype()).removeprefix("torch.")},
         },
         name if name.endswith(".pt") else name + ".pt",
     )
 
 
 def finetune(cfg: Dict) -> torch.nn.Module:
-
-    precision = cfg["trainer"]["precision"]
-    dtype = DTYPE.get(precision, torch.float64)
+    dtype = resolve_precision(cfg, training=True).torch_dtype
     model = load_tace(
         cfg["finetune_from_model"],
         device="cpu",
@@ -829,7 +892,9 @@ def finetune(cfg: Dict) -> torch.nn.Module:
         dtype=dtype,
     )
 
-    logging.info("Load model for Fine-tunning")
-    model.train()
-
-    return model
+    if hasattr(model, "compiled_model") or any(
+        hasattr(layer, "conv_weights") for layer in model.modules()
+    ):
+        raise ValueError("Fine-tuning requires the original eager model weights.")
+    merge_finetune(model)
+    return apply_finetune(model.train(), cfg.get("finetune"))

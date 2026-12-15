@@ -1,38 +1,64 @@
+.. _user-guide:
+
 Tutorials
 =========
 
-TACE is developed based on three major Python packages: 
-`PyTorch <https://pytorch.org/>`_, 
-`PyTorch Lightning <https://lightning.ai/docs/pytorch/stable/>`_, 
-and `Hydra <https://hydra.cc/>`_.
+Use a :doc:`released model <foundation>` to :doc:`calculate the energy and
+forces of silicon <ase>`, or :ref:`train a potential on BaTiO₃ <first-fit>`
+with the data included in the repository.
 
-- **PyTorch** provides the fundamental components for model implementation and training, such as neural network layers, optimizers, and learning rate schedulers. 
-  With its flexible API and efficient GPU support, it serves as the backbone of deep learning development.
-
-- **PyTorch Lightning** simplifies the training process, especially for distributed and multi-GPU training. 
-  Many mainstream models are now implemented with Lightning because it standardizes the training pipeline while keeping research code clean and modular.
-
-- **Hydra** enables configuration management through ``YAML`` files. 
-  It allows users to dynamically instantiate any Python class, function, or method from external packages with minimal effort. 
-  This makes the entire training and evaluation pipeline highly customizable. 
-  For example, users can freely use their own optimizers, learning rate schedulers, etc., without modifying the source code of the software.
+TACE builds models in `PyTorch <https://pytorch.org/>`__,
+trains them with `Lightning <https://lightning.ai/docs/pytorch/stable/>`__
+and reads YAML configurations through `Hydra <https://hydra.cc/>`__.
+Run the training examples from the directory containing the YAML file.
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Contents
+   :maxdepth: 1
+   :caption: Using pretrained models
 
-   training.rst
-   checkpoint.rst
-   acceleration.rst
-   foundation.rst
-   finetune.rst
-   ase.rst
-   lammps.rst
-   openmm.rst
-   uspex.rst
-   nvalchemi.rst
-   torchSim.rst
-   scripts.rst
-   les.rst
-   mTACE.rst
-   magnetic_relax.rst
+   foundation
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Training models
+
+   training
+   Fine-tuning <finetune>
+   Checkpoints and export <checkpoint>
+   Basis conversion <conversion>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Acceleration and deployment
+
+   acceleration
+   ase
+   lammps
+   torchSim
+   openmm
+   nvalchemi
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Extensions
+
+   mTACE <mTACE>
+   TACE-LES <les>
+   HIP-TACE <hip_tace>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Reference
+
+   /reference/properties
+   neighbor_list
+   scripts
+   environment_variables
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+
+   /reference/citation
+   /reference/publications
+   /development/index

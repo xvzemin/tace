@@ -1,3 +1,8 @@
+################################################################################
+# Authors: Samuel G. Fadel
+# License: MIT, see notice below
+################################################################################
+
 """
 From torch_ema
 It's not a completely official implementation. We made a few modifications.
@@ -98,11 +103,20 @@ class ExponentialMovingAverage:
             decay = min(decay, (1 + self.num_updates) / (10 + self.num_updates))
         one_minus_decay = 1.0 - decay
         with torch.no_grad():
+            groups = {}
             for s_param, param in zip(self.shadow_params, parameters):
-                tmp = s_param - param
-                # tmp will be a new tensor so we can do in-place
-                tmp.mul_(one_minus_decay)
-                s_param.sub_(tmp)
+                key = (s_param.device, s_param.dtype, param.device, param.dtype)
+                shadows, values = groups.setdefault(key, ([], []))
+                shadows.append(s_param)
+                values.append(param)
+            for (device, _, source, _), (shadows, values) in groups.items():
+                if source != device:
+                    values = [param.to(device) for param in values]
+                # Keep the original subtraction/multiplication order and rounding.
+                # Grouping avoids launching three kernels for every parameter.
+                tmp = torch._foreach_sub(shadows, values)
+                torch._foreach_mul_(tmp, one_minus_decay)
+                torch._foreach_sub_(shadows, tmp)
 
     def copy_to(
         self, parameters: Optional[Iterable[torch.nn.Parameter]] = None
@@ -130,7 +144,10 @@ class ExponentialMovingAverage:
                 `ExponentialMovingAverage` was initialized will be used.
         """
         parameters = self._get_parameters(parameters)
-        self.collected_params = [param.clone() for param in parameters]
+        self.collected_params = [
+            param.detach().to(device=shadow.device, copy=True)
+            for param, shadow in zip(parameters, self.shadow_params)
+        ]
 
     def restore(
         self, parameters: Optional[Iterable[torch.nn.Parameter]] = None
@@ -156,6 +173,7 @@ class ExponentialMovingAverage:
         parameters = self._get_parameters(parameters)
         for c_param, param in zip(self.collected_params, parameters):
             param.data.copy_(c_param.data)
+        self.collected_params = None
 
     @contextlib.contextmanager
     def average_parameters(

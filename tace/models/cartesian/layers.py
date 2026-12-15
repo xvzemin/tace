@@ -1,0 +1,415 @@
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
+
+import torch
+from e3nn import o3
+from e3nn.nn import Gate
+
+from equivariantx import co3
+from equivariantx.co3 import (
+    ElementLinear,
+    IctdUuuFullyConnectedSymmetricContraction,
+    MoEElementLinear,
+)
+from equivariantx.co3.conv import CartesianTensorProductConv, Linear
+from equivariantx.nn import EquivariantLayerNorm
+from equivariantx.o3 import TransposeIrrepsLayout
+from tace.utils.env import acceleration_enabled, eqx_backend
+from tace.utils.torch_scatter import scatter_sum
+
+from ..angular import SphericalHarmonics
+from ..linear import (
+    ElementEmbedding,
+    e3nnElementLinear,
+    e3nnLinear,
+    e3nnMoEElementLinear,
+    set_scalar_bias_layout,
+)
+from ..merge import LayerScale
+from ..spherical.base import ReadOut
+from ..spherical.basis_change import SymmetricRankTwoBasisChange
+from ..spherical.edge_inter import RowwisePairProduct
+from ..spherical.fused import (
+    O3TensorProductConv,
+    UuO2TensorProductConv,
+    UuuTensorProduct,
+    UvO2TensorProduct,
+    UvuTensorProduct,
+    Wigner6jTensorProductConv,
+)
+from ..spherical.les import TACELES
+from ..spherical.mtace import MagneticUvO2TensorProductConv
+from ..spherical.o2 import UvO2TensorProductConv
+from ..spherical.prod import (
+    AsymmetricContraction,
+    FactorizedContraction,
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
+    SymmetricContraction,
+)
+from ..spherical.readout import DirectHessianReadout
+from ..spherical.residual import ProjectDown, ProjectUp
+from ..spherical.tece_oam_rra import BilinearACE, Convolution
+from .local import (
+    RadialRotaryConvolution,
+    UuConvolution,
+    UvConvolution,
+    UvTensorProduct,
+)
+from .mtace import MagneticUvConvolution
+from .prod import NonlinearIctdACE
+
+
+class RankTwoReadout(torch.nn.Module):
+    """Combine a scalar trace and an STF tensor into a Cartesian matrix."""
+
+    float64_buffers = ("zero",)
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer(
+            "zero", torch.eye(3, dtype=torch.float64) / 3**0.5, persistent=False
+        )
+
+    def forward(self, scalar, tensor):
+        return scalar[:, None, None] * self.zero + tensor.reshape(-1, 3, 3)
+
+
+def cartesian_tensor_product(module, *, project=True):
+    """Build a Cartesian product with unchanged normalized instructions."""
+    return co3.TensorProduct(
+        module.irreps_in1,
+        module.irreps_in2,
+        module.irreps_out,
+        [
+            (
+                p.i_in1,
+                p.i_in2,
+                p.i_out,
+                p.connection_mode,
+                p.has_weight,
+                p.path_weight**2,
+            )
+            for p in module.instructions
+        ],
+        irrep_normalization="none",
+        path_normalization="none",
+        internal_weights=False,
+        shared_weights=module.shared_weights,
+        project=project,
+        backend=eqx_backend("product"),
+    )
+
+
+class CartesianTensorProductConvLayer(torch.nn.Module):
+    """Contract Cartesian edge tensors and aggregate before STF projection.
+
+    For a local/ghost graph, ``num_nodes`` sizes only the receiver output;
+    sender features still include ghost rows.
+
+    Parameters
+    ----------
+    tensor_product : o3.TensorProduct
+        Weighted ``uvu`` paths and their normalization.
+    """
+
+    supports_receiver_count = True
+
+    def __init__(self, tensor_product):
+        super().__init__()
+        self.tp = cartesian_tensor_product(tensor_product, project=False)
+        self.irreps_in1 = self.tp.irreps_in1
+        self.irreps_in2 = self.tp.irreps_in2
+        self.irreps_out = self.tp.irreps_out
+        self.weight_numel = self.tp.weight_numel
+        self.compact_output = True
+        self.eqx_tp = CartesianTensorProductConv(
+            self.tp,
+            normalize=False,
+            symmetric_inputs=True,
+            compact_output=True,
+        )
+
+    def forward(self, features, edge_attrs, weights, edge_index, num_nodes=None):
+        messages = self.tp(features[edge_index[0]], edge_attrs, weights)
+        output = scatter_sum(
+            messages,
+            edge_index[1],
+            dim=0,
+            dim_size=features.size(0) if num_nodes is None else num_nodes,
+        )
+        return (
+            output.index_select(-1, self.eqx_tp.output_pack_index)
+            if self.compact_output
+            else output
+        )
+
+    def forward_stream(
+        self,
+        node_feats,
+        edge_attrs,
+        radial,
+        projection,
+        edge_index,
+        edge_cutoff,
+        edge_vector=None,
+        radial_network=None,
+        edge_pairs=None,
+        num_nodes=None,
+    ):
+        """Fuse the radial network, tensor contractions and graph reduction."""
+        if edge_cutoff is not None and edge_vector is None:
+            edge_attrs = edge_attrs * edge_cutoff
+        return self.eqx_tp(
+            node_feats,
+            edge_attrs,
+            radial,
+            projection,
+            edge_index,
+            num_nodes=num_nodes,
+            vectors=edge_vector,
+            amplitudes=edge_cutoff,
+            radial_network=radial_network,
+            edge_pairs=edge_pairs,
+        )
+
+
+class CartesianWigner6jConvolution(torch.nn.Module):
+    """Recouple Cartesian node tensors before the edge convolution."""
+
+    def __init__(self, reference):
+        super().__init__()
+        product = reference.eqx_tp
+        self.tp13 = cartesian_tensor_product(product.tp13)
+        self.tp132 = cartesian_tensor_product(product.tp132)
+        self.conv13 = CartesianTensorProductConv(self.tp13)
+        self.eqx_tp = CartesianTensorProductConv(self.tp132)
+        for name in ("irreps_in1", "irreps_in2", "irreps_in3", "irreps_out"):
+            setattr(self, name, co3.Irreps(getattr(reference, name)))
+        self.weight_numel = reference.weight_numel
+        self.magnetic_weight_numel = reference.magnetic_weight_numel
+        self.coefficient_values = product.coefficient_values
+        for name in ("weight_index1", "weight_index2", "coefficients"):
+            self.register_buffer(name, getattr(product, name).clone(), persistent=False)
+
+    def forward(self, x1, x2, x3, weight1, weight2, edge_index):
+        weight1 = torch.cat((weight1, torch.ones_like(weight1[..., :1])), -1)
+        weight2 = torch.cat((weight2, torch.ones_like(weight2[..., :1])), -1)
+        weight = (
+            weight1.index_select(-1, self.weight_index1)
+            * weight2.index_select(-1, self.weight_index2)
+            * self.coefficients
+        )
+        if x1.is_cuda and acceleration_enabled("eqx", kernel="conv"):
+            features = self.conv13(
+                x1, x3, x1.new_empty((1, 0)), x1.new_empty((0, 0)), None
+            )
+            return self.eqx_tp(
+                features,
+                x2,
+                weight,
+                weight.new_empty((0, self.tp132.weight_numel)),
+                edge_index,
+            )
+        features = self.tp13(x1, x3)
+        message = self.tp132(features[edge_index[0]], x2, weight)
+        return scatter_sum(message, edge_index[1], dim=0, dim_size=x1.shape[0])
+
+    def _apply(self, fn, recurse=True):
+        super()._apply(fn, recurse)
+        self.coefficients = self.coefficients.new_tensor(self.coefficient_values)
+        return self
+
+
+def linear_layout(module):
+    """Replace angular storage without changing learned channel weights."""
+    old = module.linear
+    module.irreps_in = co3.Irreps(module.irreps_in)
+    module.irreps_out = co3.Irreps(module.irreps_out)
+    module.linear = co3.Linear(
+        module.irreps_in,
+        module.irreps_out,
+        instructions=[(p.i_in, p.i_out) for p in old.instructions],
+        internal_weights=False,
+        shared_weights=old.shared_weights,
+        backend=eqx_backend("linear"),
+    )
+    if isinstance(module, e3nnElementLinear):
+        module.eqx_linear = ElementLinear(module.linear)
+        module.torch_linear = ElementLinear(module.linear, backend="torch")
+    set_scalar_bias_layout(module)
+    return module
+
+
+def cartesian_modules(module):
+    """Construct Cartesian operators while retaining the model's parameters."""
+    if isinstance(module, ElementEmbedding):
+        return module
+    if isinstance(module, (SymmetricContraction, AsymmetricContraction)):
+        raise NotImplementedError("MACE contractions require spherical storage.")
+    if isinstance(module, FactorizedContraction):
+        raise NotImplementedError(
+            "Matrix and Gaunt contractions require spherical storage."
+        )
+    if isinstance(module, UuO2TensorProductConv):
+        return UuConvolution(module)
+    if isinstance(module, UvO2TensorProductConv):
+        return UvConvolution(module)
+    if isinstance(module, MagneticUvO2TensorProductConv):
+        return MagneticUvConvolution(module)
+    if isinstance(module, UvO2TensorProduct):
+        return UvTensorProduct(module)
+    if isinstance(module, Wigner6jTensorProductConv):
+        return CartesianWigner6jConvolution(module)
+    if isinstance(module, (e3nnLinear, e3nnElementLinear)):
+        return linear_layout(module)
+    if isinstance(module, e3nnMoEElementLinear):
+        for name in (
+            "irreps_in",
+            "irreps_out",
+            "expert_irreps_in",
+            "expert_irreps_out",
+        ):
+            setattr(module, name, co3.Irreps(getattr(module, name)))
+        module.linear = co3.Linear(
+            module.expert_irreps_in,
+            module.expert_irreps_out,
+            internal_weights=False,
+            shared_weights=False,
+            backend=eqx_backend("linear"),
+        )
+        module.eqx_linear = MoEElementLinear(module.linear, module.num_experts)
+        module.torch_linear = MoEElementLinear(
+            module.linear, module.num_experts, backend="torch"
+        )
+        for side, irreps in (
+            ("input", module.irreps_in),
+            ("output", module.irreps_out),
+        ):
+            setattr(module, f"_{side}_slices", list(irreps.slices()))
+        module._output_dims = [ir.dim for _, ir in module.irreps_out]
+        return module
+    if isinstance(module, SymmetricRankTwoBasisChange):
+        return RankTwoReadout()
+    if isinstance(module, (EquivariantLayerNorm, LayerScale)):
+        module.set_storage(co3.Irreps(module.irreps))
+        return module
+    if isinstance(module, Gate):
+        gate = co3.Gate(
+            module.act_scalars.irreps_in,
+            [None] * len(module.act_scalars.acts),
+            module.act_gates.irreps_in,
+            [None] * len(module.act_gates.acts),
+            module.irreps_gated,
+            backend=eqx_backend("linear"),
+        )
+        # Reuse normalized activations rather than normalizing them twice.
+        gate.act_scalars = module.act_scalars
+        gate.act_gates = module.act_gates
+        gate.mul = co3.ElementwiseTensorProduct(
+            gate.irreps_gated,
+            module.act_gates.irreps_out,
+            project=False,
+            backend=eqx_backend("product"),
+        )
+        gate.irreps_out = (
+            co3.Irreps(module.act_scalars.irreps_out) + gate.mul.irreps_out
+        )
+        gate.metadata = gate.build_program()
+        return gate
+    if isinstance(module, O3TensorProductConv):
+        conv = CartesianTensorProductConvLayer(module.tp)
+        conv.eqx_tp.radial_mode = module.eqx_tp.radial_mode
+        return conv
+    if isinstance(module, (UuuTensorProduct, UvuTensorProduct)):
+        if isinstance(module, RowwisePairProduct):
+            # Its CUDA program and permutation indices describe spherical
+            # storage (2l+1), not the Cartesian tensors (3**l) below.
+            module._cg_load_hook.remove()
+            del module._cg_load_hook, module._cg_certificate
+            del module.contraction, module.to_channels_last, module.to_mul_ir
+            module.__class__ = UvuTensorProduct
+        module.tp = cartesian_tensor_product(module.tp)
+        module.irreps_in1 = module.tp.irreps_in1
+        module.irreps_in2 = module.tp.irreps_in2
+        module.irreps_out = module.tp.irreps_out
+        if hasattr(module, "fused_tp"):
+            del module.fused_tp
+        if hasattr(module, "eqx_tp"):
+            del module.eqx_tp
+        return module
+    if isinstance(module, (o3.SphericalHarmonics, SphericalHarmonics)):
+        return co3.CartesianHarmonics(
+            module.irreps_out,
+            module.normalize,
+            module.normalization,
+            backend=eqx_backend("conv"),
+        )
+    if isinstance(module, TransposeIrrepsLayout):
+        return co3.TransposeIrrepsLayout(
+            module.irreps,
+            source=module.source,
+            target=module.target,
+            flat_in=module.flat_in,
+            flat_out=module.flat_out,
+            backend=module.backend,
+        )
+    if isinstance(module, FullyConnectedSymmetricContraction) and hasattr(
+        module, "eqx_ace"
+    ):
+        del module.eqx_ace
+    for name, child in list(module.named_children()):
+        setattr(module, name, cartesian_modules(child))
+    if isinstance(module, Convolution):
+        module.__class__ = RadialRotaryConvolution
+        module.setup_cartesian()
+    if isinstance(module, FullyConnectedSymmetricContraction) and module.aces:
+        module.eqx_ace = IctdUuuFullyConnectedSymmetricContraction(
+            [ace.tp for ace in module.aces],
+            [coef.linear for coef in module.coefs],
+            backend=eqx_backend("product"),
+        )
+    if hasattr(module, "rejector") and isinstance(
+        module.rejector, CartesianTensorProductConvLayer
+    ):
+        module.linear_down.linear = Linear(
+            module.linear_down.irreps_in,
+            module.linear_down.irreps_out,
+            module.rejector.eqx_tp.harmonic_output_index,
+            internal_weights=False,
+            shared_weights=True,
+            output_basis="cartesian",
+            backend=eqx_backend("conv"),
+        )
+    for name, value in list(vars(module).items()):
+        if isinstance(value, o3.Irreps):
+            setattr(module, name, co3.Irreps(value))
+    if isinstance(module, ReadOut):
+        module.irreps_hidden = [co3.Irreps(irreps) for irreps in module.irreps_hidden]
+        module.irreps_gates = [co3.Irreps(irreps) for irreps in module.irreps_gates]
+    if isinstance(module, FullyConnectedAsymmetricContraction):
+        module.__class__ = NonlinearIctdACE
+        module._set_product_indices(module.factor_index.device)
+        module._configure_eqx()
+    if isinstance(module, (ProjectDown, ProjectUp)):
+        irreps_in, irreps_out = module.irreps_in, module.irreps_out
+        if isinstance(module, ProjectDown):
+            irreps_in, irreps_out = irreps_out, irreps_in
+        module.idx = ProjectUp._get_indices(irreps_in, irreps_out)
+    if isinstance(module, BilinearACE) and module.use_bilinear_gate:
+        module._double_hidden_slices = list(module.irreps_double_hidden.slices())
+        module._hidden_ir_dims = [ir.dim for _, ir in module.irreps_hidden]
+    if isinstance(module, TACELES):
+        module.rank_two_dim = 9
+    if isinstance(module, DirectHessianReadout):
+        module.component_dims = (1, 3, 9)
+        module.basis = torch.cat(
+            [
+                module.basis[..., l**2 : (l + 1) ** 2] @ co3.path_matrix(l).T
+                for l in range(3)
+            ],
+            -1,
+        )
+    return module

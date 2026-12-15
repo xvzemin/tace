@@ -21,7 +21,25 @@ def format_list(obj, ndigits=4):
         return str(obj)
 
 
-class OneHotToAtomicEnergy(torch.nn.Module):
+class AtomicEnergy(torch.nn.Module):
+    """Look up element- and fidelity-dependent atomic reference energies.
+
+    Parameters
+    ----------
+    atomic_energies : list of dict
+        Atomic-number-to-energy mapping for each fidelity.
+    atomic_numbers : list of int
+        Atomic numbers in element-table order.
+
+    Notes
+    -----
+    TACE/TECE constrain isolated-atom predictions by including isolated atoms
+    with reference energy labels in the training data. We typically use an
+    isolated-atom fraction of 1% to provide this physical prior and constrain.
+    """
+
+    float64_buffers = ("atomic_energy",)
+
     def __init__(
         self,
         atomic_energies: List[Dict[int, float]],
@@ -43,12 +61,7 @@ class OneHotToAtomicEnergy(torch.nn.Module):
             ),
         )
 
-    def forward(
-        self, x: torch.Tensor, node_type: Optional[torch.Tensor] = None
-    ) -> torch.Tensor:
-        if node_type is None:
-            node_type = x.argmax(dim=-1)
-        # Indexing preserves reference energies regardless of matmul precision.
+    def forward(self, node_type: torch.Tensor) -> torch.Tensor:
         return self.atomic_energy.T[node_type]
 
     def __repr__(self):
@@ -71,7 +84,7 @@ class ScaleShift(torch.nn.Module):
     Parameters
     ----------
     atomic_numbers : list of int
-        Atomic numbers in the order used by the node attributes.
+        Atomic numbers in element-table order.
     scale_dicts : list of dict, optional
         Atomic-number-to-scale mappings, one per fidelity. Missing elements
         use a scale of one. If omitted, scaling is disabled.
@@ -83,27 +96,12 @@ class ScaleShift(torch.nn.Module):
     shift_trainable : bool, default False
         Whether the shifts are trainable parameters.
     all_atoms : bool, default False
-        Apply the same scale-and-shift rule to every atom when True.
-        False retains the legacy single-atom special case described below.
-
-    Notes
-    -----
-    Always prefer ``all_atoms=True`` for new training and include isolated-atom
-    DFT energy labels in the training set, consistent with each fidelity's
-    energy convention and DFT settings. These samples must contribute to the
-    energy loss.
-    
-    Warnings
-    --------
-    ``all_atoms=False`` is retained for historical model compatibility. It
-    sets enabled scales and shifts to zero only for structures containing
-    exactly one atom and no edges. Single-atom periodic cells with neighbor
-    edges are not affected. This special case can violate energy additivity:
-    disconnected atoms evaluated together can have a different total energy
-    from the same atoms evaluated separately. It does not enforce a consistent
-    dissociation limit. Changing this option on an existing model requires
-    validation or finetuning.
+        Apply the affine map to every atom. If false, zero each enabled
+        scale and shift for one-atom graphs without edges.
     """
+
+    float64_buffers = ("scale", "shift")
+    geometry_precision = True
 
     def __init__(
         self,
@@ -129,29 +127,46 @@ class ScaleShift(torch.nn.Module):
 
         if self.has_scale:
             scale_list = []
-            for d in scale_dicts:
-                scale_list.append([d.get(z, 1.0) for z in atomic_numbers])
+            for scales in scale_dicts:
+                scale_list.append([scales.get(z, 1.0) for z in atomic_numbers])
             scale_tensor = torch.tensor(scale_list, dtype=torch.float64)
             if scale_trainable:
-                self.scale = torch.nn.Parameter(
-                    scale_tensor.to(torch.get_default_dtype())
-                )
+                self.scale = torch.nn.Parameter(scale_tensor)
             else:
                 self.register_buffer("scale", scale_tensor)
 
         if self.has_shift:
             shift_list = []
-            for d in shift_dicts:
-                shift_list.append([d.get(z, 0.0) for z in atomic_numbers])
+            for shifts in shift_dicts:
+                shift_list.append([shifts.get(z, 0.0) for z in atomic_numbers])
             shift_tensor = torch.tensor(shift_list, dtype=torch.float64)
             if shift_trainable:
-                self.shift = torch.nn.Parameter(
-                    shift_tensor.to(torch.get_default_dtype())
-                )
+                self.shift = torch.nn.Parameter(shift_tensor)
             else:
                 self.register_buffer("shift", shift_tensor)
 
-    def forward(self, node_energy, node_attrs, ptr, edge_index, batch, node_fidelity):
+    def forward(self, node_energy, node_type, ptr, edge_index, batch, node_fidelity):
+        """Apply the affine map to the learned atomic energies.
+
+        Parameters
+        ----------
+        node_energy : torch.Tensor
+            Learned energy of each atom, shape ``(atoms,)``.
+        node_type, node_fidelity : torch.Tensor
+            Element-table and fidelity indices, each of shape ``(atoms,)``.
+        ptr : torch.Tensor
+            Atom offsets of shape ``(graphs + 1,)``.
+        edge_index : torch.Tensor
+            Directed source and target indices of shape ``(2, edges)``.
+        batch : torch.Tensor
+            Graph index of each atom, shape ``(atoms,)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Affine-transformed energies, shape ``(atoms,)``, in float64.
+        """
+        node_energy = node_energy.to(torch.float64)
         if not (self.has_scale or self.has_shift):
             return node_energy
 
@@ -160,11 +175,11 @@ class ScaleShift(torch.nn.Module):
 
         if self.all_atoms:
             if self.has_scale:
-                node_scale = (node_attrs * self.scale[node_fidelity]).sum(dim=-1)
+                node_scale = self.scale[node_fidelity, node_type].to(torch.float64)
                 node_energy = node_energy * node_scale
 
             if self.has_shift:
-                node_shift = (node_attrs * self.shift[node_fidelity]).sum(dim=-1)
+                node_shift = self.shift[node_fidelity, node_type].to(torch.float64)
                 node_energy = node_energy + node_shift
         else:
             if edge_index.numel() == 0:
@@ -183,7 +198,7 @@ class ScaleShift(torch.nn.Module):
             isolated_mask = (num_nodes == 1) & (num_edges == 0)
 
             if self.has_scale:
-                node_scale = (node_attrs * self.scale[node_fidelity]).sum(dim=-1)
+                node_scale = self.scale[node_fidelity, node_type].to(torch.float64)
                 isolated_nodes = isolated_mask[batch]
                 node_scale = torch.where(
                     isolated_nodes, torch.zeros_like(node_scale), node_scale
@@ -191,7 +206,7 @@ class ScaleShift(torch.nn.Module):
                 node_energy = node_energy * node_scale
 
             if self.has_shift:
-                node_shift = (node_attrs * self.shift[node_fidelity]).sum(dim=-1)
+                node_shift = self.shift[node_fidelity, node_type].to(torch.float64)
                 isolated_nodes = isolated_mask[batch]
                 node_shift = torch.where(
                     isolated_nodes, torch.zeros_like(node_shift), node_shift
@@ -200,12 +215,12 @@ class ScaleShift(torch.nn.Module):
 
         return node_energy
 
-    def apply_scale(self, node_energy, node_attrs, node_fidelity):
+    def apply_scale(self, node_energy, node_type, node_fidelity):
         """Apply the learned-energy scale without an additive shift."""
         if not self.has_scale:
             return node_energy
-        node_scale = (node_attrs * self.scale[node_fidelity]).sum(dim=-1)
-        return node_energy * node_scale
+        node_scale = self.scale[node_fidelity, node_type].to(torch.float64)
+        return node_energy.to(torch.float64) * node_scale
 
     def __repr__(self):
 

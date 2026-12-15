@@ -1,59 +1,50 @@
-TorchSim Calculator
+TorchSim calculator
 ===================
 
-This tutorial demonstrates how to use a TACE model as a calculator within TorchSim.
-
-TorchSim documentation: `torchsim <https://torchsim.github.io/torch-sim/>`_
-
-Installation
-------------
-
-Install TACE with TorchSim support:
+Use `TorchSim <https://torchsim.github.io/torch-sim/>`__ for batched atomistic simulations.
 
 .. code-block:: bash
 
     pip install "tace[torchsim]"
 
-TACE requires ``torch-sim-atomistic>=0.6.1``. The recommended version is
-``0.6.2``. To install it explicitly:
-
-.. code-block:: bash
-
-    pip install "torch-sim-atomistic==0.6.2"
-
-For optimization, molecular dynamics, and batched examples, see the
-`TACE TorchSim examples <https://github.com/xvzemin/tace/tree/main/example/torchSim>`_.
-
-Calculator
-----------
-
-
 .. code-block:: python
 
-    import torch
-
+    from ase.build import bulk
+    from torch_sim.io import atoms_to_state
     from tace.interface.torchsim import TACETorchSimCalc
 
-    dtype = "float32"
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_path = "model.pt"
-    fidelity_idx = 0
+    calc = TACETorchSimCalc("TACE-OAM-L", device="cpu", dtype="float32")
+    state = atoms_to_state([bulk("Si"), bulk("Cu")], device=calc.device, dtype=calc.dtype)
+    results = calc(state)
+    energy, forces, stress = results["energy"], results["forces"], results["stress"]
+    print(energy.shape, forces.shape, stress.shape)
 
-    calc = TACETorchSimCalc(
-        model_path,
-        fidelity_idx=fidelity_idx,
-        device=device,
-        dtype=dtype,
-        compute_forces=True,
-        compute_stress=True,
-    )
+Expect two total energies, three force vectors (two Si atoms and one Cu),
+and two stress tensors: ``(2,)``, ``(3, 3)``, ``(2, 3, 3)``. Use
+``device="cuda"`` for GPU batches. Set ``compute_stress=False`` when only
+energy and forces are needed.
 
-Direct calls convert the state's inputs to the calculator's device and dtype
-without modifying the state. For a multi-fidelity model, ``fidelity_idx`` sets
-the default for all systems. To select a different fidelity for each system,
-set ``state.system_extras["fidelity_idx"]`` to an integer tensor of shape
-``(n_systems,)``.
+For a multi-fidelity model, set ``fidelity_idx`` on the calculator or pass
+an integer tensor of shape ``(n_systems,)`` in ``state.system_extras["fidelity_idx"]``.
 
-.. autoclass:: tace.interface.torchsim.torchsim.TACETorchSimCalc
+For repeated CUDA calculations, see :ref:`execution-plans`. Set ``optimize=False``
+on ``TACETorchSimCalc`` to compare with the same unplanned model.
+
+.. _torchsim-neighbor-lists:
+
+Neighbor lists
+--------------
+
+``neighbor_list_fn`` defaults to ``torch_sim.neighbors.torchsim_nl``.
+A custom callable takes ``(positions, cell, pbc, cutoff, system_idx)``
+and returns ``(edge_index, system_mapping, unit_shifts)``.
+For repeated MD steps, set ``neighbor_skin=0.5`` (angstroms) on the
+calculator to reuse candidate pairs between searches. Each system uses its
+own cell, and the model receives only edges inside its original cutoff.
+Use an uncapped neighbor search with this option. Leave it at zero for
+independent structures or custom lists that do not use a distance cutoff.
+See :doc:`neighbor_list` and the
+`TorchSim examples <https://github.com/xvzemin/tace/tree/main/examples/torchSim>`_.
+
+.. autoclass:: tace.interface.torchsim.TACETorchSimCalc
    :no-members:
-   :show-inheritance:

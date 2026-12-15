@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Switch between equivalent global and aligned-frame CGTP implementations."""
-
 import argparse
 from pathlib import Path
 

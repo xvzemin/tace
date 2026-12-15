@@ -1,22 +1,28 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=74.1", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[[tool.setuptools.ext-modules]]
+name = "tace.dataset._connectivity"
+sources = ["tace/dataset/connectivity.c"]
+optional = true
 
 [project]
 name = "TACE"
-version = "0.2.4"
+version = "0.2.5"
 description = "TACE - ST and ICT based equivariant atomistic model."
 authors = [{ name = "Zemin Xu", email = "xv_chana@163.com" }]
 
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "torch>=2.4",
     "torch_geometric>=2.4",
     "lightning",
-    "omegaconf",
     "hydra-core>=1.3",
-    "matscipy",
+    "omegaconf",
     "ase",
+    "ase-db-backends",
+    "matscipy",
     "numpy",
     "e3nn>=0.4.4",
     "scipy>=1.15",
@@ -25,7 +31,9 @@ dependencies = [
     "matplotlib",
     "lmdb",
     "huggingface_hub",
-    #  "wandb",
+    "tqdm",
+    "filelock",
+    "ninja",
 ]
 
 [project.optional-dependencies]
@@ -36,12 +44,12 @@ dev = [
 ]
 
 oeq = [
-    "openequivariance>=0.5.4",
+    "openequivariance>=0.6.4",
 ]
 
-eqx = [
-    "ninja",
-    "filelock",
+luna = [
+    "LunaEquivariance>=0.4.0",
+    "packaging",
 ]
 
 torchsim = [
@@ -66,12 +74,7 @@ cueq13 = [
 ]
 
 
-openmm = [
-    "openmm",
-    "openmm-ml",
-    "openmmtorch",
-    # conda install -c conda-forge nnpops
-]
+openmm = ["openmmml>=1.8"]
 
 lammps12 = [
     "cython",
@@ -91,7 +94,11 @@ nl = [
     "ase",
     "matscipy",
     "vesin",
+    "nvalchemi-toolkit>=0.1.0",
+    "nvalchemi-toolkit-ops",
 ]
+
+spb = ["physical-basis==1.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/xvzemin/tace"
@@ -108,34 +115,23 @@ tace-export-lammps = "tace.scripts.export_lammps:main"
 tace-compile = "tace.scripts.export_eval:main"
 tace-update = "tace.scripts.update:main"
 tace-finetune = "tace.scripts.finetune:main"
-tace-convert-lora = "tace.scripts.convert_lora:main"
 tace-convert-cgtp = "tace.scripts.convert_cgtp:main"
 tace-average = "tace.scripts.average:main"
 tace-plot-diatom = "tace.scripts.plot_diatom:main"
-tace-uspex-relax = "tace.interface.uspex.relax:main"
 
 [tool.setuptools.packages.find]
-include = [
-    "tace",
-    "tace.*",
-    "eqx",
-    "eqx.*",
-]
-exclude = [
-    "eqx.build", "eqx.build.*", "eqx.dist", "eqx.dist.*",
-    "eqx.tests", "eqx.tests.*", "eqx.docs", "eqx.docs.*",
-]
+include = ["tace", "tace.*", "equivariantx", "equivariantx.*"]
+namespaces = false
+exclude = ["equivariantx.tests", "equivariantx.tests.*"]
 
 [tool.setuptools.package-data]
-"tace.utils" = ["*.yaml"]
-"eqx" = ["README.md", "LICENSE.md", "kernels/csrc/*.cpp"]
+"tace.dataset" = ["stats_yaml/*.yaml"]
+equivariantx = ["LICENSE.md", "ops/common/cuda/csrc/*.cpp", "ops/cuda/co2/*.cu"]
+"tace.execution" = ["LICENSE.md"]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py310"
 line-length = 88
-extend-exclude = [
-    "tace/models/eqt/equitorch",
-]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
@@ -150,7 +146,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["eqx", "tace"]
+known-first-party = ["equivariantx", "tace"]
 
 [tool.ruff.format]
 line-ending = "lf"

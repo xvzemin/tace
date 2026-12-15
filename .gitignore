@@ -45,18 +45,19 @@ _cart/
 .ipynb_checkpoints
 
 # White list
-!cartesian_arch.png
-!favicon.svg
-!logo.svg
+!figures/logo.svg
 !requirements.txt
 !BaTiO3.xyz
 !Jd.pt
 !matbench_tece_rra.png
-!_cart/README.md
-!tace/models/_cart/
-!tace/models/_cart/*.py
-!example/data/liquid-64.xyz
-!o2.svg
+!cartesian/README.md
+!tace/models/cartesian/
+!tace/models/cartesian/*.py
+!examples/data/liquid-64.xyz
+!figures/arch.svg
 !docs/source/_static/acceleration.svg
-!eqx/docs/source/_static/frames.svg
-!eqx/docs/source/_static/convolutions.svg
+!docs/source/_static/silicon-cell.svg
+!docs/source/figures/diatom_Si-Si.png
+!docs/source/figures/horm_hessian.png
+!equivariantx/docs/source/_static/frames.svg
+!equivariantx/docs/source/_static/convolutions.svg

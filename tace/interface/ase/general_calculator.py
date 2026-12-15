@@ -3,13 +3,11 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""General ASE calculator with explicitly mapped embedding inputs."""
-
 from typing import Dict, Optional
 
 import numpy as np
 
-from tace.dataset.quantity import PROPERTY, SUPPORT_EMBEDDING_PROPERTY
+from tace.dataset.quantity import PROPERTIES, SUPPORTED_EMBEDDING_PROPERTIES
 
 from .calculator import TACEAseCalc
 
@@ -31,10 +29,19 @@ def _same_value(previous, current, tol: float) -> bool:
 class GeneralTACEAseCalc(TACEAseCalc):
     """TACE ASE calculator with additional named embedding inputs.
 
-    ``keys`` maps a TACE embedding property to its key in ``Atoms.info`` or
-    ``Atoms.arrays``. For example,
-    ``{"initial_noncollinear_magmoms": "spin"}`` reads the noncollinear
-    magnetic input from ``atoms.arrays["spin"]``.
+    Parameters
+    ----------
+    model : str, pathlib.Path or torch.nn.Module
+        Foundation model name, model file, or loaded model.
+    keys : dict of str to str, optional
+        Mapping from embedding property to an ``Atoms.info`` or ``Atoms.arrays`` key.
+    **kwargs
+        Arguments to `TACEAseCalc`.
+
+    Examples
+    --------
+    >>> from tace.interface.ase import GeneralTACEAseCalc
+    >>> calc = GeneralTACEAseCalc("model.pt", keys={"initial_noncollinear_magmoms": "spin"})  # doctest: +SKIP
     """
 
     def __init__(
@@ -46,10 +53,10 @@ class GeneralTACEAseCalc(TACEAseCalc):
     ):
         keys = {} if keys is None else dict(keys)
         for name, atoms_key in keys.items():
-            if name not in SUPPORT_EMBEDDING_PROPERTY:
+            if name not in SUPPORTED_EMBEDDING_PROPERTIES:
                 raise ValueError(
                     f"{name!r} is not an embedding property; allowed properties are "
-                    f"{SUPPORT_EMBEDDING_PROPERTY}"
+                    f"{SUPPORTED_EMBEDDING_PROPERTIES}"
                 )
             if not isinstance(atoms_key, str) or not atoms_key:
                 raise ValueError(
@@ -62,7 +69,7 @@ class GeneralTACEAseCalc(TACEAseCalc):
         for name, atoms_key in keys.items():
             if name not in self.embedding_property:
                 self.embedding_property.append(name)
-            if PROPERTY[name]["scope"] == "per-atom":
+            if PROPERTIES[name]["scope"] == "per-atom":
                 self.keySpecification.arrays_keys[name] = atoms_key
             else:
                 self.keySpecification.info_keys[name] = atoms_key
@@ -73,7 +80,7 @@ class GeneralTACEAseCalc(TACEAseCalc):
             return changes
 
         for name, atoms_key in self.keys.items():
-            storage = "arrays" if PROPERTY[name]["scope"] == "per-atom" else "info"
+            storage = "arrays" if PROPERTIES[name]["scope"] == "per-atom" else "info"
             previous = getattr(self.atoms, storage).get(atoms_key)
             current = getattr(atoms, storage).get(atoms_key)
             if atoms_key not in changes and not _same_value(previous, current, tol):

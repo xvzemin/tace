@@ -3,246 +3,358 @@
 Installation
 ============
 
-Requirements
-------------
+Install :ref:`TACE <install-core>` with the PyTorch build for your device.
+For optional components, see :ref:`acceleration backends <install-accelerators>`,
+:ref:`simulation engines <install-engines>` and
+:ref:`optional dependencies <install-extras>`.
 
-TACE requires Python 3.9 or newer and PyTorch 2.4 or newer. AOTInductor
-export additionally requires ``torch>=2.13``. We recommend installing
-TACE in a clean environment:
+.. _install-requirements:
 
-.. code-block:: bash
+System and device requirements
+------------------------------
 
-   micromamba create -n tace python=3.13 -y
-   micromamba activate tace
+**Operating systems:** TACE is designed to run on Linux, macOS and Windows.
+Only Linux is supported for the full feature set. On macOS and Windows, only
+basic PyTorch model inference is guaranteed. Some acceleration backends may
+work, but the full range of acceleration options is generally unavailable.
 
-Install TACE
-------------
+**Devices:** TACE supports CPUs and CUDA-enabled NVIDIA GPUs. Some features
+require CUDA. Other GPU backends, including Apple MPS and AMD ROCm, are not
+guaranteed to work.
 
-Install the latest release from PyPI:
+**Software:** TACE v0.2.5 requires Python 3.10 or newer and PyTorch 2.4 or
+newer. Use **PyTorch 2.13 or later** for :ref:`AOTInductor inference
+packages <tace-export-tutorial>`.
+
+.. _install-core:
+
+Core installation
+-----------------
+
+.. _choose-python-and-pytorch:
+
+.. dropdown:: Create a Python environment (optional)
+
+   To start in a clean environment, use
+   `micromamba <https://mamba.readthedocs.io/en/latest/user_guide/micromamba.html>`__:
+
+   .. code-block:: bash
+
+      micromamba create -n tace -c conda-forge python=3.12 pip -y
+      micromamba activate tace
+
+.. _install-verify:
+
+Install and verify TACE
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Install the `PyPI release <https://pypi.org/project/tace/>`__ for eager
+inference with a released model. Pip installs PyTorch as a dependency if needed:
 
 .. code-block:: bash
 
    pip install tace
 
-To install the current source tree instead:
+For the current models, bundled libraries and tutorial files, install from source instead:
 
 .. code-block:: bash
 
-   pip install git+https://github.com/xvzemin/tace.git@main
+   git clone https://github.com/xvzemin/tace.git
+   cd tace
+   pip install .
 
-The core installation uses the standard e3nn implementation. Acceleration
-libraries and simulation interfaces are optional and can be installed
-independently as described below. When working from a source checkout, replace
-``tace[extra]`` with ``.[extra]`` in the commands.
+To try the installation, :doc:`predict silicon energy and forces </guide/ase>`
+or :ref:`train on the bundled BaTiO₃ dataset <first-fit>`.
+Run the ``pip install ".[extra]"`` commands below **from the checkout root**.
+For a PyPI installation use ``tace[extra]`` only if that release provides
+the extra. For example, `v0.2.4 <https://pypi.org/project/TACE/0.2.4/>`__
+does not include the ``spb`` extra.
 
-Core CPU inference does not require CUDA or a C++ compiler. On Windows and macOS,
-start with ``device="cpu"`` and leave the CUDA acceleration backends disabled.
-EQX CUDA kernels require an NVIDIA GPU, the CUDA toolkit and a compatible
-C++ compiler (MSVC on Windows). They are not available on macOS.
-The LAMMPS interface additionally requires a CUDA Kokkos ML-IAP build; the
-host-only LAMMPS backend is not supported. See :doc:`../guide/lammps`.
+.. _optional-components:
+.. _install-accelerators:
 
-
-OpenEquivariance (OEQ)
-----------------------
-
-OEQ provides optimized CUDA or HIP equivariant kernels:
-
-.. code-block:: bash
-
-   pip install "tace[oeq]"
-
-.. important::
-
-   When OEQ is used together with AOTInductor export or deployment, TACE
-   requires ``openequivariance>=0.6.4``. Upgrade OEQ before exporting the AOTI
-   package:
-
-   .. code-block:: bash
-
-      # OEQ used together with AOTI
-      pip install "openequivariance>=0.6.4"
-
-Enable it before constructing or loading a configurable model:
-
-.. code-block:: bash
-
-   export TACE_USE_OEQ=1
-
-cuEquivariance (CUEQ)
+Acceleration backends
 ---------------------
 
-Install the package matching the CUDA major version used by PyTorch. CUDA 12
-and CUDA 13 use different kernel packages:
+EQX is the default. To try an alternative, choose one backend and set its
+switches before starting TACE. The training commands below use a POSIX shell;
+run them from the directory containing ``tace.yaml``. For PowerShell or YAML
+syntax see :doc:`/guide/environment_variables`.
+
+.. _install-eqx:
+
+EquivariantX (EQX)
+^^^^^^^^^^^^^^^^^^
+
+:doc:`EquivariantX </equivariantx>` accelerates TACE convolutions, many-body
+products and linear maps. It is **included in the checkout**: no extra or
+environment switch is needed. EQX selects CUDA on an available NVIDIA GPU
+and PyTorch otherwise. Native CUDA kernels need a compatible CUDA toolkit
+and C++ compiler; CPU execution needs no CUDA toolkit.
+
+TACE also includes :ref:`automatic execution planning <execution-plans>`.
+No separate runtime package is required.
+
+.. _install-oeq:
+
+OpenEquivariance (OEQ)
+^^^^^^^^^^^^^^^^^^^^^^
+
+`OpenEquivariance <https://github.com/PASSIONLab/OpenEquivariance>`__ accelerates
+supported tensor-product convolutions. The extra installs ``openequivariance>=0.6.4``.
 
 .. code-block:: bash
 
-   # CUDA 12
-   pip install "tace[cueq12]"
+   pip install ".[oeq]"
 
-   # CUDA 13
-   pip install "tace[cueq13]"
+Enable for a run: ``TACE_USE_EQX=0 TACE_USE_OEQ=1 tace-train -cn tace.yaml``.
 
-Check ``torch.version.cuda`` if the correct CUDA variant is unclear, then
-enable the backend with:
+.. _install-cueq:
 
-.. code-block:: bash
+CuEquivariance (CuEq)
+^^^^^^^^^^^^^^^^^^^^^
 
-   python -c "import torch; print(torch.version.cuda)"
-   export TACE_USE_CUE=1
+`CuEquivariance <https://github.com/NVIDIA/cuEquivariance>`__ provides NVIDIA
+kernels for supported convolutions and MACE-style symmetric contractions.
+Choose the tab matching your PyTorch CUDA build.
 
-EquiTorch (EQT)
----------------
+.. tab-set::
 
-The EQT implementation used by TACE is bundled with TACE, so ordinary EQT
-usage does not require installing a separate EquiTorch package:
+   .. tab-item:: CUDA 12
+      :sync: cuda12
 
-.. code-block:: bash
+      .. code-block:: bash
 
-   export TACE_USE_EQT=1
+         pip install ".[cueq12]"
 
-The sparse higher-order product path uses ``torch-scatter`` when available
-and otherwise falls back to native PyTorch reductions. To install the optional
-extension, select a wheel matching the PyTorch and CUDA versions in the
-environment. For example, for PyTorch 2.11 and CUDA 13.0:
+   .. tab-item:: CUDA 13
+      :sync: cuda13
 
-.. code-block:: bash
+      .. code-block:: bash
 
-   pip install torch-scatter \
-     -f https://data.pyg.org/whl/torch-2.11.0+cu130.html
+         pip install ".[cueq13]"
 
-Use the `PyTorch Geometric installation guide
-<https://pytorch-geometric.readthedocs.io/en/latest/install/installation.html>`_
-to select a different PyTorch or CUDA wheel.
+Enable for a run: ``TACE_USE_EQX=0 TACE_USE_CUE=1 tace-train -cn tace.yaml``.
 
+.. _install-luna:
 
-Latent Ewald Summation (LES)
-----------------------------
+LunaEquivariance
+^^^^^^^^^^^^^^^^
 
-LES is an optional external dependency used by TACE-LES for long-range
-interactions.  Install TACE first, then install the upstream LES (v0.2.0).
+`LunaEquivariance <https://github.com/HPC-AI-Team/LunaEquivariance>`__ 0.4.0 or
+newer fuses the last radial Linear into spherical CGTP convolutions. Use Linux,
+PyTorch 2.8 or newer, an NVIDIA GPU with compute capability 8.0+ and a CUDA
+toolkit matching PyTorch's CUDA major version.
 
 .. code-block:: bash
 
-   pip install git+https://github.com/ChengUCB/les.git@v0.2.0
+   pip install ".[luna]"
 
-Verify that TACE can import the backend:
+Enable for a run: ``TACE_USE_LUNA=1 tace-train -cn tace.yaml``.
+Use FP32 with a single radial MLP. Degree-dependent radial networks and
+``element`` or ``element2`` edge embeddings are not supported.
 
-.. code-block:: bash
+.. _install-engines:
 
-   python -c "from les import Les; print('LES is available')"
+Inference and simulation engines
+--------------------------------
 
-See the :doc:`../guide/les`
-tutorial for model configuration, supported latent sources, outputs, and
-current compatibility limitations.
+.. _install-ase:
 
+ASE
+^^^
+
+`ASE <https://docs.ase-lib.org/>`__ is included in the base installation. Use
+``TACEAseCalc`` to calculate energy and forces, relax a structure or run
+dynamics. Start with the :doc:`first prediction </guide/ase>`.
+
+.. _install-torchsim:
 
 TorchSim
---------
+^^^^^^^^
 
-Install the optional TorchSim interface with:
+`TorchSim <https://torchsim.github.io/torch-sim/>`__ runs batched atomistic
+simulations. Install the TACE adapter's dependency (``torch-sim-atomistic>=0.6.1``):
 
 .. code-block:: bash
 
-   pip install "tace[torchsim]"
+   pip install ".[torchsim]"
 
-.. important::
+Use :doc:`TACETorchSimCalc </guide/torchSim>` to evaluate a batch of structures.
 
-   TACE requires ``torch-sim-atomistic>=0.6.1``. The recommended version is
-   ``0.6.2``:
+.. _install-mliap:
 
-   .. code-block:: bash
+LAMMPS ML-IAP
+^^^^^^^^^^^^^
 
-      pip install "torch-sim-atomistic==0.6.2"
+`LAMMPS ML-IAP <https://docs.lammps.org/pair_mliap.html>`__ runs a TACE
+potential inside LAMMPS. Install the Python-side dependencies (CuPy and Cython)
+for the CUDA major version of your PyTorch build:
 
-See the :doc:`../guide/torchSim` tutorial for calculator usage.
+.. tab-set::
+
+   .. tab-item:: CUDA 12
+      :sync: cuda12
+
+      .. code-block:: bash
+
+         pip install ".[lammps12]"
+
+   .. tab-item:: CUDA 13
+      :sync: cuda13
+
+      .. code-block:: bash
+
+         pip install ".[lammps13]"
+
+These extras do **not** install the LAMMPS executable. Follow the
+:ref:`LAMMPS build instructions <build-lammps>` or, if you already have a
+CUDA Kokkos build with ML-IAP, :ref:`check it with run 0 <lammps-check>`.
+
+.. _install-openmm:
+
+OpenMM
+^^^^^^
+
+`OpenMM-ML <https://github.com/openmm/openmm-ml>`__ makes a TACE ASE calculator
+available as a potential in an OpenMM system:
+
+.. code-block:: bash
+
+   pip install ".[openmm]"
+
+Follow :doc:`the OpenMM example </guide/openmm>` to attach it to a topology.
 
 .. _nvalchemi-installation:
 
 NValCHEMI
----------
+^^^^^^^^^
 
-The NValCHEMI interface is optional and requires ``Python >= 3.11``.
-Install TACE together with the interface dependencies using:
-
-.. code-block:: bash
-
-   pip install "tace[nvalchemi]"
-
-For a source checkout, use:
+The `NVIDIA ALCHEMI Toolkit <https://github.com/NVIDIA/nvalchemi-toolkit>`__
+runs batched simulations with TACE. Use Python 3.11+:
 
 .. code-block:: bash
 
    pip install ".[nvalchemi]"
 
-The extra installs ``nvalchemi-toolkit`` and its required
-``nvalchemi-toolkit-ops`` dependency.
+Use the :doc:`NValCHEMI model wrapper </guide/nvalchemi>` for inference. For
+neighbor lists alone, see :ref:`install-neighbors`.
 
-The two upstream NVIDIA repositories are provided for reference:
+.. _install-aoti:
 
-- `nvalchemi-toolkit <https://github.com/NVIDIA/nvalchemi-toolkit>`_
-- `nvalchemi-toolkit-ops <https://github.com/NVIDIA/nvalchemi-toolkit-ops>`_
+AOTInductor (AOTI)
+^^^^^^^^^^^^^^^^^^
 
+For compiled inference with ASE or TorchSim, use PyTorch **2.13+**; there is
+no separate TACE extra. Export a trained model on the intended target:
+
+.. code-block:: bash
+
+   tace-export-eval -m model.pt --backend aoti --device cuda -o model.pt2
+
+See :ref:`tace-export-tutorial` to load and check the package. For LAMMPS,
+export an :ref:`ML-IAP loader <install-mliap>` instead.
+
+.. _install-extras:
+
+Optional dependencies
+---------------------
+
+.. _install-les:
+
+Latent Ewald Summation (LES)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+TACE includes a native latent multipole Ewald solver. No additional package
+is required; see :doc:`TACE-LES </guide/les>`.
+
+.. _install-time-reversal:
 
 Time-reversal e3nn (T-e3nn)
-----------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-**T-e3nn** is a time-reversal extension of `e3nn <https://github.com/e3nn/e3nn>`_,
-developed by **Hongyu Yu et al.**
-
-Project repository: `T-e3nn <https://github.com/Hongyu-yu/T-e3nn>`_
-
-Since the original T-e3nn was developed based on an older version of e3nn, we 
-have migrated and adapted its implementation to the latest version of 
-`e3nn <https://github.com/xvzemin/e3nn/tree/time-reversal>`_ for compatibility 
-with the latest APIs and features.
+For :doc:`magnetic models </guide/mTACE>` that require time-reversal parity,
+install the `time-reversal branch <https://github.com/xvzemin/e3nn/tree/time-reversal>`__,
+adapted from `T-e3nn <https://github.com/Hongyu-yu/T-e3nn>`__. This replaces
+``e3nn`` in the active environment; nonmagnetic models do not need it.
 
 .. code-block:: bash
 
-   pip install --force-reinstall --no-deps \
-     "e3nn @ git+https://github.com/xvzemin/e3nn.git@time-reversal"
+   pip install --force-reinstall --no-deps "e3nn @ git+https://github.com/xvzemin/e3nn.git@time-reversal"
 
-The package name and Python import remain ``e3nn``.
+.. _install-spb:
 
-TACE detects this capability at runtime; no model option is required. Pure
-O(3) models then attach time-reversal parity to magnetic moments, magnetic
-fields, and their tensor-product paths automatically.
+SPACE physical basis
+^^^^^^^^^^^^^^^^^^^^
 
-Time-reversal models use the time-reversal e3nn implementation for global
-representation metadata and coupling rules. Native EQX O(2) operators and
-compatible fused kernels preserve these labels. EQT, CUEQ, and OEQ operators
-that do not support time-odd irreps reject them when selected; support is
-checked per operator rather than by removing time-odd coupling paths.
-
-EquivariantX
-------------
-
-EquivariantX is currently bundled with TACE and does not require a separate
-installation for TACE users. Independent installation currently supports
-source builds only and does not require installing TACE. A standalone package
-release is planned once the library is fully mature. To install from source:
+The `physical-basis package <https://pypi.org/project/physical-basis/>`__ supplies
+the :doc:`spb radial basis </model/radial>`. The ``ejn`` basis does not
+need this package.
 
 .. code-block:: bash
 
-   git clone https://github.com/xvzemin/tace.git
-   pip install ./tace/eqx
+   pip install ".[spb]"
 
-The library imports as ``eqx`` and depends on PyTorch >= 2.4 and e3nn >= 0.4.4,
-but not on TACE or PyG. Its scope covers native O(2)
-operators, e3nn-compatible O(3)/O(2) frame conversion, and fused CUDA
-convolutions. Install ``'./tace/eqx[cuda]'`` and provide a CUDA toolkit to
-use the fused backend. See :ref:`equivariantx-installation` and
-:ref:`equivariantx-api-convolutions` for installation and operator parameters.
-When using e3nn 0.4.x with recent PyTorch, import ``eqx`` before ``e3nn.o3``
-so its packaged constants are loaded in the scoped compatibility context.
+.. _install-d3:
 
+DFT-D3 dispersion
+^^^^^^^^^^^^^^^^^
 
-Acceleration Selection
-----------------------
+`torch-dftd <https://github.com/pfnet-research/torch-dftd>`__ adds a D3
+dispersion correction to an :doc:`ASE calculator </guide/ase>`. Install it
+only if this correction is not already included in the fitted energies:
 
-Enabled backends are selected per supported operator in the order
-EQX, OEQ, EQT, CUEQ. Multiple backends may be enabled together, for example
-OEQ convolutions with EQT product-basis operations.
-AOTI is a separate compilation and deployment layer. See the
-:ref:`acceleration-tutorial` for backend selection, Python interfaces,
-compilation, and AOTI export.
+.. code-block:: bash
+
+   pip install ".[d3]"
+
+.. _install-vesin:
+
+Vesin neighbor lists
+^^^^^^^^^^^^^^^^^^^^
+
+The default CPU neighbor list uses ``matscipy``, already included. To use
+`Vesin <https://github.com/Luthaf/vesin>`__ instead, install it and set
+``dataset.neighborlist_backend: vesin``:
+
+.. code-block:: bash
+
+   pip install vesin
+
+.. _install-neighbors:
+
+ALCHEMI neighbor lists
+^^^^^^^^^^^^^^^^^^^^^^
+
+For batched graph construction, install the `ALCHEMI operators
+<https://github.com/NVIDIA/nvalchemi-toolkit-ops>`__ (Python 3.11+) and set
+``dataset.neighborlist_backend: alchemiops``. The simulation toolkit is not required:
+
+.. code-block:: bash
+
+   pip install nvalchemi-toolkit-ops
+
+To install both optional neighbor-list backends and the full toolkit, use
+``pip install ".[nl]"``. See :doc:`/guide/neighbor_list` to select a
+backend for training or inference.
+
+.. _install-tracking:
+
+Experiment tracking
+^^^^^^^^^^^^^^^^^^^
+
+For the optional `Weights & Biases <https://docs.wandb.ai/>`__ logger,
+run ``pip install wandb`` and select it in the
+:ref:`logger configuration <config-logger>`. The default training
+logger does not need it.
+
+.. _install-dev:
+
+Developer tools
+^^^^^^^^^^^^^^^
+
+To run the test suite and check formatting, install pytest and Ruff:
+
+.. code-block:: bash
+
+   pip install -e ".[dev]"

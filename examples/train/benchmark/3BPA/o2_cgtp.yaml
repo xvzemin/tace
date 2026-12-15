@@ -1,0 +1,8 @@
+defaults:
+  - o3
+  - _self_
+
+model:
+  config:
+    atomic_basis:
+      type: o2_cgtp

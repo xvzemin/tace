@@ -1,405 +1,143 @@
-TACE-LES
-========
+TACE-LES: train long-range interactions
+=======================================
 
-Using LES in TACE
------------------
-
-A configuration is specified by the atomic positions :math:`\boldsymbol r_i`,
-elements :math:`z_i`, and magnetic moments :math:`\boldsymbol m_i`:
-
-.. math::
-
-   \mathcal X
-   =\left\{
-      \boldsymbol r_i,z_i,\boldsymbol m_i
-    \right\}_{i=1}^{N}.
-
-
-TACE-LES augments the short-range TACE energy with long-range interactions
-computed by `Latent Ewald Summation <https://github.com/ChengUCB/les>`_.
-
-
-The LES contribution additionally receives the atomic positions together with
-the latent quantities predicted by TACE:
-
-.. math::
-
-   E(\mathcal X)
-   =E_{\mathrm{TACE}}^{\mathrm{sr}}(\mathcal X)
-   +E_{\mathrm{LES}}^{\mathrm{lr}}\!\left(
-       \left\{\boldsymbol r_i\right\}_{i=1}^{N}\,;
-       \left\{q_i,\boldsymbol u_i,\boldsymbol Q_i,\kappa_i,
-       \boldsymbol\alpha_i\right\}_{i=1}^{N}
-     \right).
-
-
-Installation
-~~~~~~~~~~~~
+TACE includes its own latent multipole Ewald solver; no additional LES package
+is required. Start with the
+`TACE-LES YAML <https://github.com/xvzemin/tace/blob/main/examples/train/TACE-LES/tace-les.yaml>`__:
 
 .. code-block:: bash
 
-   pip install git+https://github.com/ChengUCB/les.git@v0.2.0
+   cd examples/train/TACE-LES
+   tace-train -cn tace-les.yaml
 
-Training configuration
-~~~~~~~~~~~~~~~~~~~~~~
+The example inherits the BaTiO3 dataset from the base YAML. Keep energy in
+``loss.loss_property``. To include permanent multipoles and induced dipoles:
 
-The following blocks are read directly from ``example/train/tace.yaml`` so that
-the tutorial remains synchronized with the supported training configuration.
-Energy must be included in ``loss_property``. Natural parity already contains
-the ``1o`` and ``2e`` representations required by LES.
+.. code-block:: yaml
 
-.. yaml-config:: ../../../example/train/tace.yaml
-   :path: loss
+   model:
+     config:
+       long_range:
+         les:
+           enable: true
+           les_arguments:
+             sigma: 1.0
+             dl: 2.0
+             remove_self_interaction: true
+             use_dipole: true
+             use_quad: true
+             use_induced_dipole: true
+             use_anisotropic_polarizability: true
 
-.. yaml-config:: ../../../example/train/tace.yaml
-   :path: model.config.parity
+Optional element reference charges and total-charge conservation are independent:
 
-.. yaml-config:: ../../../example/train/tace.yaml
-   :path: model.config.long_range.les
+.. code-block:: yaml
 
-Set ``model.config.long_range.les.enable`` to ``true`` and enable only the LES
-latent quantities required by the model.
+   # Within model.config.long_range.les.les_arguments:
+   use_charge_reference: true # use the built-in LES element references
+   use_charge_conservation: true
 
+The reference is added to the charge readout before conservation. If a batch
+has no ``total_charge``, each structure is treated as neutral. When also using
+``use_induced_charge``, set ``make_kappa_positive: true``.
 
-Latent quantities used in TACE-LES
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The returned ``energy`` includes ``les_energy``; forces and stress differentiate
+the total energy. ``node_energy`` contains the short-range contribution only.
+``tace-train`` retains the LES contribution during energy, force and stress
+training. Use eager execution for Born effective charges.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 30 20 50
+For the energy, response and Born effective charge equations, see
+:doc:`/model/les`.
 
-   * - TACE output
-     - Representation
-     - LES role
-   * - ``les_latent_charges``
-     - ``0e``
-     - Permanent charge plus an optional induced-charge contribution.
-   * - ``les_latent_dipoles``
-     - ``1o``
-     - Permanent dipole plus an optional induced-dipole contribution.
-   * - ``les_latent_quads``
-     - ``2e``
-     - Permanent symmetric traceless Cartesian quadrupole.
-   * - ``les_latent_kappas``
-     - ``0e``
-     - Local induced-charge response coefficient.
-   * - ``les_latent_alphas``
-     - ``0e`` or ``0e+2e``
-     - Per-atom scalar or polarizability used to produce
-       the induced dipole.
-
-Outputs
-~~~~~~~
-
-An enabled TACE-LES model adds these entries to the normal output dictionary:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
-
-   * - Key
-     - Description
-   * - ``les_energy``
-     - Per-graph long-range energy. This is included in the returned total
-       ``energy``.
-   * - ``les_latent_charges``
-     - Per-atom permanent plus optional induced latent charge.
-   * - ``les_latent_dipoles``
-     - Per-atom permanent plus optional induced latent dipole.
-   * - ``les_latent_quads``
-     - Per-atom Cartesian quadrupole supplied to LES.
-   * - ``les_latent_alphas``
-     - Per-atom scalar or Cartesian polarizability supplied to LES.
-   * - ``les_latent_kappas``
-     - Per-atom induced-charge coefficient supplied to LES.
-   * - ``les_born_effective_charges``
-     - BEC when runtime ``compute_bec`` is enabled; otherwise ``None``.
-
-``node_energy`` remains only the short-range atomic contribution.
-A global Ewald energy has no unique atomic partition in this interface.
-
-Electric fields are supplied with shape ``[num_graphs, 3]``. By default,
-``batch_external_field`` is ``True`` and each graph uses its own field. Set it
-to ``False`` when every graph shares one field; TACE-LES then uses the first
-row and evaluates the batch in parallel:
-
-.. code-block:: python
-
-  model.readout_fn.les.batch_external_field = False
-
-If you need to export Born effective charges (BECs) using LES during the 
-``val/test`` stage, you can access the LES module through interfaces 
-such as ASE or TorchSim and modify the BEC-related parameters within the module.
-
-.. code-block:: python
-
-  from tace.lightning import load_tace
-
-  model = load_tace("model.pt", device="cuda")
-  model.eval()
-
-  upstream_les = model.readout_fn.les.les
-  upstream_les.compute_bec = True
-  upstream_les.bec_output_index = None
-
-  output = model(batch)
-  bec = output["les_born_effective_charges"]
-
-Compatibility in TACE
----------------------
-
-* ``TACE_USE_COMPILE`` and current AOTI export paths do not support LES because
-  the external global solver is not part of the flattened TACE graph.
-
-
-How LES works
+Configuration
 -------------
 
-The theory overview below is reproduced from the upstream
-`How LES works <https://les.readthedocs.io/en/latest/theory.html>`_
-guide.
+Set ``model.config.long_range.les.enable: true``. Within ``les_arguments``,
+``sigma``, ``dl``, ``remove_self_interaction`` and ``is_periodic`` configure the
+:ref:§Ewald solver <les-solver>§. Reciprocal integer bounds are derived from each cell; there is
+no fixed ``N_max``. Input PBC flags take precedence over ``is_periodic``.
+Each structure must be fully periodic or fully isolated. Both may occur in
+one batch; zero-cell isolated atoms and molecules are supported.
 
-The problem
-~~~~~~~~~~~
+The following flags select TACE readouts and default to ``false``:
 
-A short-range MLIP writes the energy as a sum of local atomic contributions
-inside a cutoff,
+.. list-table::
+   :header-rows: 1
 
-.. math::
+   * - Option
+     - Quantity
+   * - ``use_dipole``
+     - Permanent Cartesian dipole.
+   * - ``use_quad``
+     - Permanent symmetric traceless quadrupole.
+   * - ``use_induced_charge``
+     - Inverse hardness for a one-step charge response.
+   * - ``use_induced_dipole``
+     - Scalar polarizability for a one-step dipole response.
+   * - ``use_anisotropic_polarizability``
+     - Add a rank-two polarizability when induced dipoles are enabled.
+   * - ``make_kappa_positive``
+     - Square the inverse-hardness readout.
+   * - ``make_alpha_positive``
+     - Square the scalar polarizability, or form ``A @ A.T`` for a tensor.
 
-   E^{\mathrm{sr}}=\sum_{i=1}^{N}E_i,
+Permanent moments are scaled by 0.1 and response coefficients by 0.01 before
+optional positive parameterization. The solver uses FP64 electrostatics and
+accepts FP32 or FP64 inputs.
 
-with :math:`r_c` typically around 5 to 6 Angstrom. Electrostatics does not fit
-in that form: a Coulomb interaction decays as :math:`1/r`.
+``use_charge_reference`` is a boolean switch, default ``false``. Enabling it uses
+LES's built-in ``FixedCharges`` element references (Z = 1,...,118), with the
+default factor 0.5; no manual dictionary is needed. For example, H, C and O
+receive +0.5, +2 and -1 respectively. The
+`reference table <https://github.com/ChengUCB/les/blob/35b971a650cf30adb84fef7138761e81aa47b3a2/src/les/module/fixedcharges.py>`__
+is included locally. Values are added after scaling the charge readout and
+stored as fixed FP64 buffers in the model. The network learns the residual.
 
-The idea
-~~~~~~~~
+``use_charge_conservation`` defaults to ``false``. When enabled, each structure's
+charges are shifted uniformly to sum to its ``total_charge`` input, shape
+``[G]``. An absent input means zero. Reference charges are added before this
+projection. With induced charges, the response has zero net charge and uses
+the inverse-hardness-weighted mean potential. This requires nonnegative
+inverse hardness; enable ``make_kappa_positive`` for a learned induced-charge
+head. An all-zero inverse hardness gives zero response.
 
-LES splits the energy in two,
+Outputs
+-------
 
-.. math::
+An enabled model adds these entries to the output dictionary:
 
-   E=E^{\mathrm{sr}}+E^{\mathrm{lr}},
+.. list-table::
+   :header-rows: 1
 
-and builds :math:`E^{\mathrm{lr}}` from a **latent atomic charge**
-:math:`q_i^{\mathrm{les}}` or other latent quantities, predicted by a small
-network from the same local invariant features the model already uses for
-:math:`E_i`.
+   * - Key
+     - Shape and meaning
+   * - ``les_energy``
+     - ``[G]``; included in total ``energy``.
+   * - ``les_latent_charges``
+     - ``[N]``; permanent plus induced charge.
+   * - ``les_latent_dipoles``
+     - ``[N,3]``; permanent plus induced dipole, or ``None``.
+   * - ``les_latent_quads``
+     - ``[N,3,3]``; permanent quadrupole, or ``None``.
+   * - ``les_latent_alphas``
+     - ``[N]`` or ``[N,3,3]``; polarizability, or ``None``.
+   * - ``les_latent_kappas``
+     - ``[N]``; inverse hardness, or ``None``.
+   * - ``les_born_effective_charges``
+     - ``None`` unless enabled. ``[N,3,3]`` for charge only; otherwise
+       ``[N,2,3,3]`` separates charge and dipole contributions.
 
-Two design principles make this work, and they are the whole method:
+Electric fields have shape ``[G,3]``. Each graph uses its own field. The
+energy includes permanent-field coupling and the one-step response to the
+combined internal and external field. Periodic field energies refer to the
+polarization branch specified by the input coordinates.
 
-#. **Use a Coulomb functional form with environment-dependent charges.** The
-   physics is in the functional form, so the asymptotics are right by
-   construction and the charge stays interpretable.
-#. **Do not train on DFT partial charges.** There is no unique mapping from an
-   electron density to atomic charges, so fitting one choice fixes an
-   arbitrary electrostatic description and is not necessary.
+BECs require autograd-enabled positions. Enable ``compute_bec`` in
+``les_arguments`` or on ``model.readout_fn.les.les``. ``remove_mean`` and
+``epsilon_factor`` apply to BECs only. Set the solver's ``bec_output_index``
+to 0, 1 or 2 to select a polarization component.
 
-Nothing supervises :math:`q_i^{\mathrm{les}}`. The only training signal is the
-total energy and the forces, and the charges are whatever makes those come
-out right. This is why they are called *latent*.
-
-They are not arbitrary, either. Because :math:`E^{\mathrm{lr}}` depends on
-them only through a physical functional form--the Ewald sum of a smeared
-charge distribution--fitting energies and forces constrains them to behave
-like real charges. In practice they can recover physical response quantities
-that never appeared as training labels, including molecular dipoles, Born
-effective charges, IR spectra, and ionic conductivities.
-
-Coulomb interactions between atomic charges are screened by the fast
-electronic background, described as a homogeneous dielectric medium with
-relative permittivity :math:`\varepsilon_e`. Learning from forces absorbs that
-screening automatically, so the learned quantities are *scaled* physical
-ones,
-
-.. math::
-
-   q_i^{\mathrm{les}}=\frac{q_i}{\sqrt{\varepsilon_e}},\qquad
-   \boldsymbol u_i^{\mathrm{les}}
-   =\frac{\boldsymbol u_i}{\sqrt{\varepsilon_e}},\qquad
-   \boldsymbol Q_i^{\mathrm{les}}
-   =\frac{\boldsymbol Q_i}{\sqrt{\varepsilon_e}}.
-
-Only the vacuum permittivity enters the Ewald sum. Consequently,
-:math:`\varepsilon_e` does not have to be considered while training or
-predicting energies and forces. It appears only when recovering unscaled
-physical quantities such as BECs and polarizabilities:
-
-* :math:`\varepsilon_e=1` for a system in vacuum, such as an isolated
-  molecule;
-* :math:`\varepsilon_e=\varepsilon_\infty` for a homogeneous bulk system with
-  no induced-dipole term;
-* :math:`\varepsilon_e=\varepsilon_\infty/(1+\chi^{\mathrm{les}})` when induced
-  dipoles are included, since they contribute their own susceptibility
-  :math:`\chi^{\mathrm{les}}=\sum_i\alpha_i^{\mathrm{les}}/(\varepsilon_0V)`.
-
-The Ewald sum
-~~~~~~~~~~~~~
-
-Each latent charge is smeared into a Gaussian of width :math:`\sigma`, usually
-about 1 Angstrom. That single choice makes both calculation paths finite.
-
-**Isolated systems** are summed pairwise in real space, where the smeared
-charges replace the bare :math:`1/r` with an error function:
-
-.. math::
-
-   E^{\mathrm{lr}}
-   =\frac{1}{2}\frac{1}{4\pi\varepsilon_0}
-    \sum_{i=1}^{N}\sum_{j=1}^{N}
-    \left[1-\varphi(r_{ij})\right]
-    \frac{q_i^{\mathrm{les}}q_j^{\mathrm{les}}}{r_{ij}},
-   \qquad
-   \varphi(r)=\operatorname{erfc}\!\left(
-      \frac{r}{\sqrt{2}\sigma}
-   \right).
-
-At short range the kernel tends to a constant rather than diverging: Gaussian
-overlap removes the singularity. The long-range term is therefore smooth and
-weak exactly where the short-range model is already accurate, so the two do
-not compete for the same physics.
-
-**Periodic systems** are summed in reciprocal space:
-
-.. math::
-
-   E^{\mathrm{lr}}
-   =\frac{1}{2\varepsilon_0V}
-    \sum_{0<k<k_c}
-    \frac{e^{-\sigma^2k^2/2}}{k^2}
-    \left|S(\boldsymbol k)\right|^2,
-   \qquad
-   S(\boldsymbol k)
-   =\sum_{i=1}^{N}q_i^{\mathrm{les}}
-    e^{i\boldsymbol k\cdot\boldsymbol r_i}.
-
-The Gaussian factor :math:`e^{-\sigma^2k^2/2}` suppresses large
-:math:`k`. A finite number of terms can therefore reach any desired numerical
-tolerance. ``dl`` sets :math:`k_c=2\pi/\mathtt{dl}`; the default
-``dl: 2.0`` Angstrom corresponds to :math:`k_c=\pi` inverse Angstrom.
-
-Charge neutrality is not imposed. For a neutral system the learned charges
-usually sum close to zero, and a residual is absorbed as a uniform background
-under the tinfoil boundary condition implicit in the reciprocal-space sum.
-
-``remove_self_interaction`` subtracts each charge's interaction with its own
-Gaussian, which is an artefact of the smearing rather than physical
-interaction energy.
-
-Multipoles and polarization response
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A single scalar per atom is the leading term of a multipole expansion of the
-atomic charge density. The extension adds the next orders and a linear
-response, all still learned from energies and forces alone.
-
-**Fixed multipoles.** Latent dipoles :math:`\boldsymbol u_i^{\mathrm{les}}`
-(an equivariant ``1o`` vector) and traceless quadrupoles
-:math:`\boldsymbol Q_i^{\mathrm{les}}` (``2e``) enter the same Ewald machinery
-through the structure factor:
-
-.. math::
-
-   S(\boldsymbol k)
-   =\sum_{i=1}^{N}\left(
-       q_i^{\mathrm{les}}
-       +i\boldsymbol k\cdot\boldsymbol u_i^{\mathrm{les}}
-       -\frac{1}{2}\boldsymbol k\cdot
-        \boldsymbol Q_i^{\mathrm{les}}\cdot\boldsymbol k
-     \right)e^{i\boldsymbol k\cdot\boldsymbol r_i}.
-
-Each successive order decays with one additional factor of :math:`1/r`, so
-the expansion is truncated at the dipole or quadrupole level.
-
-**Induced response.** Instead of a global charge-equilibration solve, the
-residual non-local effects are captured by *non-self-consistent* linear
-response. The induced terms respond once to the field of the fixed
-multipoles, not to each other. With inverse hardness :math:`\kappa_i` and
-polarizability :math:`\boldsymbol\alpha_i`,
-
-.. math::
-
-   \Delta q_i=-\kappa_i\Phi(\boldsymbol r_i),\qquad
-   U_i^{\mathrm{iq}}
-   =-\frac{1}{2}\kappa_i\Phi^2(\boldsymbol r_i),
-
-.. math::
-
-   \Delta\boldsymbol u_i
-   =\boldsymbol\alpha_i\cdot\boldsymbol E(\boldsymbol r_i),\qquad
-   U_i^{\mathrm{iu}}
-   =-\frac{1}{2}\boldsymbol E(\boldsymbol r_i)\cdot
-     \boldsymbol\alpha_i\cdot\boldsymbol E(\boldsymbol r_i).
-
-The total energy is assembled as
-
-.. math::
-
-   U=U^{\mathrm{sr}}+U^{\mathrm{elec}}
-     +\sum_iU_i^{\mathrm{iq}}+\sum_iU_i^{\mathrm{iu}}.
-
-Born effective charges: theory
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The polarization of a configuration follows from the latent variables,
-
-.. math::
-
-   \boldsymbol P
-   =\sum_i(q_i+\Delta q_i)\boldsymbol r_i
-    +\sum_i(\boldsymbol u_i+\Delta\boldsymbol u_i),
-
-and the Born effective charge tensor is its derivative with respect to an
-atomic position:
-
-.. math::
-
-   Z^*_{i\alpha\beta}
-   =\frac{\partial P_\alpha}{\partial r_{i\beta}}.
-
-Since the latent variables are differentiable functions of every position,
-autograd gives this directly without finite differences or an additional
-training target. For a homogeneous periodic system the charge part is taken
-in the :math:`k\rightarrow0` limit,
-
-.. math::
-
-   Z^*_{i\alpha\beta}
-   =\frac{\partial P^u_\alpha}{\partial r_{i\beta}}
-    +\lim_{k\rightarrow0}\operatorname{Re}\left[
-       e^{-ikr_{i\alpha}}
-       \frac{\partial P^q_\alpha(k)}{\partial r_{i\beta}}
-     \right],
-   \qquad
-   P^q_\alpha(k)
-   =\sum_i\frac{\sqrt{\varepsilon_\infty}
-                    q_i^{\mathrm{les}}}{ik}
-             e^{ikr_{i\alpha}}.
-
-Here :math:`\varepsilon_\infty` is set by ``epsilon_factor``. It is
-:math:`\varepsilon_\infty`, not :math:`\varepsilon_e`: without induced
-dipoles the two coincide; with induced dipoles,
-:math:`\varepsilon_e` follows from the susceptibility relation above.
-
-.. warning::
-
-   The periodic expression requires one high-frequency permittivity
-   :math:`\varepsilon_\infty` for a homogeneous bulk material. For a
-   heterogeneous interface containing materials with different
-   :math:`\varepsilon_\infty`, choosing one value is not well defined. Extending
-   LES-based BEC extraction to such systems remains an open problem.
-
-Cost and limitations
-~~~~~~~~~~~~~~~~~~~~
-
-At typical upstream settings the long-range reciprocal sum is designed to be
-a small fraction of the short-range message-passing cost.
-
-Two limitations are important:
-
-* The charges come from **local** features, so there is no explicit mechanism
-  for genuinely long-range charge transfer through mobile carriers, such as
-  induced surface charge on a macroscopic metal electrode. Coupling to an
-  explicit metallic-boundary model is the current remedy.
-* Forces are autograd derivatives of a **global** energy. Distributing force
-  evaluation across GPUs or MPI ranks is therefore not straightforward.
+Live compilation and joint energy, force and stress training accept prepared
+per-structure Ewald topology, including with :ref:`automatic execution planning
+<execution-plans>`. Born effective charges require eager execution. Frozen inference
+``.pt2`` and LAMMPS deployment do not provide the required topology inputs.

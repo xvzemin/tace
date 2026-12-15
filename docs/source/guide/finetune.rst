@@ -1,160 +1,151 @@
-Finetune Tutorial
+Fine-tune a model
 =================
 
-This section introduces how to finetune **TACE** models.
+Start in a new run directory with the :download:`TACE training YAML
+<../../../examples/train/TACE/tace.yaml>`. Set ``dataset.train_file`` to your
+structures and check the element vocabulary, reference energies and
+:ref:`label keys <training-data>` against the :doc:`starting model <foundation>`.
 
-We provide a variety of pretrained TACE foundation models. You can finetune these
-foundation models directly, or finetune your own models.
+Inspect the default plan
+------------------------
 
-Currently, TACE supports three major finetuning strategies:
+.. code-block:: bash
 
-1. Full parameters 
-2. Freeze parameters
-3. Low-Rank Adaptation (LoRA)
+   tace-finetune -m TACE-OAM-7M
+   tace-train -cn tace.yaml finetune_from_model=TACE-OAM-7M
 
+The first command prints the selected methods and trainable parameter
+counts without writing a file. The second starts a new optimizer using
+the pretrained architecture and statistics. With ``finetune: null``, the
+default is `LoRAFT <https://arxiv.org/abs/2106.09685>`__ in Interaction,
+`DoRAFT <https://proceedings.mlr.press/v235/liu24bn.html>`__ in Product
+and FullFT in Readout. All other parameters are frozen.
 
-Motivation for Finetuning
--------------------------
+Choose a method
+---------------
 
-The main goal of finetuning is to **preserve as much knowledge as possible from the
-foundation model**, while achieving high accuracy on your target task.
+Set ``finetune: {type: full}`` in the training YAML to update all trainable
+parameters. To edit a separate LoRAFT template instead, run:
 
-Therefore,  when finetuning dataset is relatively small, full-parameter finetuning is discouraged. 
-Full parameters finetuning may lead to:
+.. code-block:: bash
 
-- Overfitting due to limited training data
-- Catastrophic forgetting of knowledge learned during pretraining
+   tace-finetune -m TACE-OAM-7M --type lora
+   tace-finetune -m TACE-OAM-7M --config finetune_config.yaml --dry-run
+   tace-train -cn tace.yaml finetune_from_model=TACE-OAM-7M finetune=finetune_config.yaml
 
-To mitigate these issues, parameter-efficient finetuning methods such as LoRA and
-freezing pretrained parameters are generally preferred.
+The template contains the contents of ``finetune``, without an outer key.
+Training only reads a separate file when its path is specified.
 
-Finetuning Strategies
----------------------
+Mix methods and freeze parameters
+---------------------------------
 
-Below we describe the supported finetuning strategies and how to use them in practice.
+For example, edit ``finetune_config.yaml`` to keep the first Interaction
+fixed and freeze the Product magnitudes while learning the directions:
 
-Freezing Pretrained Parameters
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.. code-block:: yaml
 
-Freezing pretrained parameters is not discussed in detail here. In the finetuning
-configuration files that we automatically generate, **all pretrained parameters are
-frozen by default**.
+   rules:
+     - {target: interaction, type: lora, rank: 4, alpha: 8}
+     - {target: product, type: dora, rank: 8, alpha: 16}
+     - {target: readout, type: full}
+     - {target: interaction, type: freeze, layers: [0]}
+     - {target: product, type: freeze, parameters: ["*.magnitude"]}
 
-This design choice helps preserve the knowledge learned during pretraining and avoids
-overfitting when the finetuning dataset is limited.
+Preview the file and verify that ``representation.interactions.0`` shows
+zero trainable parameters. See :ref:`fine-tuning-options`
+for targets and sharing.
 
-Low-Rank Adaptation (LoRA)
-^^^^^^^^^^^^^^^^^^^^^^^^^^
+Resume or merge
+---------------
 
-In short, LoRA introduces additional trainable parameters on top of an existing model,
-according to user-specified configurations. These trainable parameters follow the same
-structural pattern as the original model layers.
+Check the validation errors in the training log. To :ref:`resume <config-resume>`
+the same optimization, use the original checkpoint and leave both
+``finetune_from_model`` and ``finetune`` unset. To export ordinary model
+weights instead, run:
 
-After training, the LoRA weights are **merged into the base model weights**, so the final
-exported model does **not introduce any additional parameters** compared to the original
-model.
+.. code-block:: bash
 
-LoRA is mainly controlled by two key hyperparameters:
+   tace-finetune -m checkpoints_epoch/last.ckpt --merge -o merged.pt
+   tace-eval -m merged.pt -i structures.xyz --device cpu
 
-- ``rank`` (int): determines the number of additional trainable parameters introduced
-  during LoRA finetuning.
-- ``alpha`` (float): controls the strength of the LoRA update.
+Use the merged model for deployment. Keep the original checkpoint for
+optimizer state, EMA and adapter parameters.
 
-The ``rank`` parameter is typically in the range of **4 to 32**. A larger
-rank increases the number of trainable LoRA parameters.
+Different elements or reference energies
+----------------------------------------
 
-The ``alpha`` parameter is commonly set within the range of **r to 2r**, where ``r`` denotes the
-LoRA rank.
-
-Replay Data
-^^^^^^^^^^^
-
-During finetuning, it is possible to mix in a portion of the training data used for
-the foundation model in order to mitigate catastrophic forgetting.
-
-However, in our current version, we do not include replay data such as
-multi-fidelity or multi-head training data during finetuning by default.
-
-
-Selecting Elements
-------------------
-
-``tace-export-elements`` exports a model for a selected set of elements. Supply
-chemical symbols or atomic numbers. The list replaces the original vocabulary
-and may contain fewer or more elements:
+For a dataset containing H, C and O, first keep just those elements:
 
 .. code-block:: bash
 
    tace-export-elements -m TACE-OAM-7M -e H C O -o HCO.pt
 
-Parameters for retained elements and shared layers are preserved, including
-the normalization of element embeddings. New element weights
-use the original layer initialization; their atomic energies and shifts default
-to zero and scales to one. 
+To change the elemental energy baseline as well, put the new H, C and O
+reference energies in the ``atomic_energy`` mapping in ``statistics_0.yaml``.
+Use the same convention as your new labels. From that directory run:
 
-Updating Atomic Energies
-------------------------
+.. code-block:: bash
 
-When the finetuning dataset uses a different reference-energy convention from
-the pretrained model, update the per-element atomic energies before starting
-finetuning. The model uses these values as the composition-dependent energy
-baseline, while the learned model predicts the remaining energy contribution.
+   tace-update -m HCO.pt -u atomic_energy
 
-``tace-update`` reads ``statistics_<fidelity_idx>.yaml`` files from the current
-directory. For example, for a single-fidelity model containing H, C, N, and O,
-prepare ``statistics_0.yaml`` with the new atomic energies:
+Use the resulting ``new_statistics.pt`` as ``finetune_from_model``, or
+``HCO.pt`` if you kept the original references. For multiple fidelities,
+use the corresponding ``statistics_<fidelity>.yaml``. See :doc:`scripts`
+for the other update options.
+
+.. _fine-tuning-options:
+
+Fine-tuning options
+-------------------
+
+``finetune_from_model`` accepts a registered name or an eager model path.
+With no source, training starts from scratch. Do not combine it with
+:ref:`resume_from_model <config-resume>`. Use ``tace-train`` for fine-tuning.
+
+``finetune`` accepts a mapping or a YAML file containing that mapping.
+With a source model, ``null`` selects the following rules:
 
 .. code-block:: yaml
 
-   atomic_energy:
-     1: -13.587222780835477
-     6: -1029.4889999855063
-     7: -1484.9814568572233
-     8: -2041.9816003861047
+   finetune:
+     rules:
+       - {target: interaction, type: lora, rank: 4, alpha: 8}
+       - {target: product, type: dora, rank: 8, alpha: 16}
+       - {target: readout, type: full}
 
-The keys may be atomic numbers, as above, or chemical symbols. The dictionary
-must contain the same elements as the pretrained model. For a multi-fidelity
-model, ``statistics_0.yaml``, ``statistics_1.yaml``, and so on update the
-corresponding fidelity. A missing file or a file without an
-``atomic_energy`` entry leaves that fidelity unchanged.
+Use a single mapping such as ``finetune: {type: full}`` for one rule.
+For example, ``finetune: {type: freeze, target: interaction, layers: [0]}``
+fixes the first Interaction and updates the remaining trainable parameters.
+Rules accept the following fields:
 
-Run the update from the directory containing the statistics files:
+``type``
+   ``full`` (FullFT) updates original parameters. ``lora`` (LoRAFT) and
+   ``dora`` (DoRAFT) adapt channel matrices, leaving base weights, biases
+   and channelwise coefficients frozen. DoRAFT also learns an independent
+   magnitude per output channel. ``freeze`` (FreezeFT) excludes parameters
+   from updates. Used alone, FreezeFT updates the remaining original
+   parameters. In mixed plans, unselected parameters stay frozen.
+``target``
+   ``node_embedding``, ``edge_embedding``, ``edge_update``, ``interaction``,
+   ``product``, ``readout``, or a module path pattern relative
+   to the model inside ``readout_fn``, such as
+   ``representation.interactions.*.linear_down``. Defaults to ``"*"`` for
+   the entire model.
+``layers``
+   Zero-based layer indices for Interaction, Product or EdgeUpdate.
+   Defaults to all layers.
+``rank``, ``alpha``
+   Positive low-rank dimension (default 4) and numerator of the update
+   scale ``alpha / rank`` (default ``alpha = rank``).
+``element_aware``, ``expert_aware``
+   Give each element or expert independent low-rank factors. Defaults
+   are ``false`` and ``true``. DoRAFT magnitudes keep both axes.
+``parameters``
+   FreezeFT only. List of parameter name patterns relative to the target,
+   e.g. ``["*.bias"]`` or ``["*.ft_adapters.*.magnitude"]``. Defaults to
+   all parameters in the target. Freezing a base matrix disables its
+   adapter. For the global target, names include ``readout_fn.``.
 
-.. code-block:: bash
-
-   tace-update -m TACE-OAM-7M.pt -u atomic_energy
-
-Example
--------
-
-Choose a registered model name from the :doc:`foundation model guide <foundation>`
-or a local model file. Registered names are downloaded and cached automatically.
-Set ``finetune_from_model: TACE-OAM-7M`` in the training configuration to start
-from that model. ``resume_from_model``.
-
-You can then follow the example below, which consists of three main steps:
-
-1. Before training, use ``tace-finetune`` to automatically generate a finetuning
-   configuration file named ``finetune_config.yaml``. You can modify this file
-   to adjust the desired finetuning parameters.
-
-2. After preparing your training config, start the finetuning process using
-   ``tace-train``. TACE will automatically load and apply the settings from
-   ``finetune_config.yaml``.
-
-3. After training is completed, use ``tace-convert-lora`` to convert the generated
-   LoRA checkpoint (``*.ckpt`` file) into a standard model by merging the LoRA
-   weights into the base model. The resulting model can then be deployed for
-   production use.
-
-Example commands are shown below:
-
-.. code-block:: bash
-
-   tace-finetune -m TACE-OMat24-7M
-
-   # Start finetuning (configuration file specified as needed)
-   tace-train -cn tace
-
-   # Merge LoRA weights into the base model
-   tace-convert-lora -m checkpoints_epoch/last.ckpt --type merge_lora
+FreezeFT takes precedence regardless of rule order. Overlapping update
+methods, unknown targets, unmatched freeze patterns and plans with no
+trainable parameters are errors.

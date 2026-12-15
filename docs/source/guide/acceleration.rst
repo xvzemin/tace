@@ -3,280 +3,209 @@
 Acceleration
 ============
 
-The standard NVIDIA GPU workflow combines EQX operators with compilation for training
-and AOTI export for inference. Set environment variables before constructing,
-loading, or exporting the model.
+Choose the command by what you need to keep: **a training checkpoint** or
+**a compiled model for inference**. Enabling compilation while training
+does not create a deployable package.
 
-Standard workflow
------------------
+Train with EQX
+--------------
 
-.. figure:: ../_static/acceleration.svg
-   :width: 100%
-
-Install EQX build dependencies from the TACE source directory and provide a 
-CUDA toolkit:
+EQX is enabled by default. Start with ``tace-train -cn tace.yaml``.
+TACE selects eligible fusions and CUDA Graphs automatically. To request
+compilation explicitly, use the same YAML:
 
 .. code-block:: bash
 
-   pip install '.[eqx]'
+   TACE_USE_COMPILE=1 tace-train -cn tace.yaml
 
-Training
-~~~~~~~~
-
-Train with EQX operators and compile the model:
-
-.. code-block:: bash
-
-   TACE_USE_EQX=1 TACE_USE_COMPILE=1 tace-train -cn tace.yaml
-
-Inference
-~~~~~~~~~
-
-Export the trained checkpoint with EQX operators and load the compiled package
-for evaluation or simulation:
-
-.. code-block:: bash
-
-   TACE_USE_EQX=1 tace-export-eval \
-     -m model.ckpt --backend aoti --device cuda
-
-.. code-block:: python
-
-   from tace.interface.ase import TACEAseCalc
-
-   calc = TACEAseCalc(model="model.pt2", device="cuda")
-
-``tace-export-eval`` produces the package for ASE/TorchSim. For LAMMPS, use
-``tace-export-lammps`` with the same ``--backend aoti --device cuda`` options;
-see :ref:`tace-export-tutorial` for loading instructions.
-
-The AOTI export commands enable the compilation path automatically.
-Exporting with ``state_dict`` or ``full_model`` does **not** compile the model.
-
-Alternative backends
---------------------
-
-In either workflow, ``TACE_USE_EQX=1`` can be replaced by the backend flags
-below for supported operators. This changes operator implementations, not the
-training or export steps. Keep ``TACE_USE_COMPILE=1`` for training and
-``--backend aoti`` for compiled inference.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 30 50
-
-   * - Priority
-     - Environment variable
-     - Scope
-   * - 1. EquivariantX
-     - ``TACE_USE_EQX=1``
-     - Convolution, ACE, element-dependent Linear, and gates
-   * - 2. OpenEquivariance
-     - ``TACE_USE_OEQ=1``
-     - Convolution
-   * - 3. EquiTorch
-     - ``TACE_USE_EQT=1``
-     - ACE
-   * - 4. cuEquivariance
-     - ``TACE_USE_CUE=1``
-     - Convolution
-
-If several flags are enabled, each operator selects the highest-priority
-backend it supports: **EQX > OEQ > EQT > CUEQ**. Different operators may therefore
-use different backends. Without an enabled, supported backend, an operator
-uses its reference PyTorch implementation.
-
-For example, replace EQX with OEQ while keeping the same workflow:
-
-.. code-block:: bash
-
-   TACE_USE_EQX=0 TACE_USE_OEQ=1 TACE_USE_COMPILE=1 tace-train -cn tace.yaml
-
-   TACE_USE_EQX=0 TACE_USE_OEQ=1 tace-export-eval \
-     -m model.ckpt --backend aoti --device cuda
-
-Explicitly disabling EQX prevents an inherited ``TACE_USE_EQX=1`` from taking
-priority. Backend flags do not replace ``TACE_USE_COMPILE`` or control TF32.
-Install the dependencies for each selected backend; a missing dependency
-raises an error rather than silently selecting another backend.
-See :ref:`installation` for installation commands.
-
-For the standard EQX workflow, the equivalent Python setup is:
-
-.. code-block:: python
-
-   from tace.utils.env import enable_acceleration
-
-   enable_acceleration(enable_eqx=True, enable_compile=True)
-
-This preserves existing settings. ``force=True`` also disables unselected
-backends. ASE and TorchSim calculators expose backend options, but an exported
-AOTI package already contains its chosen operator graph.
+Both commands produce the same kind of training checkpoint. When comparing
+epoch times, exclude initial compilation. For long-range energy, force and
+stress training, see the :doc:`LES recipe <les>`.
 
 .. _eqx-streaming:
 
-EQX in TACE
------------
+Memory and backend selection
+----------------------------
 
-|eqx-convolutions|
+EQX prioritizes throughput by default. To stream the full radial MLP in
+supported convolutions, set ``TACE_MEMORY_FIRST=1``. To use
+`OpenEquivariance <https://github.com/PASSIONLab/OpenEquivariance>`__ in place
+of EQX, install the :doc:`extra </install/install>` and set
+``TACE_USE_EQX=0 TACE_USE_OEQ=1``. See :doc:`environment_variables` for
+other backends and precision controls.
 
-.. list-table:: Model-to-operator mapping
-   :header-rows: 1
-   :widths: 34 66
+.. _execution-plans:
 
-   * - TACE operation
-     - EQX implementation
-   * - ``cgtp``
-     - ``eqx.conv.O3TensorProductConv``
-   * - ``o2_cgtp``
-     - ``eqx.conv.O2O3TensorProductConv``
-   * - ``co3``
-     - ``eqx.conv.CartesianTensorProductConv``
-   * - ``uu_o2``
-     - ``eqx.conv.UuO2TensorProductConv``
-   * - ``o2`` / ``o2_mag``
-     - ``eqx.conv.UvO2TensorProductConv``
-   * - TECE-OAM-RRA ``so2``
-     - ``eqx.models.tace.tece_oam_rra``
-   * - Standard / gated bilinear ACE
-     - ``eqx.ace.TACE`` / ``eqx.models.tace.tece_oam_rra.BilinearACE``
+Execution plans
+---------------
 
-By default, EQX streams the convolution's complete radial MLP in bounded edge
-tiles and recomputes nonlinear activations during backward, including force training.
-Edge embedding remains an ordinary PyTorch operation. Model parameters and
-checkpoint layouts are unchanged.
+Use ``tace-train`` for training, fine-tuning and resuming a checkpoint.
+TACE matches the requested outputs, live layers, precision and device. A
+matching CUDA model can run as one program. Otherwise TACE can fuse
+individual blocks and leave the remaining operations unchanged.
 
-For fusion boundaries and standalone examples, see
-:ref:`equivariantx-api-convolutions`. To switch between equivalent CGTP forms
-without retraining:
+Train and validate
+~~~~~~~~~~~~~~~~~~
+
+Place the 3BPA data in ``~/dataset/3BPA`` as specified in
+`o3.yaml <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/o3.yaml>`_.
+From the checkout root, run:
+
+.. code-block:: bash
+
+   cd examples/train/benchmark/3BPA
+   tace-train -cn o3.yaml misc.log_level=debug
+
+Check ``Training backend`` for the device, strategy and EQX backend.
+For this TF32 energy and force model, ``Training execution: compile``
+indicates that TACE compiles the predictions, loss and parameter gradients
+together on supported CUDA systems. Set ``TACE_USE_COMPILE=0`` to keep EQX
+without compilation. A regional plan may keep the existing operators
+when no further fusion applies.
+Fine-tuning keeps the configured adapters and optimizer groups.
+
+For matching FP32 energy, force and stress models, ``trainer.strategy: auto``
+selects ``SimpleDDPStrategy`` for joint loss and gradient computation.
+An explicit strategy is preserved. For eligible single-GPU runs the planner times direct
+execution and replay on real training steps, including backward. It does not
+run extra optimizer updates. Validation uses a separate forward pass.
+Exclude compilation and initial graph capture from steady-state timing.
+For a baseline, run ``TACE_USE_OPTIMIZE=0 tace-train -cn o3.yaml`` in
+a separate directory with the same data and compare validation metrics.
+
+Inspect a Python model
+~~~~~~~~~~~~~~~~~~~~~~
+
+Set the device, properties and mode before choosing a plan. Use the returned
+model for subsequent calls.
 
 .. code-block:: python
 
-   from tace.utils.env import enable_acceleration
-   from tace.lightning import convert_cgtp, load_tace
+   import torch
+   from tace import optimize
+   from tace.lightning import load_tace
 
-   enable_acceleration(enable_eqx=True)
-   model = load_tace("model.pt", device="cuda")
-   model = convert_cgtp(model, implementation="o2")  # "o3" for direct CGTP
+   device = "cuda" if torch.cuda.is_available() else "cpu"
+   model = load_tace("TACE-OAM-L", device=device, matmul="ieee")
+   model = optimize(model.eval().requires_grad_(False))
+   print(model.execution_plan)
 
-Use ``implementation="co3"`` for Cartesian contractions with a spherical
-product basis. With ``TACE_USE_EQX=1``, Cartesian harmonics, delta/epsilon
-contractions, and graph reduction are fused. Edge messages are not stored;
-radial projection uses bounded temporary workspaces. Cartesian-to-spherical
-projection follows the node-level channel Linear, outside the kernel.
-
-The default ``implementation="auto"`` switches each CGTP interaction to the
-other form. Conversion returns a copy; recreate its optimizer before training.
-
-Precision and warmup
---------------------
-
-.. list-table:: Default TF32 for FP32 operations
-   :header-rows: 1
-   :widths: 40 30 30
-
-   * - ``TACE_USE_TF32``
-     - Training
-     - Inference
-   * - Unset
-     - Enabled
-     - Disabled
-   * - ``1``
-     - Enabled
-     - Enabled
-   * - ``0``
-     - Disabled
-     - Disabled
-
-Choose precision before compilation or export; changing the environment does
-not recompile an AOTI package.
+Frozen models can reuse projections of the weights. Rebuild the plan from
+the original model after changing weights or precision. On CPU the call
+returns the original model. Set ``TACE_USE_OPTIMIZE=0`` to disable automatic
+planning without changing the :doc:`operator backend <environment_variables>`.
 
 .. _tace-export-tutorial:
 
-Export and deployment
+Compile for inference
 ---------------------
 
-.. list-table::
-   :header-rows: 1
-   :widths: 30 25 45
+.. code-block:: bash
 
-   * - Command
-     - Backend
-     - Purpose
-   * - ``tace-export-train``
-     - State dictionary
-     - Continued training or fine-tuning
-   * - ``tace-export-eval``
-     - ``state_dict`` / ``full_model``
-     - Native PyTorch inference
-   * - ``tace-export-eval``
-     - ``aoti``
-     - Compiled graph for ASE and TorchSim
-   * - ``tace-export-lammps``
-     - ``mliap`` / ``aoti``
-     - Eager or compiled LAMMPS ML-IAP model
+   tace-export-eval -m checkpoints_epoch/last.ckpt --backend aoti --device cuda -o model.pt2
 
-Commands accept checkpoints, state-dict packages, and serialized models.
-Use ``-o`` for the output path, ``-f`` for fidelity, and ``--dtype`` for
-precision. ``tace-compile`` aliases ``tace-export-eval``.
+The CUDA package is for inference on a compatible target. Check it with a
+structure before starting a simulation, for example in ASE:
+
+.. code-block:: python
+
+   from ase.io import read
+   from tace.interface.ase import TACEAseCalc
+
+   atoms = read("test.extxyz", index=0)
+   atoms.calc = TACEAseCalc("model.pt2", device="cuda")
+   print(atoms.get_potential_energy(), atoms.get_forces().shape)
+
+For a numerical check, run the same structure with the eager checkpoint,
+on the same device and at the same dtype. :doc:`torchSim` also accepts
+compiled packages. LAMMPS needs an ML-IAP loader: use :doc:`lammps` instead.
+See :doc:`checkpoint` for noncompiled exports.
+
+Run a simulation
+----------------
+
+:doc:`ASE <ase>` and :doc:`TorchSim <torchSim>` plan supported CUDA models
+automatically. Pass ``optimize=False`` to either calculator for a baseline.
+For repeated small structures, TACE compares direct evaluation and CUDA
+Graph replay on the current device. Changing the neighbors does not require
+reusing the previous edge list.
+
+For a portable TACE checkpoint, keep the training output. For a CUDA
+inference package, see :ref:`tace-export-tutorial`. To request a supported
+FP32 whole-model package explicitly, use one of the following:
+
+.. code-block:: bash
+
+   tace-export-eval -m TACE-OAM-L --device cuda --backend optimized -o potential.pt2
+   tace-export-lammps -m TACE-OAM-L --backend optimized-throughput -o potential.pt
+
+Check energies, forces and stress against the original model on the same
+structure. The second command exports a single-rank ML-IAP loader. For
+multiple ranks see :doc:`lammps`.
+
+.. _conv-weights-tutorial:
+
+Export frozen radial convolution weights
+----------------------------------------
+
+Run from the repository root with a trained checkpoint or a registered model.
+Select ``spline`` for cubic Hermite interpolation or ``sample`` to reconstruct
+radial channels from selected activations. Omitting ``--conv-weights`` keeps
+the native calculation.
+
+.. code-block:: bash
+
+   tace-export-eval -m TACE-OAM-L --conv-weights spline --device cpu -o model-spline.pt
+
+Compare forces on the same structure before using the exported model:
+
+.. code-block:: python
+
+   from ase.io import read
+   from tace.interface.ase import TACEAseCalc
+
+   atoms = read("examples/data/liquid-64.xyz", index=0)
+   atoms.calc = TACEAseCalc("TACE-OAM-L", device="cpu")
+   native_forces = atoms.get_forces()
+   atoms.calc = TACEAseCalc("model-spline.pt", device="cpu")
+   print(abs(atoms.get_forces() - native_forces).mean(), "eV/Å")
+
+To customize either method, pass its YAML file:
+
+.. code-block:: bash
+
+   tace-export-eval -m TACE-OAM-L --conv-weights examples/eval/conv_weights_spline.yaml -o model-spline.pt
+   tace-export-eval -m TACE-OAM-L --conv-weights examples/eval/conv_weights_sample.yaml -o model-sample.pt
+
+:download:`conv_weights_spline.yaml <../../../examples/eval/conv_weights_spline.yaml>`
+uses a fixed grid. :download:`conv_weights_sample.yaml <../../../examples/eval/conv_weights_sample.yaml>`
+also checks a force tolerance against the original checkpoint:
+
+.. literalinclude:: ../../../examples/eval/conv_weights_sample.yaml
+   :language: yaml
+
+Set ``structures`` to a representative set for your model. Relative paths
+are resolved from the YAML file. Omit ``validate`` to keep a fixed resolution.
+
+The log reports componentwise force MAE and maximum error. The file is
+written only after validation passes. To compile the accepted tables, use
+``tace-export-eval -m model-sample.pt --backend aoti --device cuda -o model-sample.pt2``.
+Do not pass ``--conv-weights`` again. For eager Python use, pass the same
+method or YAML path as ``conv_weights`` to ``TACEAseCalc``.
 
 .. important::
 
-   AOTI export requires PyTorch >= 2.13. If using OEQ, use OEQ >= 0.6.4.
-   Supported outputs include energy, forces, stress, virials, charges, and
-   noncollinear magnetic forces. LES is not supported by this compilation path.
+   These are inference artifacts. Use the original checkpoint for training
+   or to change precision. Validation measures agreement on the supplied
+   structures, not an error bound for unseen structures or for Hessians.
 
-ASE and TorchSim
-~~~~~~~~~~~~~~~~
+See :ref:`conv-weights-options` for the options. Both methods use the original
+angular and cutoff operations. For background on radial tabulation see
+`Symmetrix <https://github.com/wcwitt/symmetrix>`__,
+`Symmetrix-XL <https://github.com/bonan-group/symmetrix-xl>`__ and
+`JET-MLIPs <https://arxiv.org/abs/2611.31865>`__.
 
-The standard export command above writes ``model.pt2``. TACE creates
-synthetic inputs with dynamic node, edge, and graph dimensions; ``--sample``
-is an optional override, not a requirement.
+Python API
+----------
 
-``load_tace("model.pt2", device="cuda")`` also loads the compiled graph directly.
-The package does not call ``torch.compile`` again, but external operator
-registrations and their runtime dependencies remain necessary. EQX-generated
-kernels may still require first-use compilation if their cache is absent.
-Validate the exported model in the deployment environment.
-
-For non-compiled inference:
-
-.. code-block:: bash
-
-   tace-export-eval -m model.ckpt --backend state_dict --device cpu
-
-This writes ``model.ckpt-state_dict.pt``. The ``full_model`` backend instead
-writes ``model.ckpt-full_model.pt`` and is more dependent on Python package
-versions.
-
-LAMMPS
-~~~~~~
-
-Export a package and an ML-IAP loader:
-
-.. code-block:: bash
-
-   TACE_USE_EQX=1 tace-export-lammps \
-     -m model.ckpt --backend aoti --device cuda
-
-This writes:
-
-.. code-block:: text
-
-   model.ckpt-lammps_aoti.pt2   compiled package
-   model.ckpt-lammps_aoti.pt    ML-IAP loader containing the package
-
-Point LAMMPS to the loader, not the raw package:
-
-.. code-block:: text
-
-   pair_style mliap unified model.ckpt-lammps_aoti.pt 0
-   pair_coeff * * H C N
-
-Use ``--aoti-package`` to choose the package path. ML-IAP requires CUDA Kokkos;
-multi-rank runs also require CUDA-aware MPI. See :doc:`lammps` for setup.
-
-Compile for a compatible deployment OS, PyTorch/CUDA ABI, and GPU architecture.
-A CUDA package cannot be loaded on CPU. Set backend flags before exporting a
-full model or AOTI graph; they do not replace operators in an already compiled
-artifact.
+.. autofunction:: tace.optimize

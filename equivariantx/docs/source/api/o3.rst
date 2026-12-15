@@ -1,0 +1,114 @@
+.. _equivariantx-api-o3:
+
+Spherical O(3)
+==============
+
+``Irrep`` and ``Irreps`` are the e3nn types. Set ``layout="mul_ir"`` or
+``layout="ir_mul"`` to order multiplicities and components within each flat
+feature block. This does not change the parameter axes.
+
+Linear maps
+-----------
+
+``Linear`` stores one channel matrix per path by default. Use
+``weight_layout="flat"`` for a single coefficient tensor. External weights
+accept either layout; :meth:`equivariantx.o3.Linear.weight_views` exposes the
+matrices in instruction order. O(3) state loading converts between layouts,
+including e3nn's flat weights.
+
+.. autoclass:: equivariantx.o3.Linear
+   :members: forward, weight_views, weight_view_for_instruction
+
+.. autoclass:: equivariantx.o3.ElementLinear
+   :members: forward
+
+.. autoclass:: equivariantx.o3.MoEElementLinear
+   :members: forward
+
+Activations
+-----------
+
+.. autoclass:: equivariantx.o3.Gate
+   :members: forward
+
+Tensor products
+---------------
+
+.. autofunction:: equivariantx.o3.w3j
+
+Available from ``equivariantx.o3`` and its ``cgtp``, ``gtp``, ``mtp``, and ``wigner6j``
+submodules. ``TensorProduct``, ``FullyConnectedTensorProduct``,
+``FullTensorProduct``, and ``ElementwiseTensorProduct`` retain e3nn instructions,
+normalization and flat external weights, with ``torch``/``cuda`` providers.
+Each weighted instruction owns a separate parameter. In ``uvw`` its matrix
+maps the ordered input channel pairs to output channels, with shape
+``(mul1 * mul2, mul_out)``. ``weight_view_for_instruction`` exposes the same
+values with e3nn's three axes. ``uuw`` and ``u<vw`` also mix output channels.
+Channel-wise paths such as ``uuu`` and ``uvu`` store only coefficient vectors.
+Pass a flat tensor or a sequence of instruction weights to ``forward``.
+See :class:`equivariantx.o3.TensorProduct` for execution options.
+
+.. code-block:: python
+
+   from equivariantx import o3
+
+   tp = o3.FullyConnectedTensorProduct("4x0e + 4x1o", "0e + 1o", "4x0e")
+   x = tp.irreps_in1.randn(8, -1)
+   y = tp.irreps_in2.randn(8, -1)
+   output = tp(x, y)
+
+.. autoclass:: equivariantx.o3.GauntTensorProduct
+   :members: forward
+
+.. autoclass:: equivariantx.o3.MatrixTensorProduct
+   :members: forward
+
+.. autoclass:: equivariantx.o3.Wigner6jTensorProduct
+   :members: forward, forward_reference
+
+Sphere sampling and grid transforms
+-----------------------------------
+
+.. autofunction:: equivariantx.o3.s2_points
+
+.. autoclass:: equivariantx.o3.S2Grid
+   :members: forward, to_grid, from_grid
+
+Layouts
+-------
+
+.. autoclass:: equivariantx.o3.TransposeIrrepsLayout
+   :members: forward, inverse
+
+Convolutions
+------------
+
+.. autoclass:: equivariantx.o3.O3TensorProductConv
+   :members: forward
+
+.. autoclass:: equivariantx.o3.GauntTensorProductConv
+   :members: forward
+
+.. autoclass:: equivariantx.o3.MatrixTensorProductConv
+   :members: forward
+
+.. autoclass:: equivariantx.o3.Wigner6jTensorProductConv
+   :members: forward
+
+Many-body contractions
+----------------------
+
+.. autoclass:: equivariantx.o3.SymmetricContraction
+   :members: forward
+
+.. autoclass:: equivariantx.o3.AsymmetricContraction
+   :members: forward
+
+.. autoclass:: equivariantx.o3.UuuSymmetricContraction
+   :members: forward
+
+.. autoclass:: equivariantx.o3.UuuFullyConnectedSymmetricContraction
+   :members: forward
+
+.. autoclass:: equivariantx.o3.GeneralizedContraction
+   :members: forward

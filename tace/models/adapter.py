@@ -9,13 +9,20 @@ import torch
 from torch import Tensor
 
 from tace.dataset.element import TorchElement
+from tace.dataset.quantity import (
+    PROPERTIES,
+    ComputeFlag,
+    hessian_pair_indices,
+    shape_fn_for_hessian,
+)
+from tace.utils.precision import DATA_DTYPE, apply_model_precision
 
-from ..dataset.quantity import PROPERTY, ComputeFlag
+from .hessian import compute_hessians_vmap, prepare_direct_hessian_inputs
 from .lammps import Graph
 from .utils import (
     compute_atomic_virials_stresses,
-    compute_hessians_vmap,
     compute_symmetric_displacement,
+    prepare_edge_pairs,
     stress_from_virials,
 )
 
@@ -24,21 +31,105 @@ class TensorModel(torch.nn.Module):
     def __init__(self, readout_fn: torch.nn.Module):
         super().__init__()
         self.readout_fn = readout_fn
+        self.model_dtype = getattr(
+            readout_fn,
+            "model_dtype",
+            next((p.dtype for p in readout_fn.parameters()), torch.get_default_dtype()),
+        )
         self.num_fidelities = len(getattr(readout_fn, "fidelity", {})) or 1
         self._set_target_property()
         self._set_lammps_mliap()
         self.reset_fidelity_idx()
 
+    def _apply(self, fn, recurse=True):
+        return apply_model_precision(self, fn, recurse)
+
     def forward(
         self, data: Dict[str, torch.Tensor]
     ) -> Dict[str, Union[torch.Tensor, None]]:
+        data = self.prepare_property_data(data)
         graph = self.prepare_graph(data)
         RESULTS = self.readout_fn(data, graph)
         FIRST = self.first_derivative_fn(data, graph, RESULTS)
         SECOND = self.second_derivative_fn(data, graph, RESULTS, FIRST)
-        OUT = {**RESULTS, **FIRST, **SECOND}
-        # return self.denorm(OUT)
-        return OUT
+        return {**RESULTS, **FIRST, **SECOND}
+
+    def prepare_property_data(
+        self, data: Dict[str, torch.Tensor]
+    ) -> Dict[str, torch.Tensor]:
+        """Prepare element indices, FP64 physical inputs, and property-specific data."""
+        data = dict(data.items())
+        if "node_type" not in data:
+            numbers = self.readout_fn.atomic_numbers.to(data["atomic_numbers"].device)
+            indices = torch.searchsorted(numbers, data["atomic_numbers"])
+            torch._assert_async(
+                (
+                    (indices < numbers.numel())
+                    & (
+                        numbers[indices.clamp_max(numbers.numel() - 1)]
+                        == data["atomic_numbers"]
+                    )
+                ).all(),
+                "The structure contains an element not supported by this model.",
+            )
+            data["node_type"] = indices
+        else:
+            indices = data["node_type"]
+            if indices.dtype != torch.int64 or indices.ndim != 1:
+                raise TypeError("node_type must be a one-dimensional int64 tensor.")
+            torch._assert_async(
+                (
+                    (indices >= 0) & (indices < self.readout_fn.atomic_numbers.numel())
+                ).all(),
+                "node_type is outside the model element table.",
+            )
+        physical_fields = {"positions", "lattice", "edge_vector"} | set(
+            self.get_embedding_property()
+        )
+        for key in physical_fields:
+            value = data.get(key)
+            if isinstance(value, torch.Tensor) and value.is_floating_point():
+                data[key] = value.to(dtype=DATA_DTYPE)
+        if not self.lmp and "total_charge" not in data:
+            data["total_charge"] = data["positions"].new_zeros(
+                data["ptr"].numel() - 1, dtype=DATA_DTYPE
+            )
+        if not self.lmp and hasattr(self.readout_fn, "les") and "les_modes" not in data:
+            nodes = torch.arange(int(data["ptr"][-1]), device=data["positions"].device)
+            data["les_nodes"] = nodes
+            data.update(
+                self.readout_fn.les.les.prepare(
+                    data["lattice"],
+                    data["batch"][nodes],
+                    data.get("pbc"),
+                    total_charge=data.get("total_charge"),
+                )
+            )
+        if self.uses_reciprocal_weights():
+            if not torch.compiler.is_compiling():
+                prepare_edge_pairs(data)
+        else:
+            data.pop("edge_pair_rows", None)
+            data.pop("edge_pair_inverse", None)
+        if "direct_hessian" in self.get_target_property() and not self.lmp:
+            data = prepare_direct_hessian_inputs(
+                data, self.readout_fn.pair_representation.cutoff
+            )
+        return data
+
+    def uses_reciprocal_weights(self) -> bool:
+        """Whether the radial branch and requested derivatives permit reciprocal edges."""
+        rep = getattr(self.readout_fn, "representation", None)
+        return (
+            not self.lmp
+            and getattr(rep, "reciprocal_radial", False)
+            and (rep.interactions[0].use_eqx or getattr(rep, "use_luna", False))
+            and not (
+                self.flags.compute_edge_forces
+                or self.flags.compute_atomic_virials
+                or self.flags.compute_atomic_stresses
+            )
+        )
 
     def denorm(
         self, out: Dict[str, Union[torch.Tensor, None]]
@@ -65,7 +156,6 @@ class TensorModel(torch.nn.Module):
         V = None
         S = None
         P = None
-        M = None
         C_MAG_F = None
         NC_MAG_F = None
         EDGE_F = None
@@ -79,8 +169,6 @@ class TensorModel(torch.nn.Module):
             inputs.append(graph.displacement)
         if self.flags.compute_polarization or self.flags.compute_conservative_dipole:
             inputs.append(data["electric_field"])
-        # if self.flags.compute_magnetization:
-        #     inputs.append(data["magnetic_field"])
         if self.flags.compute_collinear_magnetic_forces:
             inputs.append(data["initial_collinear_magmoms"])
         if self.flags.compute_noncollinear_magnetic_forces:
@@ -117,9 +205,6 @@ class TensorModel(torch.nn.Module):
             grad = grads[idx]
             P = torch.zeros_like(data["electric_field"]) if grad is None else -grad
             idx += 1
-        # if self.flags.compute_magnetization:
-        #     M = -grads[idx]
-        #     idx += 1
         if self.flags.compute_collinear_magnetic_forces:
             grad = grads[idx]
             C_MAG_F = (
@@ -153,7 +238,7 @@ class TensorModel(torch.nn.Module):
                     data["edge_index"],
                     graph.lattice,
                     data["batch"],
-                    data["node_attrs"].size(0),
+                    data["node_type"].size(0),
                     self.flags.compute_atomic_virials,
                     self.flags.compute_atomic_stresses,
                     data.get("pbc"),
@@ -165,7 +250,7 @@ class TensorModel(torch.nn.Module):
             "stress": S,
             "polarization": P,
             "conservative_dipole": P,
-            "magnetization": M,
+            "magnetization": None,
             "collinear_magnetic_forces": C_MAG_F,
             "noncollinear_magnetic_forces": NC_MAG_F,
             "edge_forces": EDGE_F,
@@ -189,7 +274,6 @@ class TensorModel(torch.nn.Module):
 
         forces = first_derivative["forces"]
         polarization = first_derivative["polarization"]
-        magnetization = first_derivative["magnetization"]
 
         inputs_list: list[torch.Tensor] = []
         if self.flags.compute_born_effective_charges:
@@ -199,12 +283,10 @@ class TensorModel(torch.nn.Module):
 
         BEC = None
         ALPHA = None
-        CHI_M = None
         HESSIAN = None
 
         BECList = []
         ALPHAList = []
-        # CHI_MList = []
         if (
             self.flags.compute_conservative_polarizability
             or self.flags.compute_born_effective_charges
@@ -244,35 +326,21 @@ class TensorModel(torch.nn.Module):
             BEC = BEC.transpose(1, 0)  #        # [atoms, 3 (pol), 3 (pos)]
             ALPHA = torch.stack(ALPHAList, dim=1)  # [B,3,3]
 
-        # if self.flags.compute_magnetization:
-        #     MF = data["magnetic_field"]
-        #     for i in range(3):
-        #         mag_i = magnetization.sum(dim=0)[i]
-        #         CHI_M = torch.autograd.grad(
-        #             outputs=mag_i,
-        #             inputs=[MF],
-        #             retain_graph=(
-        #                 i != 2
-        #                 or self.training
-        #                 or self.flags.compute_hessians
-        #             ),
-        #             create_graph=self.training,
-        #             allow_unused=True,
-        #         )[0]
-        #         if CHI_M is None:
-        #             CHI_M = torch.zeros_like(MF)
-        #         CHI_MList.append(CHI_M)  # [B,3]
-        #     CHI_M = torch.stack(CHI_MList, dim=1)  # [B,3,3]
-
         # Sampled Hessian training is disabled, only allow eval.
         if self.flags.compute_hessian:
-            HESSIAN = compute_hessians_vmap(forces, graph.positions)
+            num_atoms = graph.positions.shape[0]
+            gradient = compute_hessians_vmap(forces, graph.positions)
+            blocks = shape_fn_for_hessian(
+                gradient.reshape(3 * num_atoms, 3 * num_atoms), num_atoms
+            )
+            source, target = hessian_pair_indices(data["ptr"])
+            HESSIAN = blocks.reshape(num_atoms, num_atoms, 3, 3)[source, target]
 
         return {
             "hessian": HESSIAN,
             "conservative_polarizability": ALPHA,
             "born_effective_charges": BEC,
-            "magnetic_susceptibility": CHI_M,
+            "magnetic_susceptibility": None,
         }
 
     def prepare_graph(self, data: Dict[str, torch.Tensor]) -> Graph:
@@ -285,11 +353,11 @@ class TensorModel(torch.nn.Module):
 
         if self.lmp:
             for p in self.get_target_property():
-                for requires_grad_p in PROPERTY[p]["requires_grad_with"]:
+                for requires_grad_p in PROPERTIES[p]["requires_grad_with"]:
                     if p != "forces":
                         data[requires_grad_p].requires_grad_(True)
-            dtype = data["node_attrs"].dtype
-            device = data["node_attrs"].device
+            dtype = DATA_DTYPE
+            device = data["node_type"].device
             nlocal, nghosts = data["natoms"][0], data["natoms"][1]
             num_graphs = 2
             displacement = None
@@ -317,12 +385,12 @@ class TensorModel(torch.nn.Module):
                 data["positions"].requires_grad_(True)
             requires_grad_p_list = []
             for p in self.get_target_property():
-                for requires_grad_p in PROPERTY[p]["requires_grad_with"]:
+                for requires_grad_p in PROPERTIES[p]["requires_grad_with"]:
                     requires_grad_p_list.append(requires_grad_p)
                     if requires_grad_p != "edge_vector":
                         data[requires_grad_p].requires_grad_(True)
-            dtype = data["node_attrs"].dtype
-            device = data["node_attrs"].device
+            dtype = DATA_DTYPE
+            device = data["positions"].device
             positions = data["positions"]
             num_graphs = data["ptr"].numel() - 1
             if self.flags.compute_virials or self.flags.compute_stress:
@@ -341,7 +409,9 @@ class TensorModel(torch.nn.Module):
             edge_vector = (
                 data["positions"][target]
                 - data["positions"][source]
-                + torch.einsum("ni,nij->nj", data["edge_shifts"], edge_lattice)
+                + torch.einsum(
+                    "ni,nij->nj", data["edge_shifts"].to(dtype), edge_lattice
+                )
             )
             if "edge_vector" in requires_grad_p_list:
                 edge_vector.requires_grad_(True)
@@ -365,7 +435,7 @@ class TensorModel(torch.nn.Module):
             lattice=lattice,
             node_fidelity=node_fidelity,
             num_atoms_arange=num_atoms_arange,
-            node_type=data["node_attrs"].argmax(dim=-1),
+            node_type=data["node_type"],
         )
 
     def get_fidelity_idx(self) -> int:
@@ -377,14 +447,18 @@ class TensorModel(torch.nn.Module):
 
     def get_embedding_property(self) -> list[str]:
         embedding_property = set(self.readout_fn.embedding_property)
+        les = getattr(getattr(self.readout_fn, "les", None), "les", None)
+        if les is not None and les.use_charge_conservation:
+            embedding_property.add("total_charge")
         for target in self.get_target_property():
-            required = PROPERTY[target]["must_be_with"] + PROPERTY[target][
-                "requires_grad_with"
-            ]
+            required = (
+                PROPERTIES[target]["must_be_with"]
+                + PROPERTIES[target]["requires_grad_with"]
+            )
             embedding_property.update(
                 p
                 for p in required
-                if p in PROPERTY and PROPERTY[p]["enable_embedding"]
+                if p in PROPERTIES and PROPERTIES[p]["enable_embedding"]
             )
         atomic_basis = getattr(self.readout_fn, "model_config", {}).get(
             "atomic_basis", {}
@@ -393,8 +467,7 @@ class TensorModel(torch.nn.Module):
         if isinstance(atomic_basis_type, str):
             atomic_basis_type = [atomic_basis_type]
         if atomic_basis_type is not None and any(
-            interaction == "o2_mag"
-            for interaction in atomic_basis_type
+            interaction == "uv_o2_mag" for interaction in atomic_basis_type
         ):
             embedding_property.add("initial_noncollinear_magmoms")
         return list(embedding_property)
@@ -412,12 +485,12 @@ class TensorModel(torch.nn.Module):
 
         self.compute_first_derivative = False
         for p in target_property:
-            if PROPERTY[p]["first_derivative"]:
+            if PROPERTIES[p]["first_derivative"]:
                 self.compute_first_derivative = True
 
         self.compute_second_derivative = False
         for p in target_property:
-            if PROPERTY[p]["second_derivative"]:
+            if PROPERTIES[p]["second_derivative"]:
                 self.compute_second_derivative = True
 
         self.retain_graph = self.compute_second_derivative
@@ -432,7 +505,7 @@ class TensorModel(torch.nn.Module):
         self.lmp = enable
 
     def get_model_dtype(self) -> torch.dtype:
-        return self.readout_fn.cutoff.dtype
+        return self.model_dtype
 
     def get_max_neighbors(self) -> Union[int, None]:
         return self.readout_fn.max_neighbors
@@ -440,7 +513,7 @@ class TensorModel(torch.nn.Module):
     def get_cutoff(self) -> float:
         return float(self.readout_fn.cutoff.item())
 
-    def get_atomic_numbers(self) -> float:
+    def get_atomic_numbers(self) -> list[int]:
         return [int(z) for z in self.readout_fn.atomic_numbers.cpu().tolist()]
 
     def get_torch_element(self) -> TorchElement:

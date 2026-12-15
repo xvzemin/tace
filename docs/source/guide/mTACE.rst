@@ -1,199 +1,120 @@
-Magnetic TACE
-=============
+mTACE: train magnetic potentials
+================================
 
-mTACE learns magnetic potential energy surfaces with or without spin--orbit coupling (SOC) 
-for both collinear and noncollinear magnetic systems.
+Choose the recipe by the symmetry of the **reference calculations**.
+Without spin–orbit coupling (SOC), all spins can rotate **together** while
+the lattice stays fixed. With SOC, that rotation can change the energy.
 
-Installation
-------------
+.. tab-set::
 
-Standard e3nn supports full :math:`O(3)` equivariance but does not account for time-reversal symmetry.
-For an SOC model with explicit time-reversal symmetry, install time-reversal e3nn:
+   .. tab-item:: CrN · no SOC
 
-.. code-block:: bash
+      From the repository root, download the collinear data, then train:
 
-   pip install --force-reinstall --no-deps \
-     "e3nn @ git+https://github.com/xvzemin/e3nn.git@time-reversal"
-   python -c "from e3nn import o3; print(o3.Irrep('1eo'))"
+      .. code-block:: bash
 
-Time-reversal e3nn supplies :math:`O(3)\times\mathbb Z_2^{\mathcal T}`
-operations; EquivariantX supplies the local
-:math:`O(2)\times\mathbb Z_2^{\mathcal T}` operations. EquivariantX is bundled
-with TACE. For ``o2_mag``, time-reversal support is detected automatically;
-there is no separate YAML switch. The explicit non-SOC construction also
-preserves time reversal with standard e3nn, as explained below.
+         python examples/data/download_CrN.py
+         cd examples/train/mTACE
+         tace-train -cn nosoc_o2_mtace.yaml
 
-Disable backends that do not support time-odd irreps when constructing a
-time-reversal SOC model:
+      This construction preserves spin rotations and time reversal with
+      standard e3nn. Do not use independent spin rotations to augment SOC data.
 
-.. code-block:: bash
+   .. tab-item:: Fe-DeepSpin · SOC
 
-   export TACE_USE_OEQ=0 TACE_USE_CUE=0 TACE_USE_EQT=0
+      Install :ref:`time-reversal e3nn <install-time-reversal>`. From the
+      repository root:
 
-This does not disable PyTorch compilation; see :doc:`acceleration`.
+      .. code-block:: bash
 
+         python examples/data/download_FeDeepSpin.py
+         cd examples/train/mTACE
+         tace-train -cn soc_o2_mtace.yaml
 
-Training
---------
+      Use ``soc_w6j_mtace.yaml`` for the Wigner-6j interaction instead.
 
-Data and commands
-~~~~~~~~~~~~~~~~~
+Keep the `magnetic YAMLs <https://github.com/xvzemin/tace/tree/main/examples/train/mTACE>`__
+and their sibling ``TACE`` directory together. The run writes
+``checkpoints_epoch/last.ckpt``; use :ref:`magnetic-relaxation` to pass magnetic
+moments to this model in ASE.
 
-Provide ``initial_noncollinear_magmoms`` with shape ``(num_atoms, 3)``.
-Collinear moments can use the same vector field, for example
-:math:`\mathbf m_i=(0,0,m_i)`. Magnetic-force labels, when available, use
-``noncollinear_magnetic_forces`` with the same shape and convention
+Bring your own spin data
+------------------------
 
-.. math::
+* Supply ``initial_noncollinear_magmoms`` as one three-component vector per
+  atom. For collinear data use :math:`(0,0,m_i)` with the **signed** scalar.
+  Magnetic-force labels (the examples use ``noncollinear_magnetic_forces``)
+  have the same shape and convention
+  :math:`-\partial E/\partial\mathbf m_i`. If unavailable, remove their
+  loss and validation metrics together.
+* Set ``model.config.fidelity[].magnetic_scale`` per element and fidelity,
+  in magnetic-moment units. This is **not** the neighbor cutoff in Å.
+  The Fe recipe uses ``{26: 5.0}``. With ``null``, the estimate from training
+  statistics is :math:`1.2\max_i\lVert\mathbf m_i\rVert+0.1` for that
+  element. Check that your intended moment range lies strictly below it:
+  the magnetic radial coordinate saturates at the cutoff.
 
-   \mathbf F_i^{\mathrm{mag}}
-   =-\frac{\partial E}{\partial\mathbf m_i}.
+See :ref:`magnetic-symmetries` for the symmetry choices and :ref:`dataset-downloads`
+for the original datasets.
 
-Start from ``example/train/soc_o2_mtace.yaml`` or
-``example/train/nonsoc_o2_mtace.yaml``. Keep their base configurations alongside
-them as described in :doc:`details/defaults`. Update the dataset paths, field mapping,
-LMDB shard directories, and magnetic cutoff settings for your data.
-The examples include magnetic-force losses and validation metrics; remove these entries
-if those labels are unavailable.
+.. _magnetic-relaxation:
 
-Run the appropriate configuration from ``example/train``:
+Magnetic relaxation (experimental)
+----------------------------------
 
-.. code-block:: bash
+TACE provides a development-stage ASE optimizer for self-consistent magnetic
+and structural relaxation.  The workflow is fixed rather than a simultaneous
+update of all six per-atom components:
 
-   cd example/data
-   python download_FeDeepSpin.py
-   cd ../train
-   tace-train -cn soc_o2_mtace.yaml
+#. Hold the atomic structure and cell fixed and relax the non-collinear
+   magnetic moments until ``mag_fmax`` is below its threshold.
+#. Hold the converged magnetic moments fixed and take one atomic-coordinate
+   step.
+#. Repeat the magnetic relaxation at the updated structure.
+#. Continue until both the magnetic and atomic force criteria are satisfied.
 
-   # For non-SOC data, use instead:
-   # cd ../data
-   # python download_CrN.py
-   # cd ../train
-   # tace-train -cn nonsoc_o2_mtace.yaml
-
-Symmetry selection
-------------------
-
-.. code-block:: yaml
-
-   defaults:
-     - soc_o2_mtace@_global_
-     - _self_
-
-   model:
-     config:
-       parity: true
-       Lmax: 2
-       lmax: 2
-       mmax: 2
-       num_channel: 64
-       angular_basis:
-         magnetic_Lmax: 2
-         use_spin_orbit_coupling: true
-       atomic_basis:
-         type: o2_mag
-         edge_nonlinear: gate
-         scalar_act: [silu, tanh]
-         tensor_act: sigmoid
-         use_radial_rotary_attention: false
-         num_head: 2
-       radial_basis:
-         apply_cutoff: false
-         num_mag_radial_basis: 10
-         hidden: [64, 64]
-       node_update:
-         magnetic_type: element
-       readout_emlp:
-         use_one_body_magmoms: true
-       fidelity:
-         - name: LCAO
-         - # We recommend using ground-state isolated-atom energies provided by the user.
-           atomic_energy: null 
-           # Illustrative Fe cutoff; replace after checking your data
-           magnetic_scale:
-             26: 5.0
-
-SOC uses the same rotation for positions and moments; non-SOC allows spatial
-and spin rotations independently. Spatial inversion reverses positions but
-not axial magnetic moments. Time reversal reverses all moments together but
-leaves positions unchanged.
-
-.. list-table:: Guaranteed physical symmetries
-   :header-rows: 1
-   :widths: 45 15 15 25
-
-   * - Symmetry
-     - ``parity``
-     - ``use_spin_orbit_coupling``
-     - e3nn installation
-   * - :math:`SO(3)`
-     - ``false``
-     - ``true``
-     - Standard
-   * - :math:`O(3)`
-     - ``true``
-     - ``true``
-     - Standard
-   * - :math:`O(3)\times\mathbb Z_2^{\mathcal T}`
-     - ``true``
-     - ``true``
-     - Time-reversal
-   * - :math:`O(3)_{\mathrm{space}}\times SO(3)_{\mathrm{spin}}
-       \times\mathbb Z_2^{\mathcal T}`
-     - ``true``
-     - ``false``
-     - Standard or time-reversal
-
-For SOC data, prefer ``parity: true`` with time-reversal e3nn. For non-SOC
-data, prefer the explicit non-SOC configuration; neither requires symmetry
-augmentation for its matching data. If the ``parity: true`` SOC architecture
-is deliberately trained on non-SOC data, set
-``dataset.augmentation: [spin_rotation]``. With standard e3nn, use
-``[spin_rotation, time_reversal]`` instead; on SOC data, use only
-``[time_reversal]``. Augmentation samples missing symmetries but does not make
-them exact. Do not apply independent spin rotations to SOC data. See
-:doc:`details/dataset`.
-
-Magnetic cutoff and readout
----------------------------
-
-Cutoff and radial features
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The configuration field ``model.config.fidelity[].magnetic_scale`` supplies
-the magnetic cutoff :math:`m_{\mathrm{cut},Z,f}` for element :math:`Z` and
-fidelity :math:`f`.
-an atomic-number-to-cutoff mapping, or ``null``. Explicit values are used
-directly. With ``null``, the training statistics give
-
-.. math::
-
-   m_{\mathrm{cut},Z,f}
-   =1.2\max_{i\in\mathcal D_{Z,f}}\|\mathbf m_i\|+0.1,
-
-where :math:`\mathcal D_{Z,f}` contains the corresponding training moments.
-The cutoff is fixed during training and uses the same units as the moments,
-usually :math:`\mu_{\mathrm B}`. It is distinct from the spatial neighbor
-cutoff ``model.config.cutoff``.
-
-.. warning::
-
-   You must review and explicitly set ``fidelity[].magnetic_scale`` for every
-   fidelity before magnetic training. Although TACE can estimate it from
-   ``max_noncollinear_magmoms_norm_by_element``, use that estimate only as a
-   reference, not as a validated physical cutoff. Cover the training data,
-   isolated-atom scans, and intended magnetic-relaxation range, including
-   elements whose training moments are zero. Keep the intended range strictly
-   below the cutoff: radial features saturate beyond it, and the derivative
-   generally jumps at the boundary.
-
-
-One-body magnetic energy
+Optional cell relaxation
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-To ensure physically reasonable extrapolation behavior, we recommend including 
-spin-energy scans of isolated atoms in the training data.
+Cell relaxation is disabled by default.  When ``optimize_cell=True``, the cell
+is updated together with the atomic coordinates during the structural step and
+``cell_fmax`` is also checked.  The calculator must provide stress for this
+mode.  Models without a stress output can use the default fixed-cell workflow.
 
+Example
+~~~~~~~
 
+The magnetic input is mapped to the corresponding ``Atoms`` array through
+``GeneralTACEAseCalc.keys``.  See :doc:`ase` for the general additional-input
+calculator interface.
 
+.. code-block:: python
 
+   from ase.io import read
+
+   from tace.interface.ase import GeneralTACEAseCalc, MagneticFIRE
+
+   atoms = read("input.xyz")
+   atoms.calc = GeneralTACEAseCalc(
+       model="model.pt",
+       keys={"initial_noncollinear_magmoms": "spin"},
+   )
+
+   optimizer = MagneticFIRE(
+       atoms,
+       magmom_key="spin",
+       optimize_cell=False,
+       position_fmax=0.05,
+       magmom_fmax=0.01,
+       position_maxstep=0.1,
+       magmom_maxstep=0.02,
+       magmom_steps=1000,
+   )
+   optimizer.run(steps=1000)
+
+The complete executable example keeps all settings as uppercase constants in
+``examples/ase/magnetic_relax.py``.
+
+.. autoclass:: tace.interface.ase.optimizer.MagneticFIRE
+   :no-members:
+   :show-inheritance:

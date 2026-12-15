@@ -1,0 +1,11 @@
+type: sample
+segments_per_angstrom: 16
+num_channels: 7
+
+# Optional: compare with the original checkpoint before writing the export.
+validate:
+  structures: ../data/liquid-64.xyz  # relative to this YAML file
+  force_mae: 1.0e-5  # eV/Å per Cartesian component
+  # force_max: 1.0e-4           # eV/Å
+  # energy_mae_per_atom: 1.0e-6 # eV/atom
+  # stress_mae: 1.0e-6          # eV/Å³

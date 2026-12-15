@@ -7,12 +7,13 @@ import math
 from typing import Any, Optional
 
 import torch
-import torch.distributed as dist
 from omegaconf import ListConfig
 from torch import nn
 
-from .mse_fn import LOSS_FN
-from .registry import prepare_loss_function_kwargs
+from tace.utils.precision import DATA_DTYPE
+
+from .common import has_valid_labels
+from .registry import LOSS_FN, prepare_loss_function_kwargs
 
 
 class UncertaintyLoss(nn.Module):
@@ -50,27 +51,20 @@ class UncertaintyLoss(nn.Module):
         )
         self.log_sigmas = nn.ParameterDict()
         for p, val in zip(loss_property, init_log_sigmas):
-            self.log_sigmas[p] = nn.Parameter(
-                torch.tensor(val, dtype=torch.get_default_dtype())
-            )
+            self.log_sigmas[p] = nn.Parameter(torch.tensor(val, dtype=DATA_DTYPE))
 
     def forward(self, pred, label):
         total_loss = 0.0
         for i, (p, fn_name) in enumerate(
             zip(self.loss_property, self.loss_function_name)
         ):
-            p_loss = LOSS_FN[fn_name](pred, label, **self.loss_function_kwargs[i])
-            log_sigma = self.log_sigmas[p]
-            regularizer = log_sigma
-            if p in {"stress", "direct_stress", "virials", "direct_virials"}:
-                valid = torch.isfinite(label[p])
-                if f"{p}_mask" in label:
-                    valid = valid & label[f"{p}_mask"]
-                weight = label["entropy"] * label[f"{p}_weight"]
-                present = (valid & (weight.reshape(-1, 1, 1) > 0)).any().long()
-                if dist.is_available() and dist.is_initialized():
-                    dist.all_reduce(present, op=dist.ReduceOp.MAX)
-                regularizer = log_sigma * present
+            kwargs = self.loss_function_kwargs[i]
+            if not self.training and "_dens_" in fn_name:
+                fn_name = fn_name.replace("_dens_", "_")
+                kwargs = {k: v for k, v in kwargs.items() if k != "dens_loss_ratio"}
+            p_loss = LOSS_FN[fn_name](pred, label, **kwargs)
+            log_sigma = self.log_sigmas[p].to(DATA_DTYPE)
+            regularizer = log_sigma * has_valid_labels(label, p)
             total_loss += 0.5 * torch.exp(-log_sigma) * p_loss + regularizer
         return total_loss
 

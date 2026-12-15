@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 import torch
 
 from .common import apply_element_weights
-from .mse_fn import register_loss
+from .registry import register_loss
 
 
 @register_loss
@@ -83,7 +83,7 @@ def mse_direct_forces_curl(
             create_graph=True,
         )[0].reshape(-1)
 
-        curl_ab = grad_a[b] - grad_b[a]
+        curl_ab = grad_a[b].double() - grad_b[a].double()
 
         losses.append(curl_ab**2)
 

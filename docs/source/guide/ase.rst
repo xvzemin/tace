@@ -1,81 +1,91 @@
-ASE Calculator
+ASE calculator
 ==============
 
-This tutorial demonstrates how to use a TACE model as a calculator within ASE (Atomic Simulation Environment).
-
-ASE Calculator documentation: `ASE Calculator <https://wiki.fysik.dtu.dk/ase/ase/calculators/calculator.html>`_
-
-For optimization, molecular dynamics, and other examples, see the
-`TACE ASE examples <https://github.com/xvzemin/tace/tree/main/example/ase>`_.
+Predict the total energy, forces and stress of a two-atom silicon cell
+using `ASE <https://docs.ase-lib.org/>`__ and the released TACE-OAM-7M model.
 
 .. code-block:: python
 
-    from ase import units
+   from ase.build import bulk
+   from tace.interface.ase import TACEAseCalc
+
+   atoms = bulk("Si", "diamond", a=5.43)
+   atoms.calc = TACEAseCalc("TACE-OAM-7M", device="cpu", dtype="float32")
+   print(atoms.get_potential_energy())  # eV for the cell
+   print(atoms.get_forces().shape)      # (2, 3)
+   print(atoms.get_stress().shape)      # (6,)
+
+The first call downloads the weights if they are not cached. Expect about
+**−10.82 eV for the two atoms together**. The forces are near zero in this
+symmetric structure. To see a nonzero force, displace one atom in the same cell:
+
+.. code-block:: python
+
+   atoms.positions[0, 0] += 0.05       # Å
+   print(atoms.get_forces()[0, 0])     # about -0.66 eV/Å
+
+Replace ``"TACE-OAM-7M"`` with a :doc:`registered model name <foundation>`,
+your :ref:`trained weights <first-calculator>` or a compatible
+:ref:`compiled package <tace-export-tutorial>`.
+
+For this periodic cell ASE returns a total energy in eV, one force vector in
+eV/Å per atom, and six stress components in eV/Å³. For a multi-fidelity
+model, pass ``fidelity_idx`` to select the fitted head; the index must match
+the training data. Use the `ASE examples <https://github.com/xvzemin/tace/tree/main/examples/ase>`__
+for molecular vibrations and transition-state searches.
+
+.. dropdown:: Relax the atoms in a fixed cell
+
+   Relax the displaced silicon structure using the same calculator:
+
+   .. code-block:: python
+
+      from ase.optimize import BFGS
+
+      converged = BFGS(atoms, logfile=None).run(fmax=0.02, steps=30)
+      print(converged)  # True when the largest atomic force is below 0.02 eV/Å
+
+.. _ase-neighbor-lists:
+
+Neighbor lists
+--------------
+
+Set ``neighborlist_backend`` to select a :doc:`neighbor_list` implementation
+(default: ``"matscipy"``). For repeated calls in MD, ``neighbor_skin=0.5``
+reuses a candidate list with a 0.5 Å skin. The default ``0.0`` disables reuse.
+
+Additional inputs
+-----------------
+
+``GeneralTACEAseCalc.keys`` maps each model input to a key in
+``Atoms.info`` (per system) or ``Atoms.arrays`` (per atom):
+
+.. code-block:: python
+
     from ase.io import read
-    from tace.interface.ase import TACEAseCalc, add_dispersion
+    from tace.interface.ase import GeneralTACEAseCalc
 
-    device = "cuda"           # Use "cpu" when CUDA is unavailable
-    dtype = "float32"         # "float32" or "float64"
-    model_path = "model.pt"   # .pt, .pth, .ckpt, or compatible .pt2
-    fidelity_idx = 0
-    atoms = read("structure.xyz", index=0)
-
-    dispersion = False
-
-    calc = TACEAseCalc(
-        model_path,
-        device=device,
-        dtype=dtype,
-        fidelity_idx=fidelity_idx,
+    atoms = read("magnetic_structure.xyz")
+    atoms.calc = GeneralTACEAseCalc(
+        "mtace.pt", keys={"initial_noncollinear_magmoms": "spin"}
     )
-    if dispersion:  # Requires: pip install torch-dftd
-        calc = add_dispersion(
-            base_calc=calc,
-            damping="bj",  # choices: ["zero", "bj", "zerom", "bjm"]
-            dispersion_xc="pbe",
-            dispersion_cutoff=40.0 * units.Bohr,
-        )
-    atoms.calc = calc
 
-
-Models with additional inputs
------------------------------
-
-``GeneralTACEAseCalc`` is intended for TACE models that require physical input
-quantities beyond atomic numbers, positions, and the cell. For example,
-mTACE requires initial non-collinear magnetic moments.
-
-The ``keys`` argument maps each TACE embedding property to the corresponding
-key stored in ``Atoms.info`` or ``Atoms.arrays``.  The calculator determines the
-storage location from the property scope:
-
-- Per-system inputs, such as ``total_charge``, are read from ``Atoms.info``.
-- Per-atom inputs, such as ``initial_noncollinear_magmoms``, are read from
-  ``Atoms.arrays``.
-
-For an mTACE model whose non-collinear magnetic moments are stored as ``spin``:
+Only if your model needs an additional D3 correction, install ``tace[d3]``
+and wrap the base calculator; do not add a correction already present in
+its targets:
 
 .. code-block:: python
 
-   from ase.io import read
+   from tace.interface.ase import TACEAseCalc, add_dispersion
 
-   from tace.interface.ase import GeneralTACEAseCalc
+   atoms.calc = add_dispersion(TACEAseCalc("TACE-OAM-L", device="cpu"),
+                               dispersion_xc="pbe")
 
-   atoms = read("magnetic_structure.xyz")
-   atoms.calc = GeneralTACEAseCalc(
-       model="mtace.ckpt",
-       keys={"initial_noncollinear_magmoms": "spin"},
-   )
+Calculator API
+--------------
 
-Multiple additional inputs can be mapped in the same ``keys`` dictionary.  Use
-the original ``TACEAseCalc`` for models that do not require such inputs.
-
-
-.. autoclass:: tace.interface.ase.calculator.TACEAseCalc
+.. autoclass:: tace.interface.ase.TACEAseCalc
    :no-members:
-   :show-inheritance:
 
-   
-.. autoclass:: tace.interface.ase.general_calculator.GeneralTACEAseCalc
+.. autoclass:: tace.interface.ase.GeneralTACEAseCalc
    :no-members:
-   :show-inheritance:

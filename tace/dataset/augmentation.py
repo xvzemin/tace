@@ -49,7 +49,7 @@ def validate_augmentations(
     return augmentations
 
 
-def _first_tensor(data, names: tuple[str, ...]):
+def first_tensor(data, names: tuple[str, ...]):
     for name in names:
         value = getattr(data, name, None)
         if torch.is_tensor(value):
@@ -57,7 +57,7 @@ def _first_tensor(data, names: tuple[str, ...]):
     return None
 
 
-def _random_rotation(reference: torch.Tensor) -> torch.Tensor:
+def random_rotation(reference: torch.Tensor) -> torch.Tensor:
     sample_dtype = (
         torch.float32
         if reference.dtype in (torch.float16, torch.bfloat16)
@@ -107,20 +107,39 @@ class AugmentedDataset(Dataset):
     def __len__(self):
         return len(self.dataset)
 
+    @property
+    def sample_fingerprint(self):
+        return getattr(self.dataset, "sample_fingerprint", None)
+
     def __getitem__(self, index):
-        data = copy(self.dataset[index])
+        return self.transform(self.dataset[index])
+
+    def __getitems__(self, indices):
+        graphs = (
+            self.dataset.__getitems__(indices)
+            if hasattr(self.dataset, "__getitems__")
+            else [self.dataset[index] for index in indices]
+        )
+        return [self.transform(graph) for graph in graphs]
+
+    def get_sizes(self, indices=None):
+        """Return cached sizes; rotations and time reversal preserve topology."""
+        return self.dataset.get_sizes(indices)
+
+    def transform(self, graph):
+        data = copy(graph)
 
         if "spin_rotation" in self.augmentations:
-            reference = _first_tensor(data, PROPERTIES)
+            reference = first_tensor(data, PROPERTIES)
             if reference is not None:
-                rotation = _random_rotation(reference)
+                rotation = random_rotation(reference)
                 for name in PROPERTIES:
                     value = getattr(data, name, None)
                     if torch.is_tensor(value):
                         setattr(data, name, value @ rotation.mT)
 
         if "time_reversal" in self.augmentations:
-            reference = _first_tensor(data, PROPERTIES)
+            reference = first_tensor(data, PROPERTIES)
             if reference is not None and torch.rand((), device=reference.device) < 0.5:
                 for name in PROPERTIES:
                     value = getattr(data, name, None)

@@ -1,3 +1,8 @@
+################################################################################
+# Authors: pytorch-optimizer contributors
+# License: Apache-2.0, see notice below
+################################################################################
+
 """
 To avoid dependency, copy from https://github.com/kozistr/pytorch_optimizer/blob/main/pytorch_optimizer/lr_scheduler/wsd.py
 
