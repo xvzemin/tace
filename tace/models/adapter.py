@@ -105,6 +105,18 @@ class TensorModel(torch.nn.Module):
                     total_charge=data.get("total_charge"),
                 )
             )
+        if (
+            not self.lmp
+            and hasattr(getattr(self.readout_fn, "representation", None), "nemora")
+            and "fmm_atoms" not in data
+        ):
+            from tace.dataset.multipole_graph import multipole_graph
+
+            data.update(
+                multipole_graph(
+                    data["positions"], data["batch"], data["lattice"], data.get("pbc")
+                )
+            )
         if self.uses_reciprocal_weights():
             if not torch.compiler.is_compiling():
                 prepare_edge_pairs(data)
@@ -478,6 +490,14 @@ class TensorModel(torch.nn.Module):
     def _set_target_property(self) -> None:
 
         target_property = self.get_target_property()
+        if hasattr(getattr(self.readout_fn, "representation", None), "nemora") and {
+            "edge_forces",
+            "atomic_virials",
+            "atomic_stresses",
+        }.intersection(target_property):
+            raise ValueError(
+                "NEMORA cannot decompose global derivatives over short-range edges."
+            )
 
         self.flags = ComputeFlag()
         for k in target_property:
@@ -502,6 +522,12 @@ class TensorModel(torch.nn.Module):
         self._set_target_property()
 
     def _set_lammps_mliap(self, enable: bool = False) -> None:
+        if enable and hasattr(
+            getattr(self.readout_fn, "representation", None), "nemora"
+        ):
+            raise ValueError(
+                "NEMORA requires the global positions and cell, not ML-IAP ghost edges."
+            )
         self.lmp = enable
 
     def get_model_dtype(self) -> torch.dtype:

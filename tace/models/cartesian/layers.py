@@ -245,6 +245,12 @@ def linear_layout(module):
 
 def cartesian_modules(module):
     """Construct Cartesian operators while retaining the model's parameters."""
+    from ..spherical.nemora import NeuralMultipole
+
+    if isinstance(module, NeuralMultipole):
+        module.to_spherical = co3.ChangeOfBasis(module.irreps_in, inverse=True)
+        module.to_cartesian = co3.ChangeOfBasis(module.irreps_in)
+        return module
     if isinstance(module, ElementEmbedding):
         return module
     if isinstance(module, (SymmetricContraction, AsymmetricContraction)):

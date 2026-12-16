@@ -1,0 +1,9 @@
+defaults:
+  - o3
+  - _self_
+
+model:
+  config:
+    long_range:
+      nemora:
+        enable: true

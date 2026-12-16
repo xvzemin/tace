@@ -358,6 +358,20 @@ def test_unknown_model_mlp_type(mlp_type):
         check_model_config({"mlp_type": mlp_type})
 
 
+def test_nlh_conflicts():
+    config = {"short_range": {"nlh": {"enable": True}}}
+    with pytest.raises(ValueError, match="NLH requires energy"):
+        check_model_config({**config, "target_property": ["charges"]})
+    config["short_range"]["zbl"] = {"enable": True}
+    with pytest.raises(ValueError, match="short_range.nlh or short_range.zbl"):
+        check_model_config(config)
+    for name, preset in (("nlh", "lammps"), ("zbl", "dpa4.5")):
+        with pytest.raises(ValueError, match=f"short_range.{name}.type"):
+            check_model_config({"short_range": {name: {"type": preset}}})
+    with pytest.raises(ValueError, match="zbl.screening"):
+        check_model_config({"short_range": {"zbl": {"screening": []}}})
+
+
 def test_model_config_defaults():
     from tace.models.spherical.default import check_model_config
 
@@ -380,6 +394,8 @@ def test_model_config_defaults():
     assert config["max_neighbors"] is None
     assert config["fidelity"] == [DEFAULT_MODEL_CONFIG["fidelity"]]
     assert config["radial_basis"]["apply_cutoff"] is True
+    assert config["short_range"]["nlh"] == {"enable": False, "type": "dpa4.5"}
+    assert config["short_range"]["zbl"]["type"] is None
     components = [0, "1o", 2]
     deeper = check_model_config(
         {

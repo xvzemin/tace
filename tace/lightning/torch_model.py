@@ -16,11 +16,24 @@ from tace.utils.env import acceleration_enabled
 
 def _restore_model_config(config: dict, state_dict: Mapping) -> tuple[dict, bool]:
     """Restore the architecture of a saved TACE state dictionary."""
+    from tace.models.short_range import ZBL_SCREENING
     from tace.models.spherical.default import check_model_options
 
     config = deepcopy(config)
     while isinstance(config.get("kwargs"), Mapping):
         config = {**config.pop("kwargs"), **config}
+    # Older checkpoints stored the non-persistent decay rates in the configuration.
+    zbl = config.get("short_range", {}).get("zbl", {})
+    screening = zbl.pop("screening", None)
+    if screening is not None and zbl.get("enable") and "type" not in zbl:
+        for preset, values in ZBL_SCREENING.items():
+            if tuple(screening) == values:
+                zbl["type"] = preset
+                break
+        else:
+            raise ValueError(
+                "The saved ZBL coefficients do not match a supported type."
+            )
     check_model_options(config, drop_unknown=True)
     atomic = config.get("atomic_basis", {})
     for key, legacy in (

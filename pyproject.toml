@@ -126,6 +126,7 @@ exclude = ["equivariantx.tests", "equivariantx.tests.*"]
 
 [tool.setuptools.package-data]
 "tace.dataset" = ["stats_yaml/*.yaml"]
+"tace.models" = ["nlh.npz"]
 equivariantx = ["LICENSE.md", "ops/common/cuda/csrc/*.cpp", "ops/cuda/co2/*.cu"]
 "tace.execution" = ["LICENSE.md"]
 

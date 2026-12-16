@@ -53,6 +53,8 @@ class GraphTensorModel(TensorModel):
             required.extend(LES_INPUTS)
             if "total_charge" not in required:
                 required.append("total_charge")
+        if "fmm_atoms" in data:
+            required.extend(sorted(key for key in data if key.startswith("fmm_")))
         missing = [key for key in required if key not in data]
         if missing:
             raise KeyError(f"missing compile inputs: {missing}")

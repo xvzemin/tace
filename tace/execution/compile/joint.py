@@ -228,6 +228,7 @@ class JointTraining:
         )
         node_fields = {
             "positions",
+            "fmm_atoms",
             "atomic_numbers",
             "node_type",
             "batch",
@@ -270,22 +271,27 @@ class JointTraining:
                 if num_pair_edges > 1
                 else None
             )
-        les_fields = {}
-        les_variables = {}
+        long_range_fields = {}
+        long_range_variables = {}
         for name, fields in (
             ("les_nodes", ("les_nodes",)),
             ("les_modes", ("les_modes", "les_owner")),
             ("les_mode_atoms", ("les_atom", "les_index")),
             ("les_pairs", ("les_pair_i", "les_pair_j")),
+            *(
+                (key, (key,))
+                for key in self.keys
+                if key.startswith("fmm_") and key != "fmm_atoms"
+            ),
         ):
             if fields[0] in data:
                 size = data[fields[0]].shape[0]
                 variable = (
                     ShapeVar(name, min=2, optimization_hint=size) if size > 1 else None
                 )
-                les_fields.update((field, variable) for field in fields)
+                long_range_fields.update((field, variable) for field in fields)
                 if variable is not None:
-                    les_variables[id(variable)] = name
+                    long_range_variables[id(variable)] = name
         specs = []
         dynamic_axes = {}
         axis_names = {
@@ -299,7 +305,7 @@ class JointTraining:
             )
             if value is not None
         }
-        axis_names.update(les_variables)
+        axis_names.update(long_range_variables)
         for key in self.keys:
             if _fixed_shapes:
                 specs.append(None)
@@ -315,8 +321,8 @@ class JointTraining:
                 dims[pair_fields[key]] = pairs
             elif key in pair_edge_fields:
                 dims[0] = pair_edges
-            elif key in les_fields:
-                dims[0] = les_fields[key]
+            elif key in long_range_fields:
+                dims[0] = long_range_fields[key]
             dynamic_axes[key] = {
                 i: axis_names[id(dim)] for i, dim in enumerate(dims) if dim is not None
             }
@@ -517,7 +523,7 @@ def trace_joint_training(model, loss_fn, data, *, fixed_shapes=False, max_edges=
     # strict ownership fingerprint) deterministic, without changing execution.
     with (
         torch.autograd.set_multithreading_enabled(False)
-        if getattr(model, "_joint_serial_trace", False)
+        if getattr(model, "_joint_serial_trace", False) or "fmm_atoms" in data
         else nullcontext()
     ):
         return JointTraining(

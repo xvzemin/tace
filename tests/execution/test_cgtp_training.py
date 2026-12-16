@@ -805,18 +805,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["short_range"]["zbl"].update(
                 cutoff_fn="c3taylor",
                 trainable=False,
-                screening=[
-                    0.23,
-                    0.88534,
-                    0.18175,
-                    0.50986,
-                    0.28022,
-                    0.028171,
-                    3.1998,
-                    0.94229,
-                    0.4029,
-                    0.20162,
-                ],
+                type="lammps",
             )
         targets = ["energy", "forces", "stress"]
         config["target_property"] = targets

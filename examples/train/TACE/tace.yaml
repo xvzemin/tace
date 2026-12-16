@@ -473,13 +473,22 @@ model:
     short_range:
       attenuation:
         enable: false # scale convolution weights using physical distances
+      nlh:
+        enable: false # fixed pair repulsion, mutually exclusive with zbl
+        type: dpa4.5 # use special.covalent_radii: {type: pyykko, scale: 1.1} for DPA-4.5
       zbl: # metal units
-        enable: false    # recommended true
+        enable: false
+        type: null # [null, lammps]
         cutoff_fn: null
-        screening: [0.23, 0.88534, 0.18175, 0.50986, 0.28022, 0.028171, 3.1998, 0.94229, 0.4029, 0.20162]
         trainable: false # true: learn the screening-length exponent and prefactor
 
     long_range:
+      nemora:
+        enable: false
+        layers: [0] # zero-based product indices
+        num_channel: 32
+        Lmax: 2
+        correlation: 2
       les:
         enable: false
         les_arguments:

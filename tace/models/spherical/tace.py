@@ -14,7 +14,7 @@ from tace.utils.torch_scatter import scatter_sum
 
 from ..blocks import AtomicEnergy, ScaleShift
 from ..hessian import AcousticSumRule
-from ..short_range import Attenuation, ZBLBasis
+from ..short_range import Attenuation, NLHBasis, ZBLBasis
 from ..time_reversal import with_natural_parity
 from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_virials
 from .basis_change import DirectPolarizability, DirectVirials
@@ -125,6 +125,12 @@ class SphericalTACE(torch.nn.Module):
 
         # === Will be used in __init__ ===
         target_irreps = get_target_irreps(self.target_property, parity=cfg["parity"])
+        nemora = cfg["long_range"]["nemora"]
+        if nemora["enable"] and self.num_layers - 1 in nemora["layers"]:
+            degrees = min(nemora["Lmax"], cfg["Lmax"])
+            target_irreps.extend(
+                str(ir) for _, ir in o3.Irreps.spherical_harmonics(degrees)
+            )
         les_cfg = cfg["long_range"]["les"]
         if les_cfg["enable"]:
             if "energy" not in self.target_property:
@@ -186,6 +192,23 @@ class SphericalTACE(torch.nn.Module):
             parity=cfg["parity"],
         )
         self.use_time_reversal = self.representation.use_time_reversal
+        if nemora["enable"]:
+            from .nemora import NeuralMultipole
+
+            self.representation.nemora = torch.nn.ModuleDict(
+                {
+                    str(layer): NeuralMultipole(
+                        self.representation.irreps_outs[layer],
+                        cfg["cutoff"],
+                        nemora["num_channel"],
+                        nemora["Lmax"],
+                        nemora["correlation"],
+                        self.num_fidelities,
+                        embedding_channels=cfg["num_channel"],
+                    )
+                    for layer in nemora["layers"]
+                }
+            )
         if self.representation.use_magnetic_interaction:
             self.embedding_property.append("initial_noncollinear_magmoms")
 
@@ -284,13 +307,21 @@ class SphericalTACE(torch.nn.Module):
             self.atomic_energy_layer = AtomicEnergy(
                 cfg["atomic_energies"], cfg["atomic_numbers"]
             )
-            if cfg["short_range"]["zbl"]["enable"]:
+            zbl = cfg["short_range"]["zbl"]
+            nlh = cfg["short_range"]["nlh"]
+            if zbl["enable"]:
                 self.zbl = ZBLBasis(
-                    cfg["short_range"]["zbl"]["cutoff_fn"]
-                    or cfg["radial_basis"]["cutoff_fn"],
-                    cfg["short_range"]["zbl"]["trainable"],
+                    zbl["cutoff_fn"] or cfg["radial_basis"]["cutoff_fn"],
+                    zbl["trainable"],
                     cfg["radial_basis"]["polynomial_cutoff"],
-                    screening=cfg["short_range"]["zbl"]["screening"],
+                    type=zbl["type"],
+                    covalent_radii=covalent_radii,
+                )
+            if nlh["enable"]:
+                self.nlh = NLHBasis(
+                    cfg["atomic_numbers"],
+                    cfg["cutoff"],
+                    type=nlh["type"],
                     covalent_radii=covalent_radii,
                 )
 
@@ -450,6 +481,13 @@ class SphericalTACE(torch.nn.Module):
                 )
             if hasattr(self, "zbl") and not self.scale_zbl:
                 e_node = e_node + e_zbl_node
+            if hasattr(self, "nlh"):
+                e_node = (
+                    e_node
+                    + self.nlh(graph.edge_length, graph.node_type, data["edge_index"])[
+                        num_atoms_arange
+                    ]
+                )
             reference = self.atomic_energy_layer(graph.node_type)
             e_base_node = reference[num_atoms_arange, node_fidelity]
             e_base_graph = sum_node_energy(e_base_node, batch, num_graphs)
@@ -469,6 +507,8 @@ class SphericalTACE(torch.nn.Module):
                         node_type=graph.node_type,
                     )[num_atoms_arange, node_fidelity]
                 )
+            if "nemora_energy" in from_representation:
+                e_node = e_node + from_representation["nemora_energy"]
             e_graph = sum_node_energy(e_node, batch, num_graphs)
             e_node = e_base_node + e_node
             E = e_base_graph + e_graph

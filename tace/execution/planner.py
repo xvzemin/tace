@@ -87,6 +87,8 @@ def release_schedule(model, *, task="inference"):
     rep = getattr(host, "representation", None)
     if not isinstance(rep, torch.nn.Module):
         return None, "Whole-model schedules require a TACE property adapter."
+    if hasattr(rep, "nemora"):
+        return None, "NEMORA uses a dynamic spatial hierarchy."
     if getattr(rep, "_tace_execution_regional", False):
         return None, "Keep the existing regional execution plan."
     reason = f"No matching whole-model schedule for {task}."

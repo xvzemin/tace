@@ -1,9 +1,9 @@
 Short-range interactions
 ========================
 
-At small separations, **ZBL** adds repulsion to the energy, while
+At small separations, **ZBL** or **NLH** adds repulsion to the energy, while
 **attenuation** reduces the learned message between neighboring atoms.
-They can be used independently or together.
+Enable at most one repulsive potential. Attenuation is independent of this choice.
 
 For a CGTP model, the following settings enable both:
 
@@ -32,8 +32,8 @@ uses the physical separation :math:`r` in Å and atomic numbers
    \qquad
    a_{ij} = \frac{0.529\,\alpha}{Z_i^\gamma+Z_j^\gamma}.
 
-``short_range.zbl.screening`` sets the coefficients in the order
-:math:`[\gamma,\alpha,c_1,\ldots,c_4,b_1,\ldots,b_4]`.
+``short_range.zbl.type: null`` retains the TACE screening coefficients.
+Set ``type: lammps`` to use the LAMMPS screening coefficients instead.
 With ``trainable: true``, only :math:`\gamma` and :math:`\alpha` are learned.
 
 The repulsion vanishes at :math:`R_{ij}=R_i^{\rm cov}+R_j^{\rm cov}`.
@@ -50,6 +50,31 @@ vanishes at 1.50 Å even when the graph cutoff is 6 Å.
 Each atom receives half the repulsion from each neighbor. With
 ``scale_shift.scale_zbl: true``, TACE adds this contribution before applying
 the :doc:`readout` scale and shift. With ``false``, it adds ZBL afterwards.
+
+NLH repulsion
+-------------
+
+The DPA-4.5 NLH potential uses four fixed exponential terms per element pair.
+To reproduce its repulsion, set the shared Pyykkö radius scale to 1.1:
+
+.. code-block:: yaml
+
+   model:
+     config:
+       special:
+         covalent_radii: {type: pyykko, scale: 1.1}
+       short_range:
+         nlh: {enable: true, type: dpa4.5}
+
+TACE bundles the `DeePMD-kit coefficient table <https://github.com/deepmodeling/deepmd-kit/blob/v3.2.1/deepmd/dpmodel/atomic_model/nlh_coefficients.npz>`__
+derived from the `Nordlund–Lehtola–Hobler data <https://doi.org/10.5281/zenodo.14172633>`__.
+For each pair, TACE subtracts the cubic Taylor polynomial at :math:`R_{ij}`
+and sets the potential to zero beyond it. The energy and its first three
+derivatives vanish at the cutoff. The graph cutoff must exceed every
+:math:`R_{ij}` in the model's element table.
+
+Each atom receives half the pair energy after the readout scale and shift.
+``scale_shift.scale_zbl`` does not affect NLH.
 
 .. _short-range-attenuation:
 
@@ -72,5 +97,5 @@ With :math:`t=r/R_{ij}` and learned exponents :math:`p,q>1`,
 The factor tends to zero as the atoms approach each other.
 Here :math:`R_{ij}` sets the inflection point, not a cutoff. Attenuation
 uses the physical distance even when the :doc:`radial basis <radial>`
-uses a transformed distance. It does not rescale ZBL or the scatter
+uses a transformed distance. It does not rescale ZBL, NLH or the scatter
 normalization denominator.

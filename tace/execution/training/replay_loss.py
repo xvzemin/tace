@@ -88,7 +88,7 @@ def _validate_model(model, *, properties=None):
     from tace.models.cartesian.tace import CartesianTACE
     from tace.models.mlp import ACTIVATION
     from tace.models.radial import C2PolynomialCutoff
-    from tace.models.short_range import ZBLBasis
+    from tace.models.short_range import NLHBasis, ZBLBasis
 
     from ..fusion.heads import _standard_readout
     from ..fusion.interactions import StreamedInteraction
@@ -145,7 +145,7 @@ def _validate_model(model, *, properties=None):
             "second_derivative_fn",
             "_directed_replay_view",
         }.intersection(vars(model))
-        and set(host._modules) - {"zbl", "scale_shift"}
+        and set(host._modules) - {"zbl", "nlh", "scale_shift"}
         == {"representation", "energy_readouts", "atomic_energy_layer"}
         and type(host.atomic_energy_layer) is AtomicEnergy
         and type(host.energy_readouts) is nn.ModuleList
@@ -155,6 +155,7 @@ def _validate_model(model, *, properties=None):
             for h in host.energy_readouts
         )
         and (not hasattr(host, "scale_shift") or type(host.scale_shift) is ScaleShift)
+        and (not hasattr(host, "nlh") or type(host.nlh) is NLHBasis)
         and (
             not hasattr(host, "zbl")
             or (
@@ -562,6 +563,7 @@ class BucketedTrainingLoss:
                 *capacity,
                 stress=stress,
                 _global_stress=_global_stress,
+                _template=cached[0].static if cached is not None else None,
             )
             if ddp:
                 if self._group is not _replay_ddp_group():
@@ -636,8 +638,16 @@ def _replay_headroom(device):
 
 
 class _ReplayCapacities:
-    def __init__(self, limits=(256, 8192, 8), *, wide_edges=0, full_batches_only=False):
+    def __init__(
+        self,
+        limits=(256, 8192, 8),
+        *,
+        wide_edges=0,
+        full_batches_only=False,
+        edge_margin=0,
+    ):
         self.limits = limits
+        self.edge_margin = edge_margin
         self.wide_edges = wide_edges
         self.full_batches_only = full_batches_only
         self.wide = False
@@ -702,7 +712,7 @@ class _ReplayCapacities:
             if not fits(cap):
                 return None
         else:
-            cap = min(n + 1, nmax), min(e + 8, emax), g
+            cap = min(n + 1, nmax), min(e + max(8, ceil(e * self.edge_margin)), emax), g
             if full_batch and live:
                 larger = cap[0], min(emax, ceil(1.125 * cap[1])), g
                 if fits(larger):
@@ -721,6 +731,7 @@ class OnlineTrainingLoss:
         "quadratic": ((160, 8192, 16), 6),
         "rotary": ((144, 6400, 16), 12),
         "regional_cgtp": ((256, 4096, 8), 6),
+        "nemora": ((1024, 65536, 32), 8),
     }
 
     @classmethod
@@ -729,6 +740,7 @@ class OnlineTrainingLoss:
 
         return (
             release_schedule(model, task="training_buckets")[0] is not None
+            or hasattr(getattr(model.readout_fn, "representation", None), "nemora")
             or cgtp_recipe(model, scheduled=False) == "efs"
         )
 
@@ -738,10 +750,12 @@ class OnlineTrainingLoss:
 
         if _released_bucket_model(model):
             return release_schedule(model, task="training_buckets")[0]
-        if (
-            torch.get_float32_matmul_precision() == "highest"
-            and _regional_bucket_model(model)
-            and cgtp_recipe(model, scheduled=True)
+        if not _regional_bucket_model(model):
+            return None
+        if hasattr(model.readout_fn.representation, "nemora"):
+            return "nemora"
+        if torch.get_float32_matmul_precision() == "highest" and cgtp_recipe(
+            model, scheduled=True
         ):
             return "regional_cgtp"
         return None
@@ -801,7 +815,10 @@ class OnlineTrainingLoss:
             limits = (256, 8192, 16)
             wide_edges = limits[1]
         self.policy = _ReplayCapacities(
-            limits, wide_edges=wide_edges, full_batches_only=full_batches_only
+            limits,
+            wide_edges=wide_edges,
+            full_batches_only=full_batches_only,
+            edge_margin=0.08 if family == "nemora" else 0,
         )
         self.fast_limits = (
             (512, 32768, 32)
@@ -831,11 +848,15 @@ class OnlineTrainingLoss:
         self.policy.wide = False
         self.workspaces.clear()
 
+    def supports_validation_reuse(self):
+        return self.family == "nemora" or (
+            self.family == "regional_cgtp" and "stress" in self.signature[0]
+        )
+
     def can_retain(self, peak, *, extra_bytes=0):
         """Leave the validation reserve free after an upcoming allocation (e.g. EMA.store)."""
         if not (
-            self.family == "regional_cgtp"
-            and "stress" in self.signature[0]
+            self.supports_validation_reuse()
             and not self.disabled
             and self.runner is not None
             and self.runner.step is not None

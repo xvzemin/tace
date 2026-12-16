@@ -147,6 +147,7 @@ def _check_frozen_cross_axis_guards(traced, inputs, dynamic_shapes):
     """
     import sympy
     from torch._dynamo.source import TensorProperty, TensorPropertySource
+    from torch.utils._sympy.functions import Mod
     from torch.utils._sympy.value_ranges import ValueRanges, bound_sympy
 
     env = traced.shape_env
@@ -199,6 +200,19 @@ def _check_frozen_cross_axis_guards(traced, inputs, dynamic_shapes):
             continue
         result = bound_sympy(expression, bounds)
         if result.lower != sympy.true or result.upper != sympy.true:
+            # A reshape can assert (k * (n + m)) % (n + m) == 0 with
+            # the numerator expanded. Only cancel a proven nonzero divisor.
+            if (
+                isinstance(expression, sympy.Equality)
+                and expression.rhs == 0
+                and isinstance(expression.lhs, (Mod, sympy.Mod))
+            ):
+                numerator, denominator = expression.lhs.args
+                if (
+                    bound_sympy(denominator, bounds).lower > 0
+                    and sympy.cancel(numerator / denominator).is_Integer
+                ):
+                    continue
             raise ValueError(
                 f"Frozen dynamic trace specialized to {expression}, not guaranteed "
                 "for independent input axes. Use tensor operations for both cases "

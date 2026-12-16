@@ -113,6 +113,34 @@ Exclude compilation and initial graph capture from steady-state timing.
 For a baseline, run ``TACE_USE_OPTIMIZE=0 tace-train -cn o3.yaml`` in
 a separate directory with the same data and compare validation metrics.
 
+For learned multipole transport, run the same comparison with
+``o3_nemora.yaml``. The training loader prepares integer tree tables.
+Eligible CUDA runs use native EQX operators and can replay the loss and
+gradients. Check ``Recorded nemora training`` and ``Training graphs`` in the
+debug log. Set ``TACE_USE_COMPILE=1`` for joint compilation instead.
+
+For an explicit AOTInductor training package, pass a training-mode model,
+its loss and a labelled batch on the same CUDA device:
+
+.. code-block:: python
+
+   from tace.execution.compile.training import export_training
+
+   export_training(model, loss, batch, "training.pt2", dynamic_shapes=True)
+
+Use the same model and loss with the execution callback:
+
+.. code-block:: yaml
+
+   callbacks:
+     execution:
+       _target_: tace.utils.callbacks.ExecutionCallback
+       training_package: /absolute/path/to/training.pt2
+
+Keep the batch structure count fixed and choose an export batch at least
+as deep as the trees used for training. The package takes live weights
+and buffers. It is separate from the frozen inference package.
+
 Inspect a Python model
 ~~~~~~~~~~~~~~~~~~~~~~
 

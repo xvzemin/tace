@@ -483,6 +483,10 @@ def validate(source):
     if set(source.readout_fn.target_property) != {"energy", "forces", "stress"}:
         raise ValueError("CGTP requires energy, forces and stress")
     representation = source.readout_fn.representation
+    if hasattr(representation, "nemora"):
+        raise ValueError(
+            "NEMORA requires the native representation with a dynamic tree"
+        )
     if representation.use_dens or representation.use_magnetic_interaction:
         raise ValueError("Denoising and magnetic paths are outside the CGTP contract")
     if (

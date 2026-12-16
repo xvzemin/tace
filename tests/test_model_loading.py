@@ -3491,6 +3491,46 @@ def test_ema_callback_training_and_standalone_evaluation(tmp_path, accelerator):
     assert result[0]["weight"] == pytest.approx(0.64)
 
 
+def test_nlh_unscaled_readout(tmp_path, double_precision):
+    base = make_model()
+    config = deepcopy(base.readout_fn.model_config)
+    config["short_range"]["nlh"]["enable"] = True
+    config["special"]["covalent_radii"] = {"type": "pyykko", "scale": 1.1}
+    model = TensorModel(SphericalTACE(**config)).to(DEVICE).eval()
+    base.load_state_dict(model.state_dict())
+    # Only the 0–2 H–C pair is within its cutoff.
+    assert model.readout_fn.nlh.pairs[0, 1, 0].item() == pytest.approx(1.177)
+    displacement = torch.tensor([0.1, 0.9, 0.0], device=DEVICE, requires_grad=True)
+    pair = model.readout_fn.nlh(
+        displacement.norm().expand(2),
+        torch.tensor([0, 1], device=DEVICE),
+        torch.tensor([[0, 1], [1, 0]], device=DEVICE),
+    ).sum()
+    grad = torch.autograd.grad(pair, displacement)[0]
+    numbers = (1, 1, 6)
+    output = evaluate(model, numbers=numbers)
+    ref = evaluate(base, numbers=numbers)
+    torch.testing.assert_close(
+        output["energy"] - ref["energy"], pair.reshape_as(ref["energy"])
+    )
+    torch.testing.assert_close(
+        output["forces"] - ref["forces"],
+        torch.stack((grad, torch.zeros_like(grad), -grad)),
+    )
+    torch.testing.assert_close(
+        output["stress"] - ref["stress"], torch.outer(displacement, grad)[None] / 1000
+    )
+    path = tmp_path / "nlh.pt"
+    export_tace(model, str(path))
+    restored = load_tace(path, device=DEVICE, dtype=torch.float64)
+    actual = evaluate(restored.train(), numbers=numbers)
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[key], output[key])
+    loss = sum(actual[key].square().sum() for key in ("energy", "forces", "stress"))
+    loss.backward()
+    assert restored.readout_fn.scale_shift.scale.grad.isfinite().all()
+
+
 @pytest.mark.parametrize("cutoff", [None, "c2taylor", "c3taylor"])
 def test_zbl_physical_prior_model_roundtrip(cutoff, tmp_path, double_precision):
     from tace.models.physical_prior import get_covalent_radii
@@ -3503,18 +3543,7 @@ def test_zbl_physical_prior_model_roundtrip(cutoff, tmp_path, double_precision):
         enable=True,
         trainable=True,
         cutoff_fn=cutoff,
-        screening=[
-            0.23,
-            0.88534,
-            0.18175,
-            0.50986,
-            0.28022,
-            0.028171,
-            3.1998,
-            0.94229,
-            0.4029,
-            0.20162,
-        ],
+        type="lammps",
     )
     model = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
     head = model.readout_fn
@@ -3537,7 +3566,17 @@ def test_zbl_physical_prior_model_roundtrip(cutoff, tmp_path, double_precision):
     assert all(g.isfinite().all() for g in gradients)
     path = tmp_path / "prior.pt"
     export_tace(model.eval(), str(path))
+    if cutoff is None:
+        from tace.models.short_range import ZBL_SCREENING
+
+        saved = torch.load(path, map_location="cpu", weights_only=False)
+        zbl = saved["cfg"]["short_range"]["zbl"]
+        zbl["screening"] = list(ZBL_SCREENING[zbl.pop("type")])
+        torch.save(saved, path)
     restored = load_tace(path, device=DEVICE, dtype=torch.float64)
+    torch.testing.assert_close(
+        restored.readout_fn.zbl.decay_rates, head.zbl.decay_rates
+    )
     actual = evaluate(restored)
     for key in ("energy", "forces", "stress"):
         torch.testing.assert_close(actual[key], output[key], rtol=1e-10, atol=1e-10)

@@ -48,7 +48,11 @@ def _packaged_loss(path, model, objective, device):
     batch_fields = frozenset()
 
     def fields(data):
-        return frozenset(k for k, v in data.items() if torch.is_tensor(v))
+        return frozenset(
+            k
+            for k, v in data.items()
+            if torch.is_tensor(v) and not k.startswith("fmm_level_")
+        )
 
     def compute(batch, loss_fn):
         nonlocal runner, padded, signature
@@ -259,7 +263,12 @@ def _ema_backup_bytes(callback, module, *, initializing=False):
 
 
 def _profile_validation(trainer, planner, module):
-    from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
+    from lightning.pytorch.callbacks import (
+        EarlyStopping,
+        ModelCheckpoint,
+        Timer,
+        TQDMProgressBar,
+    )
     from torch_geometric.loader import DataLoader
 
     from tace.dataset.datamodule import GraphDataModule
@@ -297,6 +306,8 @@ def _profile_validation(trainer, planner, module):
             type(cb)
             in (
                 ExecutionCallback,
+                EarlyStopping,
+                Timer,
                 ModelCheckpoint,
                 TQDMProgressBar,
                 PrintMetricsCallback,
@@ -509,6 +520,10 @@ class ExecutionCallback(Callback):
         report, candidate = _optimize_with_report(source, **options)
         logging.debug("Training plan: %s", report)
         if report.schedule == "regional" and candidate is source:
+            if hasattr(getattr(source.readout_fn, "representation", None), "nemora"):
+                # The native EQX blocks already include all multipole transfers.
+                # Capture the training loss without replacing their parameters.
+                return False
             if self.training_package is not None or self._auto:
                 logging.debug("Keeping native operators: %s", report.reason)
                 return False
@@ -752,8 +767,7 @@ class ExecutionCallback(Callback):
                 )
                 or (
                     type(step) is OnlineTrainingLoss
-                    and step.family == "regional_cgtp"
-                    and "stress" in step.signature[0]
+                    and step.supports_validation_reuse()
                 )
             )
         ):

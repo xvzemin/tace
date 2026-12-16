@@ -753,6 +753,7 @@ class NodeRepresentation(torch.nn.Module):
 
         # === node initialize ===
         node_feats = self.node_embedding(node_type)
+        initial_feats = node_feats
         if hasattr(self, "uie_embedding"):
             uie_feats = self.uie_embedding(data)
             node_feats = node_feats + uie_feats
@@ -823,6 +824,18 @@ class NodeRepresentation(torch.nn.Module):
                 data["edge_index"], node_type.size(0), edge_attrs, pairs
             )
         prev_feats = []
+        extra = {}
+        if hasattr(self, "nemora"):
+            from ..multipole_tree import multipole_tree
+
+            tree = multipole_tree(
+                data["positions"],
+                data["batch"],
+                graph.lattice,
+                data.get("pbc"),
+                next(iter(self.nemora.values())).cutoff,
+                data,
+            )
         for idx, (edge_update, inter, prod) in enumerate(
             zip(self.edge_updates, self.interactions, self.products)
         ):
@@ -885,12 +898,18 @@ class NodeRepresentation(torch.nn.Module):
                 sc,
                 data["batch"],
             )
+            if hasattr(self, "nemora") and str(idx) in self.nemora:
+                update, energy = self.nemora[str(idx)](node_feats, tree, initial_feats)
+                node_feats = node_feats + update
+                selected = energy[graph.num_atoms_arange, graph.node_fidelity].double()
+                extra["nemora_energy"] = extra.get("nemora_energy", 0) + selected
             if idx == self.num_layers - 1 and hasattr(self, "final_norm"):
                 node_feats = self.final_norm(node_feats)
             prev_feats.append(node_feats)
 
         return {
             "descriptors": prev_feats,
+            **extra,
             # "edge_descriptors": edge_descriptors,
             "uie_feats": uie_feats,
             "noise_mask_tensor": noise_mask_tensor,

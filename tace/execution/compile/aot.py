@@ -119,11 +119,18 @@ class AOTICompiledTensorModel(torch.nn.Module):
                 "Direct Hessian AOTI inference requires at least two atoms per batch. "
                 "Use the PyTorch model for a single isolated atom."
             )
-        missing = [key for key in self.input_keys if key not in data]
+        missing = [
+            key
+            for key in self.input_keys
+            if key not in data and not key.startswith("fmm_")
+        ]
         if missing:
             raise KeyError(f"missing TACE graph .pt2 inputs: {missing}")
         real_sizes = None
-        if not self.fixed_inputs and self.metadata.get("tace_independent_efs") == "1":
+        multipoles = "fmm_atoms" in self.input_keys
+        if not self.fixed_inputs and (
+            self.metadata.get("tace_independent_efs") == "1" or multipoles
+        ):
             n, e, g = (
                 data["positions"].size(0),
                 data["edge_index"].size(1),
@@ -141,6 +148,19 @@ class AOTICompiledTensorModel(torch.nn.Module):
                     )
                 data = pad_short_range_graph(data, n, g)
                 real_sizes = n, g
+        if multipoles:
+            from tace.dataset.multipole_graph import multipole_graph
+
+            depth = sum(key.startswith("fmm_level_") for key in self.input_keys)
+            data.update(
+                multipole_graph(
+                    data["positions"],
+                    data["batch"],
+                    data["lattice"],
+                    data["pbc"],
+                    depth,
+                )
+            )
         for key, shape, dtype in self.fixed_inputs:
             value = data[key]
             if (
@@ -177,9 +197,14 @@ class AOTICompiledTensorModel(torch.nn.Module):
         if real_sizes is not None:
             n, g = real_sizes
             for key in self.output_keys:
-                result[key] = result[key][
-                    : n if key in ("node_energy", "forces") else g
-                ]
+                per_atom = key in (
+                    "node_energy",
+                    "forces",
+                    "direct_forces",
+                    "noncollinear_magnetic_forces",
+                    "charges",
+                )
+                result[key] = result[key][: n if per_atom else g]
         return result
 
     def reset_target_property(self, target_property: list[str]) -> None:
@@ -308,6 +333,26 @@ def export_graph(model, output_path, sample_data, *, fixed_shapes, flat_model_ty
     else:
         sample_data = {key: value for key, value in sample_data.items()}
     ensure_sample_inputs(sample_data, input_keys, compile_model)
+    if hasattr(getattr(compile_model.readout_fn, "representation", None), "nemora"):
+        from tace.dataset.multipole_graph import (
+            EXPORT_DEPTH,
+            multipole_graph,
+            pad_levels,
+            topology_keys,
+        )
+
+        topology = multipole_graph(
+            sample_data["positions"],
+            sample_data["batch"],
+            sample_data["lattice"],
+            sample_data["pbc"],
+        )
+        depth = sum(key.startswith("fmm_level_") for key in topology)
+        if not fixed_shapes:
+            depth = max(depth, EXPORT_DEPTH)
+        pad_levels(topology, depth)
+        sample_data.update(topology)
+        input_keys += topology_keys(depth)
 
     flat_model = flat_model_type(compile_model, input_keys, output_keys)
     flat_model.eval()
@@ -659,6 +704,11 @@ def graph_dynamic_shapes(
         "direct_hessian_edge_pairs": {0: num_hessian_edges},
         "direct_hessian_edge_shifts": {0: num_hessian_edges},
     }
+    if "fmm_atoms" in input_keys:
+        shapes["fmm_atoms"] = {0: num_nodes}
+        for key in input_keys:
+            if key.startswith("fmm_") and key != "fmm_atoms":
+                shapes[key] = {0: torch.export.Dim(key, min=2)}
     return tuple(shapes[key] for key in input_keys)
 
 
@@ -856,6 +906,9 @@ def pad_short_range_graph(data, nodes, graphs):
     }
     if "energy_owner" in graph:
         additions["energy_owner"] = graph["energy_owner"].new_zeros(2)
+    for key, size in (("total_charge", 1), ("initial_noncollinear_magmoms", 2)):
+        if key in graph:
+            additions[key] = graph[key].new_zeros((size, *graph[key].shape[1:]))
     for key, addition in additions.items():
         graph[key] = torch.cat((data[key], addition))
     graph["edge_index"] = torch.cat(

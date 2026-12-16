@@ -1132,18 +1132,7 @@ def test_regional_bucket_scale_shift_and_zbl_boundaries(
         enable=True,
         trainable=True,
         cutoff_fn=zbl_cutoff,
-        screening=[
-            0.23,
-            0.88534,
-            0.18175,
-            0.50986,
-            0.28022,
-            0.028171,
-            3.1998,
-            0.94229,
-            0.4029,
-            0.20162,
-        ],
+        type="lammps",
     )
     cfg["special"]["covalent_radii"] = {"type": "pyykko", "scale": 1.1}
     native, host = (

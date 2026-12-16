@@ -864,6 +864,15 @@ class GraphDataModule(LightningDataModule):
             seed=self.cfg.get("misc", {}).get("global_seed", 42),
             balance_batches=sampler_options.get("balance_batches"),
         )
+        long_range = self.cfg["model"]["config"].get("long_range") or {}
+        if long_range.get("nemora", {}).get("enable"):
+            from tace.utils.env import get_tace_use_dens
+
+            from .multipole_graph import MultipoleCollater
+
+            # DeNS changes the positions after the batch leaves the loader.
+            if get_tace_use_dens() != "1":
+                loader.collate_fn = MultipoleCollater(loader.collate_fn)
         if sampler_options.get("epoch_size") is not None:
             state = (
                 self._epoch_dataloader.state_dict()

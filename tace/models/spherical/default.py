@@ -124,14 +124,22 @@ DEFAULT_MODEL_CONFIG = {
     },
     "short_range": {
         "attenuation": {"enable": False},
+        "nlh": {"enable": False, "type": "dpa4.5"},
         "zbl": {
             "enable": False,
+            "type": None,
             "trainable": False,
             "cutoff_fn": None,
-            "screening": None,
         },
     },
     "long_range": {
+        "nemora": {
+            "enable": False,
+            "num_channel": 32,
+            "Lmax": 2,
+            "correlation": 2,
+            "layers": [0],
+        },
         "les": {
             "enable": False,
             "les_arguments": {
@@ -347,21 +355,51 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         if name in product_basis:
             raise ValueError(f"product_basis.{name} is not configurable.")
     check_model_options(cfg)
+    nemora = cfg["long_range"]["nemora"]
+    if not isinstance(nemora, Mapping) or not isinstance(nemora["enable"], bool):
+        raise ValueError("long_range.nemora.enable must be a boolean.")
+    if nemora["enable"]:
+        if cfg["long_range"]["les"]["enable"]:
+            raise ValueError("Select either long_range.nemora or long_range.les.")
+        if "energy" not in cfg["target_property"]:
+            raise ValueError("NEMORA requires energy in target_property.")
+        layers = nemora["layers"]
+        if (
+            not isinstance(layers, list)
+            or not layers
+            or any(type(i) is not int or not 0 <= i < cfg["num_layers"] for i in layers)
+            or len(set(layers)) != len(layers)
+        ):
+            raise ValueError(
+                "long_range.nemora.layers requires unique zero-based product indices."
+            )
+        for name, minimum in (("num_channel", 1), ("Lmax", 0), ("correlation", 1)):
+            if type(nemora[name]) is not int or nemora[name] < minimum:
+                raise ValueError(
+                    f"long_range.nemora.{name} must be an integer >= {minimum}."
+                )
     radii = cfg["special"]["covalent_radii"]
     if not isinstance(radii, Mapping):
         raise ValueError("special.covalent_radii must contain type and scale.")
     get_covalent_radii(**radii)
-    attenuation = cfg["short_range"]["attenuation"]
-    if not isinstance(attenuation, Mapping) or not isinstance(
-        attenuation["enable"], bool
-    ):
-        raise ValueError("short_range.attenuation.enable must be a boolean.")
-    zbl = cfg["short_range"]["zbl"]
+    short_range = cfg["short_range"]
+    for name in ("attenuation", "nlh", "zbl"):
+        option = short_range[name]
+        if not isinstance(option, Mapping) or not isinstance(option["enable"], bool):
+            raise ValueError(f"short_range.{name}.enable must be a boolean.")
+    zbl = short_range["zbl"]
+    if short_range["nlh"]["type"] != "dpa4.5":
+        raise ValueError("short_range.nlh.type must be 'dpa4.5'.")
+    if short_range["nlh"]["enable"]:
+        if zbl["enable"]:
+            raise ValueError("Select either short_range.nlh or short_range.zbl.")
+        if "energy" not in cfg["target_property"]:
+            raise ValueError("NLH requires energy in target_property.")
     if zbl["cutoff_fn"] not in (None, "c2taylor", "c3taylor"):
         raise ValueError(
             "short_range.zbl.cutoff_fn must be null, 'c2taylor' or 'c3taylor'."
         )
-    ZBLBasis.screening_initialization(zbl["screening"])
+    ZBLBasis.screening_initialization(zbl["type"])
     RadialBasis.check_radial_selection(
         radial["num_radial_basis"], radial["max_eigenvalue"]
     )

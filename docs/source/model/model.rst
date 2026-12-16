@@ -25,7 +25,7 @@ Ignoring residual connections, a layer computes
 The initial state encodes the element. A scalar :doc:`readout` maps the
 resulting node features to atomic energies. The model can add
 :doc:`short-range nuclear repulsion <short_range>` and
-:doc:`long-range electrostatics <les>` independently.
+either :doc:`long-range electrostatics <les>` or learned multipole transport.
 
 ``tace.models.SphericalTACE`` works in spherical space by default. To work in
 Cartesian space, set ``model.config._target_`` to ``tace.models.CartesianTACE``.
@@ -49,6 +49,65 @@ model objects; new code uses the names above.
    readout
    short_range
    les
+
+Learned multipole transport
+---------------------------
+
+Use ``model.config.long_range.nemora`` for a learned long-range interaction
+after one or more products. This branch follows the learned operators in
+`NEMORA <https://arxiv.org/abs/2610.10776>`_. It uses the same positions,
+cell and boundary flags as the short-range model. No charge labels or
+additional graph cache are required.
+
+.. code-block:: yaml
+
+   model:
+     config:
+       long_range:
+         nemora:
+           enable: true
+           layers: [0]
+           num_channel: 32
+           Lmax: 2
+           correlation: 2
+
+``layers`` lists zero-based product indices. Each selected layer projects
+its descriptors onto ``num_channel`` channels per degree through ``Lmax``.
+The initial element embedding also contributes to the scalar channels.
+Atoms pool into leaf boxes (P2M). Moments move up the tree (M2M), between
+boxes (M2L) and back to atoms through local fields (L2L and L2P).
+``correlation`` sets the polynomial order of the symmetric contraction
+on each box. Local and global Kelvin responses supplement the box fields.
+The resulting update enters both the node residual and a scalar energy
+readout. Forces and stress differentiate the total energy.
+
+Use isolated structures or fully periodic cells. The periodic root uses
+a finite image shell and a dipole correction, not an Ewald sum. Latent
+multipoles are not conserved charges. For a periodic axis with no resolved
+circular mean, the tree pools that coordinate at the common center.
+Do not enable LES at the same time.
+
+From ``examples/train/benchmark/3BPA``, with the training structures in
+``$HOME/dataset/3BPA/train_300K.xyz``, run:
+
+.. code-block:: console
+
+   $ tace-train -cn o3_nemora.yaml
+
+Training batches carry integer box assignments and image offsets. Box
+centers, sizes and displacements remain differentiable functions of the
+positions and cell. Derivatives apply to the selected partition and can
+change at partition boundaries.
+
+On CUDA, eligible FP32 energy and force training with optional stress
+can replay the forward and backward passes with CUDA Graphs. Batches
+outside the recorded capacities run directly. CPU execution uses PyTorch.
+
+Dynamic AOTInductor inference packages unroll at least three box levels
+below the root. For deeper trees, export with a representative sample.
+Joint training packages use the depth and structure count of the sample.
+Shallower trees fit a dynamic package. Deeper trees require a new export.
+ML-IAP ghost edges do not provide the global geometry required here.
 
 .. _legacy-blocks:
 

@@ -22,9 +22,68 @@ from tace.models.radial import (
     j0SphericalBesselBasis,
     jnSphericalBesselBasis,
 )
-from tace.models.short_range import Attenuation, ZBLBasis
+from tace.models.short_range import Attenuation, NLHBasis, ZBLBasis
 
 pytestmark = pytest.mark.usefixtures("double_precision")
+
+
+def test_nlh_pairs():
+    module = NLHBasis(
+        [26, 6, 8, 1, 94], cutoff=6.0, covalent_radii={"type": "pyykko", "scale": 1.1}
+    )
+    assert not list(module.parameters())
+    torch.testing.assert_close(module.pairs, module.pairs.transpose(0, 1))
+    types = torch.tensor([0, 0, 1, 2, 3, 3, 4, 2])
+    indices = torch.arange(len(types))
+    edges = torch.stack([indices, indices ^ 1])
+    r = torch.tensor([1.4, 0.9, 0.42, 1.7], requires_grad=True)
+    # DeePMD-kit v3.2.1 InnerPotential("nlh"), Fe–Fe, C–O, H–H and Pu–O.
+    energy = torch.tensor(
+        [4.871521743005453, 5.075371188838095, 0.769952732291648, 2.7414453319545657]
+    )
+    force = torch.tensor(
+        [29.21630493106323, 43.075451319792585, 12.898861407589479, 15.733371816305734]
+    )
+    actual = module(r.repeat_interleave(2), types, edges)
+    torch.testing.assert_close(
+        actual, energy.repeat_interleave(2) / 2, atol=1e-12, rtol=1e-12
+    )
+    torch.testing.assert_close(
+        -torch.autograd.grad(actual.sum(), r)[0], force, atol=1e-12, rtol=1e-12
+    )
+    assert not module(torch.empty(0, 1), types[:1], edges[:, :0]).any()
+
+
+def test_nlh_coverage():
+    for z in (0, 119):
+        with pytest.raises(ValueError, match="atomic numbers"):
+            NLHBasis([z], cutoff=6.0)
+    config = {"type": "pyykko", "scale": 1.1}
+    with pytest.raises(ValueError, match="5.104"):
+        NLHBasis([55], cutoff=5.0, covalent_radii=config)
+    module = NLHBasis(range(1, 119), cutoff=6.0, covalent_radii=config)
+    src, dst = torch.triu_indices(118, 118)
+    nodes = torch.arange(118)
+    radii = module.pairs[src, dst, 0]
+    distances = (
+        radii[:, None] * torch.tensor([1e-7, 0.25, 0.9, 1.0, 1.01])
+    ).requires_grad_()
+    edges = torch.stack([src, dst]).repeat_interleave(distances.size(1), dim=1)
+    energy = module(distances.flatten(), nodes, edges)
+    force = -torch.autograd.grad(energy.sum(), distances)[0]
+    assert torch.isfinite(force).all() and (force[:, :3] > 0).all()
+    assert not force[:, 3:].any()
+
+
+def test_nlh_cutoff():
+    module = NLHBasis([6], cutoff=6.0)
+    r = torch.tensor([2 * covalent_radii[6], 2.0], requires_grad=True)
+    nodes = torch.zeros(2, dtype=torch.long)
+    energy = module(r, nodes, torch.tensor([[0, 1], [1, 0]]))
+    assert not energy.any()
+    for _ in range(3):
+        energy = torch.autograd.grad(energy.sum(), r, create_graph=True)[0]
+        assert not energy.any()
 
 
 def test_ase_radius_defaults():
@@ -417,26 +476,9 @@ def test_zbl_cutoff_boundary(cutoff_name, trainable):
         ("c3poly", C3PolynomialCutoff),
     ],
 )
-@pytest.mark.parametrize(
-    "screening",
-    [
-        None,
-        [
-            0.23,
-            0.88534,
-            0.18175,
-            0.50986,
-            0.28022,
-            0.028171,
-            3.1998,
-            0.94229,
-            0.4029,
-            0.20162,
-        ],
-    ],
-)
-def test_zbl_screening(name, envelope, screening):
-    fixed = ZBLBasis(name, p=3, screening=screening)
+@pytest.mark.parametrize("preset", [None, "lammps"])
+def test_zbl_screening(name, envelope, preset):
+    fixed = ZBLBasis(name, p=3, type=preset)
     assert not tuple(fixed.parameters())
     shapes = {
         "c": (4,),
@@ -447,12 +489,12 @@ def test_zbl_screening(name, envelope, screening):
     }
     assert {k: v.shape for k, v in fixed.state_dict().items()} == shapes
 
-    module = ZBLBasis(name, trainable=True, p=3, screening=screening)
+    module = ZBLBasis(name, trainable=True, p=3, type=preset)
     assert {k: v.shape for k, v in module.state_dict().items()} == shapes
     parameters = dict(module.named_parameters())
     initial = {
-        "a_prefactor": 0.4543 if screening is None else screening[1],
-        "a_exp": 0.300 if screening is None else screening[0],
+        "a_prefactor": 0.4543 if preset is None else 0.88534,
+        "a_exp": 0.300 if preset is None else 0.23,
     }
     assert parameters.keys() == initial.keys()
     for key, value in initial.items():
@@ -479,7 +521,9 @@ def test_zbl_screening(name, envelope, screening):
     reference = {k: v.detach().clone().requires_grad_() for k, v in parameters.items()}
     a = reference["a_prefactor"] * 0.529 / atoms.double().pow(reference["a_exp"]).sum()
     rates = r.new_tensor(
-        [3.2, 0.9423, 0.4028, 0.2016] if screening is None else screening[6:]
+        [3.2, 0.9423, 0.4028, 0.2016]
+        if preset is None
+        else [3.1998, 0.94229, 0.4029, 0.20162]
     )
     phi = (module.c * (-r[:, None] / a * rates).exp()).sum(-1)
     cutoff = module.covalent_radii[atoms].sum()
@@ -798,18 +842,7 @@ def test_zbl_taylor_values_and_mixed_derivatives(order, elements):
     module = ZBLBasis(
         f"c{order}taylor",
         trainable=True,
-        screening=[
-            0.23,
-            0.88534,
-            0.18175,
-            0.50986,
-            0.28022,
-            0.028171,
-            3.1998,
-            0.94229,
-            0.4029,
-            0.20162,
-        ],
+        type="lammps",
         covalent_radii={"type": "pyykko", "scale": 1.1},
     )
     numbers = torch.tensor(elements)
@@ -862,18 +895,7 @@ def test_zbl_taylor_values_and_mixed_derivatives(order, elements):
 def test_zbl_taylor_near_cutoff(order):
     module = ZBLBasis(
         f"c{order}taylor",
-        screening=[
-            0.23,
-            0.88534,
-            0.18175,
-            0.50986,
-            0.28022,
-            0.028171,
-            3.1998,
-            0.94229,
-            0.4029,
-            0.20162,
-        ],
+        type="lammps",
     )
     cutoff = 2 * module.covalent_radii[2]
     distance = cutoff * (1 - torch.tensor([1e-3, 1e-5, 1e-8, 1e-10]))
@@ -912,18 +934,7 @@ def test_zbl_screening_initialization(name, trainable):
     module = ZBLBasis(
         name,
         trainable=trainable,
-        screening=[
-            0.23,
-            0.88534,
-            0.18175,
-            0.50986,
-            0.28022,
-            0.028171,
-            3.1998,
-            0.94229,
-            0.4029,
-            0.20162,
-        ],
+        type="lammps",
     )
     assert module.a_exp.item() == 0.23
     assert module.a_prefactor.item() == 0.88534
@@ -941,23 +952,10 @@ def test_zbl_screening_initialization(name, trainable):
     )
 
 
-@pytest.mark.parametrize(
-    "init",
-    [
-        [],
-        [0.2],
-        [0.23, 0.88534],
-        [1.0] * 9,
-        [1.0] * 11,
-        [True] + [1.0] * 9,
-        [0.0] + [1.0] * 9,
-        [float("nan")] + [1.0] * 9,
-        {"a_exp": 0.23},
-    ],
-)
-def test_zbl_invalid_initialization(init):
-    with pytest.raises(ValueError, match="screening"):
-        ZBLBasis("c2taylor", screening=init)
+@pytest.mark.parametrize("preset", ["custom", "dpa4.5", True, [0.2]])
+def test_zbl_invalid_type(preset):
+    with pytest.raises(ValueError, match="zbl.type"):
+        ZBLBasis("c2taylor", type=preset)
 
 
 @pytest.mark.parametrize("transform", ["Agnesi", "Soft"])

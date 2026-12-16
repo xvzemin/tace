@@ -265,7 +265,7 @@ def _regional_bucket_model(model):
         RadialBasis,
         j0SphericalBesselBasis,
     )
-    from tace.models.short_range import ZBLBasis
+    from tace.models.short_range import NLHBasis, ZBLBasis
     from tace.models.spherical.edge import (
         Element2EdgeEmbedding,
         Element2EdgeUpdate,
@@ -305,12 +305,11 @@ def _regional_bucket_model(model):
         and not hasattr(rep, "uie_embedding")
         and rep.uee_embeddings is None
         # ScaleShift counts atoms/receiver edges by graph (including legacy
-        # isolated-atom behavior). ZBL uses only each bonded pair and scatters
-        # to its receiver. The dummy cannot enter either real contribution,
-        # regardless of whether ZBL is applied before or after scaling.
-        and set(host._modules) - {"scale_shift", "zbl"}
+        # isolated-atom behavior). ZBL and NLH scatter only to the receiver.
+        and set(host._modules) - {"scale_shift", "zbl", "nlh"}
         == {"representation", "atomic_energy_layer", "energy_readouts"}
         and ("scale_shift" not in host._modules or type(host.scale_shift) is ScaleShift)
+        and ("nlh" not in host._modules or type(host.nlh) is NLHBasis)
         and (
             "zbl" not in host._modules
             or (
@@ -1007,6 +1006,68 @@ def _directed_edge_layout(model):
     return "directed"
 
 
+def pack_multipole_graph(batch, packed, template=None):
+    """Remap a real tree into fixed level slots and isolate all padding."""
+    from tace.dataset.multipole_graph import multipole_graph
+
+    real = len(batch["lattice"])
+    slots = len(packed["lattice"])
+    tree = (
+        batch
+        if "fmm_atoms" in batch
+        else multipole_graph(
+            batch["positions"], batch["batch"], batch["lattice"], batch["pbc"]
+        )
+    )
+    atoms = tree["fmm_atoms"]
+    n = len(atoms)
+
+    def table(key, width, rows):
+        if template is None:
+            capacity = (rows * 3 + 1) // 2
+        else:
+            capacity = len(template[key]) if key in template else 0
+            if rows > capacity:
+                raise UnsupportedReplayBatch(
+                    f"Multipole table {key} exceeds the recorded capacity"
+                )
+        return atoms.new_zeros((capacity, width))
+
+    offsets = [torch.arange(real, device=atoms.device)]
+    start = slots
+    level = 0
+    while True:
+        key = f"fmm_level_{level}"
+        if key not in tree and (template is None or key not in template):
+            break
+        rows = len(tree[key]) if key in tree else 0
+        links = table(key, 2, rows)
+        if rows:
+            links[:rows] = tree[key]
+        packed[key] = links
+        offsets.append(torch.arange(start, start + rows, device=atoms.device))
+        start += len(links)
+        level += 1
+    mapping = torch.cat(offsets)
+
+    leaves = atoms.new_zeros((len(packed["positions"]), 7))
+    leaves[:n, :6] = atoms[:, :6]
+    leaves[:n, 6] = mapping[atoms[:, 6]]
+    leaves[n:, 6] = real
+    members = tree["fmm_members"]
+    ownership = table("fmm_members", 2, len(members))
+    ownership[: len(members), 0] = members[:, 0]
+    ownership[: len(members), 1] = mapping[members[:, 1]]
+    ownership[len(members) :, 0] = n
+    ownership[len(members) :, 1] = real
+    pairs = tree["fmm_pairs"]
+    edges = table("fmm_pairs", 5, len(pairs))
+    edges[: len(pairs), :2] = mapping[pairs[:, :2]]
+    edges[: len(pairs), 2:] = pairs[:, 2:]
+    edges[len(pairs) :, :2] = real
+    packed.update(fmm_atoms=leaves, fmm_members=ownership, fmm_pairs=edges)
+
+
 def pack_efs_training_batch(
     model,
     batch,
@@ -1016,6 +1077,7 @@ def pack_efs_training_batch(
     *,
     stress=True,
     _global_stress=False,
+    _template=None,
 ):
     """Pack E/F or E/F/S graphs and sample weights for a fixed capacity.
 
@@ -1026,6 +1088,9 @@ def pack_efs_training_batch(
     labels and their weights are ignored. Feed the result to PaddedEFSLoss only.
     """
     fields = set(batch.keys())
+    multipoles = hasattr(getattr(model.readout_fn, "representation", None), "nemora")
+    if multipoles:
+        fields = {key for key in fields if not key.startswith("fmm_")}
     if _global_stress:
         device = batch["positions"].device
         if not stress or any(
@@ -1098,6 +1163,8 @@ def pack_efs_training_batch(
         max_graphs=max_graphs,
     )
     slots = packed["ptr"].numel() - 1
+    if multipoles:
+        pack_multipole_graph(batch, packed, _template)
     if max_graphs is not None:
         # Empty slots belong in the geometry ptr, but must not divide per-atom
         # losses by zero. Give only the loss a count of one for each empty slot.

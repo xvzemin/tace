@@ -174,6 +174,8 @@ def _graph_contract(trace):
             if isinstance(op, torch._ops.OpOverload):
                 namespaces.add(op.namespace)
                 target = str(op)
+            elif op is getattr(torch, "sym_sum", None):
+                target = "torch.sym_sum"
             elif getattr(op, "__module__", None) in (
                 "operator",
                 "_operator",
