@@ -44,7 +44,7 @@ def radial_basis(x, modes):
     series = 1 + square * (
         -1 / 6 + square * (1 / 120 + square * (-1 / 5040 + square / 362880))
     )
-    return torch.lerp(series, z.sin() / z, switch)
+    return torch.lerp(series, z.sin() / z, switch.expand_as(series))
 
 
 class MultipoleInteraction(torch.nn.Module):

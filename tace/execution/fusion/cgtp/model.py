@@ -19,7 +19,7 @@ from equivariantx.nn.linear import LinearWeights
 from equivariantx.ops.common.channel_product import local_product
 from equivariantx.utils.metadata import independent_channel_groups
 
-from ..matching import require_native_messages
+from ..matching import require_native_messages, tracing_rows
 from .layout import channel_contiguous_metadata, ir_mul_order
 from .packed_product import (
     angular_metadata,
@@ -320,7 +320,7 @@ class NodeProduct(torch.nn.Module):
         if (
             self.first_gate is not None
             and corr.is_cuda
-            and (torch.compiler.is_compiling() or corr.numel() >= 1 << 20)
+            and (tracing_rows(corr) or corr.numel() >= 1 << 20)
         ):
             first_gated = local_product(self.first_gate, corr, gate_blocks[0])
         else:

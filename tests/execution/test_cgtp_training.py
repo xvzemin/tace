@@ -851,7 +851,13 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             assert release_schedule(source, task="joint_training")[0] == "cgtp"
             assert release_schedule(source, task="inference")[0] is None
         candidate = CgtpTrainingModel.from_tace(source)
-        if recipe in ("current_sigma", "current_glu", "current_zbl"):
+        check_sigma = recipe in (
+            "current_sigma",
+            "current_glu",
+            "current_zbl",
+            "current_nemora",
+        )
+        if check_sigma:
             from tace.models.sigma_reparam import update_sigma_reparam
 
             for model in (source, candidate):
@@ -883,7 +889,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         candidate.load_state_dict(source.state_dict(), strict=True)
         assert get_parameter_roles(source) == get_parameter_roles(candidate)
         assert set(get_parameter_roles(candidate).values()) <= {"matrix", "adam"}
-        if recipe in ("current_sigma", "current_glu", "current_zbl"):
+        if check_sigma:
             roles = get_parameter_roles(candidate)
             for name in original:
                 if ".linear_gate.weight." in name:
@@ -976,11 +982,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 torch.testing.assert_close(
                     reference, actual, rtol=1e-8, atol=1e-8, msg=name
                 )
-        if (
-            recipe in ("current_sigma", "current_glu", "current_zbl")
-            and topology == "directed"
-            and not first_pre_norm
-        ):
+        if check_sigma and topology == "directed" and not first_pre_norm:
             from tace.execution.compile.wrapper import CompileTensorModel
             from tace.utils.loss.normal import NormalLoss
 
@@ -999,6 +1001,9 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 batch[f"{name}_weight"] = batch["positions"].new_ones(2)
             optimizer = torch.optim.SGD(source.parameters(), lr=1e-4)
             for step in range(2):
+                if step and recipe == "current_nemora":
+                    batch["positions"] = batch["positions"].detach() * 3.0
+                    batch["lattice"] = batch["lattice"].detach() * 0.8
                 optimizer.zero_grad(set_to_none=True)
                 reference = source(dict(batch))
                 expected_loss = loss_fn(reference, batch)
@@ -1023,6 +1028,8 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                         )
                 optimizer.step()
                 update_sigma_reparam(source)
+            if recipe == "current_nemora":
+                assert len(compiled.adapter._compiled_cache) == 1
     finally:
         torch.set_default_dtype(previous)
 
