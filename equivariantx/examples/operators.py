@@ -102,7 +102,9 @@ class AlignedBinary(nn.Module):
         self.rhs_channels = right[0].mul
         self.register_buffer("harmonic_index", torch.tensor([j for _, j, *_ in paths]))
         directions, weights = sphere_rule(2 * right.lmax)
-        harmonics = o3.spherical_harmonics(angular, directions, True, "component")
+        harmonics = spherical.spherical_harmonics(
+            angular, directions, True, "component"
+        )
         self.register_buffer("analysis", (weights[:, None] * harmonics).T)
         degree = max(left.lmax, right.lmax, out.lmax)
         rotation = (
@@ -242,7 +244,7 @@ class Interaction(nn.Module):
     def __init__(self, method, hidden, backend, *, path_spec=None):
         super().__init__()
         self.method = method
-        edge = o3.Irreps.spherical_harmonics(hidden.lmax)
+        edge = spherical.harmonic_irreps(hidden.lmax)
         if path_spec is None:
             paths, out = instructions(hidden, edge, hidden, "uvu"), hidden
         else:
@@ -258,7 +260,7 @@ class Interaction(nn.Module):
             self.up = spherical.Linear(hidden, hidden, backend=backend)
             self.down = spherical.Linear(out.simplify(), hidden, backend=backend)
         self.encode = self.decode = nn.Identity()
-        self.harmonics = o3.SphericalHarmonics(
+        self.harmonics = spherical.SphericalHarmonics(
             edge, normalize=True, normalization="component"
         )
         if method in ("ictp", "ictd"):

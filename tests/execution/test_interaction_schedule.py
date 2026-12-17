@@ -9,6 +9,7 @@ import pytest
 import torch
 from e3nn import o3
 
+from equivariantx.o3 import SphericalHarmonics
 from tace.execution.fusion.common import shared_parameter_copy
 from tace.execution.fusion.interactions import (
     StreamedInteraction,
@@ -44,9 +45,7 @@ def test_component_polynomial_preserves_derivatives_and_host(device):
 
     if device == "cuda" and (not torch.cuda.is_available() or torch.version.hip):
         pytest.skip("requires NVIDIA CUDA")
-    basis = o3.SphericalHarmonics(list(range(4)), False, "component")
-    if not hasattr(basis, "sph_func"):
-        pytest.skip("this e3nn release does not expose its polynomial evaluator")
+    basis = SphericalHarmonics(list(range(4)), False, "component", backend="torch")
     original = basis.sph_func
     v = torch.randn(11, 6, device=device, dtype=torch.float64)[:, ::2].requires_grad_()
     cot = torch.randn(11, 16, device=device, dtype=v.dtype)
@@ -87,8 +86,8 @@ def test_component_polynomial_selection(monkeypatch):
 
     rep = make_model(host).float().readout_fn.representation
     basis = rep.o3_angular_basis
-    if not hasattr(basis, "sph_func") or torch.version.hip:
-        pytest.skip("requires replaceable e3nn polynomials and a non-ROCm build")
+    if torch.version.hip:
+        pytest.skip("requires a non-ROCm build")
     original = basis.sph_func
     precision = torch.get_float32_matmul_precision()
     try:
@@ -104,7 +103,7 @@ def test_component_polynomial_selection(monkeypatch):
         pinned.lower(basis)
         assert harmonic_region(rep, "cuda", automatic=False).lower is None
         default = harmonic_region(rep, "cuda", automatic=True)
-        assert default.provider == "e3nn"
+        assert default.provider == "eqx_torch"
         default.lower(basis)
         assert basis.sph_func is original
         monkeypatch.setenv("TACE_MEMORY_FIRST", "0")
@@ -362,29 +361,19 @@ def test_global_hooks_observe_native_module_boundaries(monkeypatch, register):
 
 
 def test_only_canonical_component_harmonics_match_the_fused_polynomial():
-    from e3nn.o3._spherical_harmonics import _spherical_harmonics
-
     irreps = o3.Irreps.spherical_harmonics(2)
-    basis = o3.SphericalHarmonics(irreps, False, "component")
+    basis = SphericalHarmonics(irreps, False, "component")
     assert canonical_component_harmonics(basis, 2)
     assert not canonical_component_harmonics(basis, 1)
     assert not canonical_component_harmonics(
-        o3.SphericalHarmonics([0, 2], False, "component"), 2
+        SphericalHarmonics([0, 2], False, "component"), 2
     )
     assert not canonical_component_harmonics(
-        o3.SphericalHarmonics(irreps, True, "component"), 2
+        SphericalHarmonics(irreps, True, "component"), 2
     )
     assert not canonical_component_harmonics(
-        o3.SphericalHarmonics(irreps, False, "norm"), 2
+        SphericalHarmonics(irreps, False, "norm"), 2
     )
-    if hasattr(basis, "sph_func"):
-        for evaluator in (
-            _spherical_harmonics,
-            torch.jit.script(_spherical_harmonics),
-            torch.compile(_spherical_harmonics, fullgraph=True),
-        ):
-            basis.sph_func = evaluator
-            assert canonical_component_harmonics(basis, 2)
 
 
 @pytest.mark.parametrize("backend", ["torch", "cuda"])
@@ -402,8 +391,6 @@ def test_ordinary_representation_keeps_custom_angular_evaluator(monkeypatch, bac
     source = make_model().to(device=device, dtype=torch.float64).eval()
     rep = source.readout_fn.representation
     basis = rep.o3_angular_basis
-    if not hasattr(basis, "sph_func"):
-        pytest.skip("older e3nn has no replaceable evaluator")
     assert canonical_geometry(rep)
     evaluate = basis.sph_func
     calls = []

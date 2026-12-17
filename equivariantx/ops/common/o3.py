@@ -98,19 +98,17 @@ def pair_contraction_cuda(
     from .cuda.o3.convolution import contract
 
     outputs = o3_outputs(metadata, program, source, target, operands)
-    for value in outputs:
-        value.zero_()
-    if source.numel() and parse_metadata(metadata)[0]:
-        contract(
-            metadata,
-            parse_metadata(program),
-            source,
-            target,
-            operands,
-            outputs,
-            batch_paths,
-            pair_index,
-        )
+    contract(
+        metadata,
+        parse_metadata(program),
+        source,
+        target,
+        operands,
+        outputs,
+        batch_paths,
+        pair_index,
+        initialize=True,
+    )
     return outputs
 
 

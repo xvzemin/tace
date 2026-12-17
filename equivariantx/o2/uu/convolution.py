@@ -5,6 +5,7 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.o3.harmonics import RegularSolidHarmonics
 from equivariantx.utils.layout import check_layout, feature_layout
 
 from ...co2.spherical import SphericalCoupling
@@ -315,7 +316,7 @@ class UuO2TensorProductConv(O2O3TensorProductConv):
             repr((angular_paths, offset, False)) if angular_paths else ""
         )
         self.angular_basis = (
-            o3.SphericalHarmonics(list(self.angular_degrees), False, "norm")
+            RegularSolidHarmonics(self.angular_degrees, "norm", backend=backend)
             if self.shared_harmonics
             else None
         )

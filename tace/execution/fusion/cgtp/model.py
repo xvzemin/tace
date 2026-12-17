@@ -16,11 +16,14 @@ from e3nn import o3
 
 from equivariantx.nn import SigmaReparam
 from equivariantx.nn.linear import LinearWeights
+from equivariantx.ops.common.channel_product import local_product
+from equivariantx.utils.metadata import independent_channel_groups
 
 from ..matching import require_native_messages
 from .layout import channel_contiguous_metadata, ir_mul_order
 from .packed_product import (
     angular_metadata,
+    gate_components,
     packed_contract,
     packed_linear,
     packed_metadata,
@@ -314,7 +317,14 @@ class NodeProduct(torch.nn.Module):
         else:
             gate_blocks = tuple(gate[:, start:stop] for start, stop in self.gate_slices)
         corr = factor_blocks[0]
-        first_gated = corr * gate_blocks[0][:, self.gate_index_1]
+        if (
+            self.first_gate is not None
+            and corr.is_cuda
+            and (torch.compiler.is_compiling() or corr.numel() >= 1 << 20)
+        ):
+            first_gated = local_product(self.first_gate, corr, gate_blocks[0])
+        else:
+            first_gated = corr * gate_blocks[0][:, self.gate_index_1]
         output = self.coefs[0](first_gated)
         for index, linear in enumerate(self.coefs[1:]):
             factor = factor_blocks[index + 1]
@@ -381,10 +391,9 @@ class Representation(torch.nn.Module):
         conv = self.interactions[0].rejector.eqx_tp
         amplitude = message_cutoff.expand(-1, conv.amplitude_dim)
         sections, offset = [], 0
-        for mul, degree in conv.harmonic_entries:
-            harmonic = o3.spherical_harmonics(
-                degree, direction, normalize=False, normalization=conv.normalization
-            )
+        widths = [2 * degree + 1 for _, degree in conv.harmonic_entries]
+        harmonics = conv.harmonics(direction).split(widths, -1)
+        for (mul, _), harmonic in zip(conv.harmonic_entries, harmonics):
             sections.append(
                 (
                     harmonic.to(nodes).unsqueeze(-1)
@@ -418,6 +427,19 @@ class Representation(torch.nn.Module):
             and radial_map is not None
             and os.environ.get("EQX_XL_COMPRESSED_RADIAL", "1") == "1"
         )
+        extra = {}
+        if hasattr(self, "nemora"):
+            from tace.models.multipole_tree import multipole_tree
+
+            initial_feats = nodes
+            tree = multipole_tree(
+                data["positions"],
+                data["batch"],
+                graph.lattice,
+                data.get("pbc"),
+                next(iter(self.nemora.values())).cutoff,
+                data,
+            )
         descriptors, element_offsets = [], {}
         for index, (inter, product) in enumerate(zip(self.interactions, self.products)):
             residual_bb = inter.resnetBB(nodes) if hasattr(inter, "resnetBB") else None
@@ -460,11 +482,17 @@ class Representation(torch.nn.Module):
                 message = inter.norm2(message)
             shortcut = residual_bb if residual_bb is not None else residual_ab
             nodes = product(message, node_type, shortcut, data["batch"])
+            if hasattr(self, "nemora") and str(index) in self.nemora:
+                update, energy = self.nemora[str(index)](nodes, tree, initial_feats)
+                nodes = nodes + update
+                selected = energy[graph.num_atoms_arange, graph.node_fidelity].double()
+                extra["nemora_energy"] = extra.get("nemora_energy", 0) + selected
             if index == self.num_layers - 1 and hasattr(self, "final_norm"):
                 nodes = self.final_norm(nodes)
             descriptors.append(nodes)
         return dict(
             descriptors=descriptors,
+            **extra,
             uie_feats=None,
             noise_mask_tensor=None,
             dens_batch_mask_tensor=None,
@@ -483,10 +511,6 @@ def validate(source):
     if set(source.readout_fn.target_property) != {"energy", "forces", "stress"}:
         raise ValueError("CGTP requires energy, forces and stress")
     representation = source.readout_fn.representation
-    if hasattr(representation, "nemora"):
-        raise ValueError(
-            "NEMORA requires the native representation with a dynamic tree"
-        )
     if representation.use_dens or representation.use_magnetic_interaction:
         raise ValueError("Denoising and magnetic paths are outside the CGTP contract")
     if (
@@ -658,7 +682,8 @@ class CgtpTrainingModel(torch.nn.Module):
             for buffer in module.buffers()
         )
         readout = copy.deepcopy(model.readout_fn, memo)
-        enable_padded_readout(readout)
+        if not hasattr(readout.representation, "nemora"):
+            enable_padded_readout(readout)
         readout.oam_xl_gradient_schedule = "fused"
         persistent = set(model.readout_fn.state_dict())
         for path, child in readout.named_modules():
@@ -744,6 +769,19 @@ class CgtpTrainingModel(torch.nn.Module):
             for degree, order in enumerate(orders, start=1):
                 name = f"gate_index_{degree}"
                 setattr(product, name, getattr(product, name)[order.to(device)])
+            width = product.num_hidden_channel
+            components = product.factor_dim // width
+            gates = gate_components(product.gate_index_1.cpu(), width, components)
+            first_gate = repr(
+                (
+                    width,
+                    (components, product.gate_slices[0][1] // width, components),
+                    tuple(((m, gate, m), 1.0) for m, gate in enumerate(gates)),
+                )
+            )
+            product.first_gate = (
+                first_gate if independent_channel_groups(first_gate) else None
+            )
             for linear in product.coefs:
                 linear.input_layout = "ir_mul"
             product.layout_adjoints = (

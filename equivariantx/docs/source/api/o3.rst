@@ -66,6 +66,21 @@ See :class:`equivariantx.o3.TensorProduct` for execution options.
 .. autoclass:: equivariantx.o3.Wigner6jTensorProduct
    :members: forward, forward_reference
 
+Harmonics
+---------
+
+.. autofunction:: equivariantx.o3.harmonic_irreps
+
+.. autofunction:: equivariantx.o3.spherical_harmonics
+
+.. autoclass:: equivariantx.o3.SphericalHarmonics
+   :members: forward
+
+.. autoclass:: equivariantx.o3.RegularSolidHarmonics
+
+.. autoclass:: equivariantx.o3.IrregularSolidHarmonics
+   :members: forward
+
 Sphere sampling and grid transforms
 -----------------------------------
 

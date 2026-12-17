@@ -9,6 +9,8 @@ from typing import Union
 import torch
 from e3nn import o3
 
+from equivariantx.o3 import harmonic_irreps
+
 from ..lammps import e3nnGhostExchangeMixin
 from ..merge import get_merge_layer
 from ..time_reversal import with_natural_parity
@@ -238,7 +240,7 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.magnetic_node_irreps = magnetic_node_irreps
 
         self.irreps_in = irreps_in
-        self.irreps_sh = o3.Irreps.spherical_harmonics(lmax=self.lmax, p=-1)
+        self.irreps_sh = harmonic_irreps(lmax=self.lmax, p=-1)
         self.irrreps_tp_out = to_possible_tp_irreps(
             self.irreps_in,
             self.irreps_sh,

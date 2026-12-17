@@ -360,18 +360,31 @@ class NativePolynomial(torch.autograd.Function):
         return outputs, (0,) * len(outputs)
 
 
+class EagerPolynomial(torch.autograd.Function):
+    """Record the native CUDA call and reuse its polynomial transpose."""
+
+    @staticmethod
+    def forward(ctx, kind, metadata, program, node_type, *operands):
+        ctx.kind, ctx.kernel_metadata, ctx.program = kind, metadata, program
+        ctx.save_for_backward(node_type, *operands)
+        ctx.set_materialize_grads(False)
+        return run_eager_kernel(kind, metadata, program, node_type, operands)
+
+    backward = staticmethod(NativePolynomial.backward)
+
+
 @torch.compiler.allow_in_graph
 def native_polynomial(kind, metadata, program, node_type, *operands):
     """Retain native derivatives and expose nested forward AD to ordinary ops."""
     validate_uniform(operands)
     metadata = metadata if kind == "indexed_plan" else compact_metadata(metadata)
     program = compact_metadata(program)
-    if (
-        (not torch.is_grad_enabled() or not any(x.requires_grad for x in operands))
-        and torch.autograd.forward_ad._current_level < 0
-        and eager_kernel(kind, node_type, operands)
+    if torch.autograd.forward_ad._current_level < 0 and eager_kernel(
+        kind, node_type, operands
     ):
-        return run_eager_kernel(kind, metadata, program, node_type, operands)
+        if not torch.is_grad_enabled() or not any(x.requires_grad for x in operands):
+            return run_eager_kernel(kind, metadata, program, node_type, operands)
+        return EagerPolynomial.apply(kind, metadata, program, node_type, *operands)
     if nested_forward_ad():
         return tuple(evaluate_polynomial(kind, metadata, program, node_type, operands))
     return NativePolynomial.apply(kind, metadata, program, node_type, *operands)

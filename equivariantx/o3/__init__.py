@@ -14,6 +14,13 @@ from .contraction import AsymmetricContraction, SymmetricContraction
 from .gate import Gate
 from .generalized import GeneralizedContraction
 from .gtp import GauntTensorProduct, GauntTensorProductConv
+from .harmonics import (
+    IrregularSolidHarmonics,
+    RegularSolidHarmonics,
+    SphericalHarmonics,
+    harmonic_irreps,
+    spherical_harmonics,
+)
 from .ictd import ICTD, path_matrices, w3j
 from .layout import TransposeIrrepsLayout
 from .linear import ElementLinear, Linear, MoEElementLinear
@@ -63,6 +70,11 @@ __all__ = [
     "ElementLinear",
     "Linear",
     "MoEElementLinear",
+    "SphericalHarmonics",
+    "RegularSolidHarmonics",
+    "IrregularSolidHarmonics",
+    "spherical_harmonics",
+    "harmonic_irreps",
     "S2Grid",
     "s2_points",
     "GauntTensorProduct",

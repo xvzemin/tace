@@ -10,7 +10,7 @@ from torch_geometric.data import Batch
 
 from tace.dataset.element import build_element_lookup
 from tace.dataset.graph import from_atoms
-from tace.dataset.multipole_graph import MultipoleCollater, multipole_graph, pad_levels
+from tace.dataset.multipole_graph import MultipoleCollater, multipole_graph
 from tace.dataset.quantity import KeySpecification
 from tace.lightning import create_model, export_tace, load_tace
 from tace.models.multipole_tree import multipole_tree
@@ -98,7 +98,7 @@ def test_nemora_full_model(cartesian, tmp_path, double_precision):
         torch.testing.assert_close(restored[key], out[key], atol=1e-8, rtol=1e-7)
 
 
-def test_tree_directed_partition(double_precision):
+def test_support_partition(double_precision):
     positions = torch.cat((torch.randn(95, 3) * 5, torch.randn(20, 3) + 50))
     tree = multipole_tree(
         positions,
@@ -107,20 +107,18 @@ def test_tree_directed_partition(double_precision):
         None,
         3.0,
     )
-    assert len(tree.parents) >= 2
-    ancestors = torch.zeros(len(positions), len(tree.batch), dtype=torch.long)
-    ancestors[torch.arange(len(positions)), tree.leaves] = 1
-    end = len(tree.batch)
-    for i in reversed(range(len(tree.parents))):
-        parent = tree.parents[i]
-        start = end - len(parent)
-        base = start - (len(tree.parents[i - 1]) if i else len(tree.cells))
-        ancestors.index_add_(1, parent + base, ancestors[:, start:end].clone())
-        end = start
-    leaf = tree.leaves[:, None] == tree.leaves
-    source, target = tree.edges
-    pairs = ancestors[:, source] @ ancestors[:, target].T
-    assert torch.equal(pairs, (~leaf).long())
+    node, leaf_cluster = tree.node_leaf_cluster_edge_index
+    total = torch.zeros(len(positions)).index_add(
+        0, node, tree.node_leaf_cluster_edge_weight
+    )
+    torch.testing.assert_close(total, torch.ones_like(total))
+    assert (node != leaf_cluster).any() and (
+        tree.node_leaf_cluster_edge_weight >= 0
+    ).all()
+    assert tree.node_leaf_cluster_edge_vector.norm(dim=1).max() <= 1.5
+    torch.testing.assert_close(
+        tree.node_leaf_cluster_edge_vector, positions[node] - positions[leaf_cluster]
+    )
 
 
 @pytest.mark.parametrize("periodic", [False, True])
@@ -184,19 +182,138 @@ def test_periodic_degeneracy_and_skew_images(double_precision):
     tree = multipole_tree(
         points, torch.zeros(42, dtype=torch.long), cell[None], None, 2.0
     )
-    source, target = tree.edges
-    delta = tree.centers[source] - tree.centers[target]
+    source, target = tree.leaf_cluster_leaf_cluster_edge_index
+    delta = points[source] - points[target]
     axis = torch.arange(-4, 5, dtype=points.dtype)
     images = torch.cartesian_prod(axis, axis, axis) @ cell
     expected = (delta[:, None] - images).norm(dim=2).amin(1)
-    torch.testing.assert_close(tree.vectors.norm(dim=1), expected)
+    torch.testing.assert_close(
+        tree.leaf_cluster_leaf_cluster_edge_vector.norm(dim=1), expected
+    )
 
     # A long orthorhombic cell and a skew cell share no image candidates.
     cells = torch.stack((cell, torch.diag(torch.tensor([5.0, 5.0, 5000.0]))))
     graph = torch.arange(2).repeat_interleave(len(points))
     mixed = multipole_tree(torch.cat((points, points)), graph, cells, None, 2.0)
-    first = mixed.batch[mixed.edges[0]] == 0
-    torch.testing.assert_close(mixed.vectors[first], tree.vectors)
+    leaf_cluster_index, root_cluster_index = mixed.leaf_cluster_root_cluster_edge_index
+    torch.testing.assert_close(root_cluster_index, mixed.node_batch[leaf_cluster_index])
+    source_leaf_cluster, target_leaf_cluster = (
+        mixed.leaf_cluster_leaf_cluster_edge_index
+    )
+    torch.testing.assert_close(
+        root_cluster_index[source_leaf_cluster], root_cluster_index[target_leaf_cluster]
+    )
+    first = root_cluster_index[source_leaf_cluster] == 0
+    torch.testing.assert_close(
+        mixed.leaf_cluster_leaf_cluster_edge_vector[first],
+        tree.leaf_cluster_leaf_cluster_edge_vector,
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_closest_images(dtype):
+    from tace.dataset.multipole_graph import closest_images, image_offsets
+
+    cells = torch.tensor(
+        [[[1, 0, 0], [13, 2, 0], [-3, 1, 4]], [[2, 0, 0], [1, 3, 0], [1, 1, 5]]],
+        dtype=dtype,
+    )
+    graph = torch.tensor([0, 1, 1, 0])
+    delta = torch.tensor(
+        [[6.4, 0.98, 0], [1, 0, 0], [-1, 0, 0], [-6.4, -0.98, 0]], dtype=dtype
+    )
+    axes, triangular, active = image_offsets(cells, torch.linalg.inv(cells))
+    assert active.all()
+    shifts = closest_images(delta, cells, graph, axes, triangular)
+    axis = torch.arange(-9, 10, dtype=dtype)
+    choices = torch.cartesian_prod(axis, axis, axis)
+    distance = (delta[:, None] - choices @ cells[graph]).square().sum(2)
+    torch.testing.assert_close(shifts, choices[distance.argmin(1)])
+    assert shifts.abs().max() > 1
+
+
+def test_periodic_cell_representations(double_precision):
+    model = make_model(model_config()).eval()
+    frame = Atoms(
+        "H3",
+        positions=[[0.1, 0.7, 0.1], [2.6, 1.1, 2.0], [4.6, 5.5, 0.9]],
+        cell=[[7.1, 0.1, 0.0], [0.0, 6.9, 0.2], [-0.7, 0.4, 8.0]],
+        pbc=True,
+    )
+    other = frame.copy()
+    other.set_cell(np.array([[1, 2, 0], [0, 1, 0], [0, 0, -1]]) @ frame.cell.array)
+    other.wrap()
+    frames = [frame, other, frame.repeat((2, 2, 1))]
+    output = model(inputs(frames))
+    for key in ("energy", "stress"):
+        values = output[key]
+        torch.testing.assert_close(values[1], values[0], atol=1e-10, rtol=1e-9)
+        ratio = 4 if key == "energy" else 1
+        torch.testing.assert_close(values[2], values[0] * ratio, atol=1e-10, rtol=1e-9)
+    for key in ("forces", "nemora_energy"):
+        values = output[key].reshape(6, 3, -1)
+        torch.testing.assert_close(
+            values, values[:1].expand_as(values), atol=1e-10, rtol=1e-9
+        )
+
+
+def test_multipole_width_and_solid_harmonics(double_precision):
+    from e3nn import o3
+
+    from equivariantx.o3 import IrregularSolidHarmonics, RegularSolidHarmonics
+
+    config = model_config(num_channel=None, Lmax=None)
+    config["atomic_basis"]["num_hidden_channel"] = 6
+    rep = make_model(config).readout_fn.representation
+    layer = rep.nemora["0"]
+    assert layer.irreps.lmax == rep.interactions[0].Lmax == 2
+    assert layer.irreps[0].mul == rep.interactions[0].num_hidden_channel == 6
+    assert layer.linear_up.irreps_out == layer.linear_down.irreps_in == layer.irreps
+    u = torch.randn(11, 3)
+    u[0] = 0
+    inv = torch.rsqrt(1 + u.square().sum(1, keepdim=True))
+    degrees = list(range(5))
+    regular = RegularSolidHarmonics(degrees)(u * inv)
+    irregular = IrregularSolidHarmonics(degrees, softening=1.0)(u)
+    for degree in degrees:
+        block = slice(degree**2, (degree + 1) ** 2)
+        ref = o3.spherical_harmonics(degree, u * inv, normalize=False)
+        torch.testing.assert_close(regular[:, block], ref)
+        torch.testing.assert_close(irregular[:, block], ref * inv.pow(degree + 1))
+
+
+def test_support_derivatives(double_precision):
+    # Support boundary, short-range handoff, image tie and reciprocal shell.
+    from e3nn import o3
+
+    from tace.models.spherical.nemora import NeuralMultipole
+
+    torch.manual_seed(42)
+    layer = NeuralMultipole(o3.Irreps("3x0e"), 4.0, 3, 2, 2, 1)
+    h = torch.randn(3, 3)
+
+    def derivatives(distance, length, dx):
+        x = torch.tensor(dx, requires_grad=True)
+        pos = torch.tensor([[0.0, 0.0, 0.0], [distance, 0.0, 0.0], [0.9, 1.2, 0.3]])
+        pos = pos + torch.tensor([[0.0], [1.0], [0.0]]) * x
+        cell = torch.diag(
+            torch.stack((length + x, x.new_tensor(9.0), x.new_tensor(10.0)))
+        )
+        tree = multipole_tree(
+            pos, torch.zeros(3, dtype=torch.long), cell[None], None, 4.0
+        )
+        update, energy = layer(h, tree)
+        value = energy.sum() + update.sum()
+        (grad,) = torch.autograd.grad(value, x, create_graph=True)
+        (second,) = torch.autograd.grad(grad, x)
+        return torch.stack((value, grad, second)).detach()
+
+    for r, length in ((2.0, 7.0), (4.0, 9.0), (3.0, 6.0), (1.3, 8.0)):
+        center = derivatives(r, length, 0.0)
+        for step in (-1e-7, 1e-7):
+            torch.testing.assert_close(
+                derivatives(r, length, step), center, atol=2e-6, rtol=2e-5
+            )
 
 
 def test_separated_fragments(double_precision):
@@ -219,6 +336,16 @@ def test_separated_fragments(double_precision):
     result = model.eval()(disconnected)
     assert result["forces"][0, 0].abs() > 1e-12
     torch.testing.assert_close(result["forces"][0], -result["forces"][1])
+
+    # No direct edge or zero-mode average can encode this periodic separation.
+    atoms.set_cell([31, 13, 14])
+    atoms.pbc = True
+    atoms.positions[1, 0] = 8.0
+    periodic = inputs([atoms])
+    assert not periodic["edge_index"].numel()
+    force = model(periodic)["forces"]
+    assert force[0, 0].abs() > 1e-12
+    torch.testing.assert_close(force[0], -force[1])
 
 
 def test_nemora_contract():
@@ -259,17 +386,19 @@ def test_nemora_dynamic_topology(double_precision):
     frames = structures()
     batch = inputs(frames)
     sample = Batch(**batch)
-    tables = MultipoleCollater(lambda _: sample)(frames).to_dict()
+    tables = MultipoleCollater(lambda _: sample, 3.5)(frames).to_dict()
     assert all(
         not v.is_floating_point() for k, v in tables.items() if k.startswith("fmm_")
     )
-    pad_levels(tables, 3)
     adapter = as_compile_tensor_model(model)
     prepared = model.prepare_property_data(tables)
     keys = adapter._input_keys(prepared)
-    assert "fmm_atoms" in keys and "fmm_level_2" in keys
-    with pytest.raises(ValueError, match="exported depth"):
-        pad_levels(dict(tables), 1)
+    assert {
+        "fmm_node_shifts",
+        "fmm_modes",
+        "fmm_leaf_cluster_mode_edges",
+        "fmm_node_leaf_cluster_edges",
+    } <= set(keys)
 
     def evaluate(data):
         result = model(data)
@@ -286,17 +415,15 @@ def test_nemora_dynamic_topology(double_precision):
     )
     torch.testing.assert_close(evaluate(tables), reference, atol=1e-9, rtol=1e-7)
     packed = inputs(frames + [frames[-1]])
-    pack_multipole_graph(batch, packed)
+    pack_multipole_graph(batch, packed, cutoff=3.5)
     out = model(packed)
     for key, ref in zip(TARGETS, reference[0]):
         torch.testing.assert_close(out[key][: len(ref)], ref, atol=1e-9, rtol=1e-7)
     with pytest.raises(UnsupportedReplayBatch):
-        pack_multipole_graph(batch, dict(packed), template={})
+        pack_multipole_graph(batch, dict(packed), template={}, cutoff=3.5)
     small = inputs([frames[-1]])
-    tree = multipole_graph(
-        small["positions"], small["batch"], small["lattice"], small["pbc"], 3
-    )
-    assert tree["fmm_pairs"].shape == (2, 5)
+    tree = multipole_graph(small, 3.5)
+    assert tree["fmm_node_leaf_cluster_edges"].shape == (2, 6)
     torch.testing.assert_close(
         evaluate(dict(small, **tree)), evaluate(small), atol=1e-9, rtol=1e-7
     )

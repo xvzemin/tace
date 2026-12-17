@@ -294,19 +294,20 @@ def test_native_functional_transforms(double_precision, compiler):
     torch.testing.assert_close(run(*values), nested(reference, *values))
 
 
-def test_local_channel_scaling():
+@pytest.mark.parametrize("width", [4, 64, 256, 1024])
+def test_local_channel_scaling(width):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")
     from equivariantx.ops.common.channel_product import local_product
 
     indices = [0, 1, 2, 1, 2]
     metadata = repr(
-        (4, (5, 3, 5), tuple(((i, j, i), 1.0) for i, j in enumerate(indices)))
+        (width, (5, 3, 5), tuple(((i, j, i), 1.0) for i, j in enumerate(indices)))
     )
-    x = torch.randn(3, 5, 8, device="cuda", dtype=torch.float64)[
+    x = torch.randn(3, 5, 2 * width, device="cuda", dtype=torch.float64)[
         ..., ::2
     ].requires_grad_()
-    w = torch.randn(3, 3, 4, device="cuda", dtype=torch.float64, requires_grad=True)
+    w = torch.randn(3, 3, width, device="cuda", dtype=torch.float64, requires_grad=True)
     actual = local_product(metadata, x, w).view_as(x)
     expected = x * w[:, indices]
     torch.testing.assert_close(actual, expected)
@@ -338,6 +339,11 @@ def test_joint_product_rejects_unsafe_ownership():
     from equivariantx.utils.metadata import (
         independent_channel_groups as independent_groups,
     )
+
+    gates = (((0, 0, 0), 1.0), ((1, 1, 1), 1.0), ((2, 1, 2), 1.0))
+    assert len(independent_groups(repr((256, (3, 2, 3), gates)))) == 2
+    assert not independent_groups(repr((256, (3, 2, 3), gates[:2] + gates[1:2])))
+    assert not independent_groups(repr((256, (3, 2, 3), gates[:-1])))
 
     c, dims, rows = independent_product_spec()
     metadata = repr((c, dims, rows))

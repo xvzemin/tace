@@ -1,7 +1,8 @@
 """Aligned and frame-free contraction schedules."""
 
 import torch
-from e3nn import o3
+
+from equivariantx.o3.harmonics import spherical_harmonics
 
 from .....utils.autograd import forward_ad_active
 from .... import config
@@ -105,11 +106,12 @@ def transverse(
             key = (harmonic, dimension)
             if key not in offsets:
                 offsets[key] = sum((value.shape[-1] for value in attributes))
-                value = o3.spherical_harmonics(
+                value = spherical_harmonics(
                     (dimension - 1) // 2,
                     direction,
                     normalize=False,
                     normalization=module.normalization,
+                    backend="torch",
                 )
                 attributes.append(value * amplitudes[:, harmonic : harmonic + 1])
             paths.append((path[0], offsets[key], *path[2:]))

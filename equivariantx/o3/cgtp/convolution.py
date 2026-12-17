@@ -5,6 +5,7 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.o3.harmonics import RegularSolidHarmonics
 from equivariantx.utils.layout import check_layout, feature_layout
 
 from ...ops import config, resolve_backend
@@ -122,15 +123,11 @@ class O3TensorProductConv(torch.nn.Module):
         self.harmonic_entries = tuple((mul, ir.l) for mul, ir in self.irreps_in2)
         self.unit_harmonic_copies = all(mul == 1 for mul, _ in self.harmonic_entries)
         degrees = [degree for _, degree in self.harmonic_entries]
-        self.harmonics = None
-        if degrees:
-            try:
-                self.harmonics = o3.SphericalHarmonics(
-                    degrees, normalize=False, normalization=normalization
-                )
-            except NotImplementedError:
-                # Precomputed attributes also support degrees not implemented by e3nn.
-                pass
+        self.harmonics = (
+            RegularSolidHarmonics(degrees, normalization, backend="torch")
+            if degrees
+            else None
+        )
         paths, offset = [], 0
         for ins in self.instructions:
             mul1, ir1 = self.irreps_in1[ins.i_in1]

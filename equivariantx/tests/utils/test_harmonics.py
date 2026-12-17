@@ -38,3 +38,57 @@ def test_harmonic_program(degree, normalization, double_precision):
         ]
         torch.testing.assert_close(ga, gb, atol=2e-9, rtol=2e-9)
         a, b = (ga * direction).sum(), (gb * direction).sum()
+
+
+@pytest.mark.parametrize("normalization", ["component", "norm", "integral"])
+def test_real_harmonics(normalization, double_precision, device):
+    from equivariantx import o3 as eqx
+
+    degrees = [3, 1, 1, 0, 6]
+    x = torch.randn(2, 7, 6, device=device)[..., ::2]
+    x[0, 0] = 0
+    x.requires_grad_()
+    for cls, normalize in (
+        (eqx.SphericalHarmonics, True),
+        (eqx.RegularSolidHarmonics, False),
+    ):
+        layer = cls(degrees, normalization=normalization)
+        expected = o3.spherical_harmonics(degrees, x, normalize, normalization)
+        torch.testing.assert_close(layer(x), expected)
+        torch.testing.assert_close(
+            layer(-x), o3.spherical_harmonics(degrees, -x, normalize, normalization)
+        )
+        assert layer(x[:0]).shape == (0, 7, 27)
+        assert not layer.state_dict()
+    other = eqx.RegularSolidHarmonics(degrees, normalization, layout="ir_mul")
+    expected = expected[..., 7:13].unflatten(-1, (2, 3)).transpose(-1, -2).flatten(-2)
+    torch.testing.assert_close(other(x)[..., 7:13], expected)
+
+
+def test_kelvin_harmonics_derivatives(double_precision, device):
+    from equivariantx import o3 as eqx
+
+    x = torch.randn(6, 3, device=device)
+    x[0] = 0
+    x.requires_grad_()
+    degrees = [0, 1, 2, 3]
+    for a in (0.0, 1.0):
+        vectors = x if a else x[1:]
+        layer = eqx.IrregularSolidHarmonics(degrees, softening=a)
+        r2 = vectors.square().sum(-1, keepdim=True) + a * a
+        expected = torch.cat(
+            [
+                o3.spherical_harmonics(l, vectors, False) / r2.pow(l + 0.5)
+                for l in degrees
+            ],
+            -1,
+        )
+        actual = layer(vectors)
+        torch.testing.assert_close(actual, expected)
+        for _ in range(3):
+            direction = torch.randn_like(actual)
+            actual, expected = [
+                torch.autograd.grad((y * direction).sum(), x, create_graph=True)[0]
+                for y in (actual, expected)
+            ]
+            torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-9)

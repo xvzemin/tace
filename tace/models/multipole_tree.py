@@ -2,7 +2,7 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Differentiable geometry on an adaptive multipole graph."""
+"""Differentiable geometry for regularized multipole transport."""
 
 from typing import NamedTuple
 
@@ -12,24 +12,90 @@ from tace.dataset.multipole_graph import multipole_graph, reduce_rows, translate
 
 
 class MultipoleTree(NamedTuple):
-    """Breadth-first boxes with parent indices local to the preceding level."""
+    """Directed edges between nodes, leaf clusters, root clusters and reciprocal modes.
 
-    positions: torch.Tensor
-    centers: torch.Tensor
-    sizes: torch.Tensor
-    counts: torch.Tensor
-    batch: torch.Tensor
-    leaves: torch.Tensor
-    parents: list[torch.Tensor]
-    edges: torch.Tensor
-    vectors: torch.Tensor
-    envelope: torch.Tensor
-    periodic: torch.Tensor
-    cells: torch.Tensor
+    Each ``source_target_edge_index`` has shape ``(2, E)`` with sources in row 0
+    and targets in row 1. Edge vectors point from the target to the source.
+    """
+
+    node_batch: torch.Tensor
+    graph_periodic: torch.Tensor
+    num_nodes_per_graph: torch.Tensor
+    leaf_cluster_root_cluster_edge_index: torch.Tensor
+    leaf_cluster_root_cluster_edge_vector: torch.Tensor
+    root_cluster_radius: torch.Tensor
+    node_leaf_cluster_edge_index: torch.Tensor
+    node_leaf_cluster_edge_vector: torch.Tensor
+    node_leaf_cluster_edge_weight: torch.Tensor
+    leaf_cluster_radius: torch.Tensor
+    leaf_cluster_leaf_cluster_edge_index: torch.Tensor
+    leaf_cluster_leaf_cluster_edge_vector: torch.Tensor
+    leaf_cluster_leaf_cluster_edge_cutoff: torch.Tensor
+    leaf_cluster_mode_edge_index: torch.Tensor
+    leaf_cluster_mode_edge_phase: torch.Tensor
+    mode_cutoff: torch.Tensor
+    graph_volume: torch.Tensor
+
+
+def standalone_graph(positions, batch, cells, pbc, cutoff):
+    from tace.dataset.neighbour_list import get_neighborhood_batch
+
+    num_nodes_per_graph = torch.bincount(batch, minlength=len(cells))
+    ptr = torch.nn.functional.pad(num_nodes_per_graph.cumsum(0), (1, 0))
+    order = batch.argsort(stable=True)
+    edge_index, edge_shifts, _ = get_neighborhood_batch(
+        positions[order].detach(), ptr, cutoff, pbc, cells.detach(), backend="ase"
+    )
+    return dict(
+        positions=positions,
+        batch=batch,
+        lattice=cells,
+        pbc=pbc,
+        edge_index=order[torch.as_tensor(edge_index, device=batch.device)],
+        edge_shifts=torch.as_tensor(edge_shifts, device=batch.device),
+    )
+
+
+def reciprocal_geometry(positions, cells, batch, periodic, cutoff, topology):
+    basis = torch.where(
+        periodic[:, None, None],
+        cells,
+        torch.eye(3, device=cells.device, dtype=cells.dtype),
+    )
+    # Cofactors keep strain derivatives in the joint training graph.
+    a, b, c = basis.unbind(1)
+    dual = torch.stack(
+        (torch.linalg.cross(b, c), torch.linalg.cross(c, a), torch.linalg.cross(a, b)),
+        1,
+    )
+    det = (a * dual[:, 0]).sum(1)
+    dual = dual / det[:, None, None]
+    modes = topology["fmm_modes"]
+    mode_batch = modes[:, 0]
+    frequency = translate(modes[:, 1:].to(cells), dual, mode_batch)
+    k2 = frequency.square().sum(1) * cutoff**2
+    mode_cutoff = (1 - k2).clamp_min(0).pow(4)
+    leaf_cluster_mode_edges = topology["fmm_leaf_cluster_mode_edges"]
+    leaf_cluster_index, mode_index, edge_valid = leaf_cluster_mode_edges.unbind(1)
+    wrapped_leaf_cluster_positions = positions - translate(
+        topology["fmm_node_shifts"].to(cells), cells, batch
+    )
+    angle = (
+        wrapped_leaf_cluster_positions[leaf_cluster_index] * frequency[mode_index]
+    ).sum(1) * (2 * torch.pi)
+    leaf_cluster_mode_edge_phase = (
+        torch.stack((angle.cos(), angle.sin()), dim=1) * edge_valid[:, None]
+    )
+    return (
+        leaf_cluster_mode_edges[:, :2].T,
+        leaf_cluster_mode_edge_phase,
+        mode_cutoff,
+        det.abs(),
+    )
 
 
 def multipole_tree(positions, batch, cells, pbc, cutoff, topology=None):
-    """Build independent covariant hierarchies and periodic image offsets.
+    """Construct smooth supports and long-range transport geometry.
 
     Parameters
     ----------
@@ -44,84 +110,118 @@ def multipole_tree(positions, batch, cells, pbc, cutoff, topology=None):
     cutoff : float
         Short-range cutoff in angstroms.
     topology : dict, optional
-        Precomputed integer tables from ``multipole_graph``.
+        Directed edges and integer tables from the data loader.
 
     Returns
     -------
     MultipoleTree
-        Box geometry, atom assignments and directed transport edges.
+        Differentiable supports, directed transfers and periodic structure factors.
 
     Examples
     --------
     >>> x = torch.tensor([[0., 0., 0.], [16., 0., 0.]])
     >>> tree = multipole_tree(x, torch.zeros(2, dtype=torch.long), x.new_zeros(1, 3, 3), None, 4.)
-    >>> tree.edges.shape
+    >>> tree.node_leaf_cluster_edge_index.shape
     torch.Size([2, 2])
     """
-    if topology is None or "fmm_atoms" not in topology:
-        topology = multipole_graph(positions, batch, cells, pbc)
-    periodic = cells.ne(0).any((1, 2)) if pbc is None else pbc.any(1)
-    atoms = topology["fmm_atoms"]
-    basis = torch.where(
-        periodic[:, None, None],
-        cells,
-        torch.eye(3, device=cells.device, dtype=cells.dtype),
+    if pbc is None:
+        pbc = cells.ne(0).any((1, 2))[:, None].expand(-1, 3)
+    if topology is None:
+        topology = standalone_graph(positions, batch, cells, pbc, cutoff)
+    if "fmm_node_shifts" not in topology:
+        topology = dict(topology, **multipole_graph(topology, cutoff))
+    periodic = pbc.all(1)
+    num_nodes, num_graphs = positions.size(0), cells.size(0)
+    leaf_cluster_index = torch.arange(num_nodes, device=batch.device)
+    root_cluster_index = batch
+    leaf_cluster_root_cluster_edge_index = torch.stack(
+        (leaf_cluster_index, root_cluster_index)
     )
-    # Cofactors keep both the strain derivative and the inverse inside the graph.
-    a, b, c = basis.unbind(1)
-    cofactor = torch.stack(
-        (torch.linalg.cross(b, c), torch.linalg.cross(c, a), torch.linalg.cross(a, b)),
-        2,
+    num_nodes_per_graph = reduce_rows(
+        torch.ones_like(batch), batch, num_graphs
+    ).clamp_min(1)
+    # Only isolated structures use a centroid for the root cluster.
+    isolated_leaf_cluster_positions = positions * (~periodic[root_cluster_index, None])
+    isolated_root_cluster_positions = (
+        reduce_rows(isolated_leaf_cluster_positions, root_cluster_index, num_graphs)
+        / num_nodes_per_graph[:, None]
     )
-    volume = (a * cofactor[:, :, 0]).sum(1)
-    frac = translate(positions, cofactor / volume[:, None, None], batch)
-    wrapped = translate((frac - atoms[:, :3]) * atoms[:, 3:6], cells, batch)
-    positions = torch.where(periodic[batch, None], wrapped, positions)
-    leaves = atoms[:, 6].contiguous()
-    roots = torch.arange(cells.size(0), device=batch.device, dtype=torch.long)
-    parents, graphs = [], [roots]
-    while f"fmm_level_{len(parents)}" in topology:
-        level = topology[f"fmm_level_{len(parents)}"]
-        parent, graph = level[:, 0], level[:, 1]
-        parents.append(parent.contiguous())
-        graphs.append(graph)
-    owner = torch.cat(graphs)
-    indices = topology["fmm_members"]
-    member, group = indices[:, 0], indices[:, 1]
-    xyz = positions[member]
-    count = reduce_rows(torch.ones_like(group), group, owner.size(0)).clamp_min(1)
-    centers = reduce_rows(xyz, group, owner.size(0)) / count[:, None]
-    square = (xyz - centers[group]).square().sum(1)
-    sizes = (reduce_rows(square, group, owner.size(0)) / count + cutoff**2).sqrt()
-    radii = (
-        square.new_zeros(owner.size(0))
-        .scatter_reduce(0, group, square, reduce="amax")
-        .clamp_min(1e-24)
-        .sqrt()
+    leaf_cluster_root_cluster_edge_vector = (
+        isolated_leaf_cluster_positions
+        - isolated_root_cluster_positions[root_cluster_index]
     )
-    pairs = topology["fmm_pairs"]
-    source, target = pairs[:, 0], pairs[:, 1]
-    edges = torch.stack((source, target))
-    vectors = (
-        centers[source]
-        - centers[target]
-        - translate(pairs[:, 2:].reshape(-1, 3).to(cells), cells, owner[source])
+    leaf_cluster_root_cluster_distance_sq = (
+        leaf_cluster_root_cluster_edge_vector.square().sum(1)
     )
-    distance = vectors.square().sum(1).clamp_min(1e-24).sqrt()
-    gap = (distance - (radii[source] + radii[target])) / cutoff
-    u = gap.clamp(0, 1)
-    envelope = u.pow(3) * (10 - 15 * u + 6 * u.square())
+    root_cluster_radius = (
+        cutoff**2
+        + reduce_rows(
+            leaf_cluster_root_cluster_distance_sq, root_cluster_index, num_graphs
+        )
+        / num_nodes_per_graph
+    ).sqrt()
+
+    # Normalize over all incident clusters for each node.
+    node_leaf_cluster_edges = topology["fmm_node_leaf_cluster_edges"]
+    node_index, leaf_cluster_index = (
+        node_leaf_cluster_edges[:, 0],
+        node_leaf_cluster_edges[:, 1],
+    )
+    node_leaf_cluster_edge_vector = (
+        positions[node_index]
+        - positions[leaf_cluster_index]
+        - translate(node_leaf_cluster_edges[:, 2:5].to(cells), cells, batch[node_index])
+    )
+    node_leaf_cluster_distance_sq = node_leaf_cluster_edge_vector.square().sum(1)
+    node_leaf_cluster_cutoff = cutoff / 2
+    node_leaf_cluster_edge_cutoff = (
+        1 - node_leaf_cluster_distance_sq * (1 / node_leaf_cluster_cutoff**2)
+    ).clamp_min(0).pow(4) * node_leaf_cluster_edges[:, 5]
+    node_leaf_cluster_edge_weight = (
+        node_leaf_cluster_edge_cutoff
+        / reduce_rows(node_leaf_cluster_edge_cutoff, node_index, num_nodes).clamp_min(
+            1
+        )[node_index]
+    )
+    leaf_cluster_variance = reduce_rows(
+        node_leaf_cluster_edge_cutoff * node_leaf_cluster_distance_sq,
+        leaf_cluster_index,
+        num_nodes,
+    ) / reduce_rows(
+        node_leaf_cluster_edge_cutoff, leaf_cluster_index, num_nodes
+    ).clamp_min(1)
+    leaf_cluster_radius = (cutoff**2 + leaf_cluster_variance).sqrt()
+
+    leaf_cluster_leaf_cluster_edge_index = topology["edge_index"]
+    source_leaf_cluster, target_leaf_cluster = leaf_cluster_leaf_cluster_edge_index
+    leaf_cluster_leaf_cluster_edge_vector = (
+        positions[source_leaf_cluster]
+        - positions[target_leaf_cluster]
+        - translate(
+            topology["edge_shifts"].to(cells), cells, batch[source_leaf_cluster]
+        )
+    )
+    leaf_cluster_leaf_cluster_scaled_distance_sq = (
+        leaf_cluster_leaf_cluster_edge_vector.square().sum(1) / cutoff**2
+    ).clamp(0, 1)
+    leaf_cluster_leaf_cluster_edge_cutoff = (
+        4
+        * leaf_cluster_leaf_cluster_scaled_distance_sq
+        * (1 - leaf_cluster_leaf_cluster_scaled_distance_sq)
+    ).pow(4)
     return MultipoleTree(
-        positions,
-        centers,
-        sizes,
-        count,
-        owner,
-        leaves,
-        parents,
-        edges,
-        vectors,
-        envelope,
+        batch,
         periodic,
-        cells,
+        num_nodes_per_graph,
+        leaf_cluster_root_cluster_edge_index,
+        leaf_cluster_root_cluster_edge_vector,
+        root_cluster_radius[:, None],
+        torch.stack((node_index, leaf_cluster_index)),
+        node_leaf_cluster_edge_vector,
+        node_leaf_cluster_edge_weight,
+        leaf_cluster_radius[:, None],
+        leaf_cluster_leaf_cluster_edge_index,
+        leaf_cluster_leaf_cluster_edge_vector,
+        leaf_cluster_leaf_cluster_edge_cutoff,
+        *reciprocal_geometry(positions, cells, batch, periodic, cutoff, topology),
     )

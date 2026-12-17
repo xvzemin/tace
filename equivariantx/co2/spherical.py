@@ -6,6 +6,7 @@ from functools import lru_cache
 import torch
 from e3nn import o3
 
+from ..o3.harmonics import RegularSolidHarmonics
 from ..o3.rotation import so3_generators
 from ..ops import resolve_backend
 from ..ops.common.sparse import bilinear_rows
@@ -187,9 +188,7 @@ class SphericalCoupling(torch.nn.Module):
         self.spectral_scale = self.degree * (self.degree + 1) / max(1, self.degree**2)
         self.coefficients = coupling_polynomial(l1, l2, l3, normalization)
         self.recurrence = coupling_recurrence(l1, l3, l2)
-        self.harmonics = o3.SphericalHarmonics(
-            self.delta, normalize=False, normalization="norm"
-        )
+        self.harmonics = RegularSolidHarmonics(self.delta, "norm", backend=backend)
         self.register_buffer(
             "cg",
             torch.empty(2 * l1 + 1, 2 * self.delta + 1, 2 * l3 + 1),

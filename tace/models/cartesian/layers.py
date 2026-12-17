@@ -15,11 +15,10 @@ from equivariantx.co3 import (
 )
 from equivariantx.co3.conv import CartesianTensorProductConv, Linear
 from equivariantx.nn import EquivariantLayerNorm
-from equivariantx.o3 import TransposeIrrepsLayout
+from equivariantx.o3 import SphericalHarmonics, TransposeIrrepsLayout
 from tace.utils.env import acceleration_enabled, eqx_backend
 from tace.utils.torch_scatter import scatter_sum
 
-from ..angular import SphericalHarmonics
 from ..linear import (
     ElementEmbedding,
     e3nnElementLinear,
@@ -346,7 +345,7 @@ def cartesian_modules(module):
         if hasattr(module, "eqx_tp"):
             del module.eqx_tp
         return module
-    if isinstance(module, (o3.SphericalHarmonics, SphericalHarmonics)):
+    if isinstance(module, SphericalHarmonics):
         return co3.CartesianHarmonics(
             module.irreps_out,
             module.normalize,

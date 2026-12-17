@@ -13,15 +13,15 @@ other parts of the force/stress graph may already have computed it.
 from functools import lru_cache
 
 import torch
-from e3nn import o3
 
+from equivariantx.o3 import spherical_harmonics
 from equivariantx.ops.common.cuda.pointwise import launch, scalar_type
 from equivariantx.utils.harmonics import polynomial_coefficients
 
 
 def _reference(vectors, length, cutoff, dtype):
     u = vectors / length.clamp_min(1e-12)
-    y = o3.spherical_harmonics(list(range(6)), u, False, "component").to(dtype)
+    y = spherical_harmonics(list(range(6)), u, False, "component").to(dtype)
     return y if cutoff is None else y * cutoff.to(dtype)
 
 

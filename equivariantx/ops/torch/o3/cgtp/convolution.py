@@ -8,6 +8,8 @@ from e3nn import o3
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
+from equivariantx.o3.harmonics import spherical_harmonics
+
 from .... import config
 
 
@@ -90,7 +92,9 @@ def harmonic_attributes(module, vectors, amplitudes):
     """Evaluate all spherical degrees in one recurrence and apply their amplitudes."""
     if module.harmonics is None or config.TORCH_REFERENCE:
         parts = [
-            o3.spherical_harmonics(l, vectors, False, module.normalization)
+            spherical_harmonics(
+                l, vectors, False, module.normalization, backend="torch"
+            )
             for _, l in module.harmonic_entries
         ]
     else:

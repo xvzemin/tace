@@ -41,6 +41,7 @@ from equivariantx.examples.plotting import (
     save_table,
     style,
 )
+from equivariantx.o3 import harmonic_irreps
 from equivariantx.o3.paths import generate_paths
 
 SUITES = {
@@ -97,7 +98,7 @@ def sweep(args, device, dtype, backend):
     for degree in args.lmax:
         torch.manual_seed(args.seed)
         hidden = hidden_irreps(degree, args.channels)
-        angular = o3.Irreps.spherical_harmonics(degree)
+        angular = harmonic_irreps(degree)
         right = o3.Irreps([(args.rhs_channels, ir) for _, ir in angular])
         mode = "uvu" if args.rhs_channels == 1 else "uuu"
         reference = o3.TensorProduct(

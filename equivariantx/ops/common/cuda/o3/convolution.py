@@ -362,8 +362,16 @@ def contract(
     batch_paths=False,
     pair_index=None,
     projection_workspace_bytes=None,
+    *,
+    initialize=False,
 ):
     """Contract without saving edge messages or full projected edge weights."""
+    if initialize:
+        count = operands[0].shape[0] if source is None else source.numel()
+        if not count or not parse_metadata(metadata)[0]:
+            for result in results:
+                result.zero_()
+            return
     device, dtype = operands[0].device, operands[0].dtype
     if dtype not in (torch.float32, torch.float64):
         raise TypeError("The O3 CUDA convolution requires float32 or float64.")
@@ -420,6 +428,16 @@ def contract(
             )
         pair_index = pair_index.contiguous()
     with torch.cuda.device(device):
+        # Only the complete receiver-owned plan assigns all output columns.
+        if (
+            len(calls) == 1
+            and direct
+            and try_segmented(metadata, source, target, direct[0], pair_index)
+        ):
+            return
+        if initialize:
+            for result in results:
+                result.zero_()
         if direct:
             # A zero-sized projection has an identically zero derivative.
             direct = [
@@ -434,12 +452,6 @@ def contract(
                 for outputs, values, destinations, weighted in direct
                 if any(role != 2 for role in outputs)
             ]
-            if (
-                len(direct) == 1
-                and not projected
-                and try_segmented(metadata, source, target, direct[0], pair_index)
-            ):
-                return
             if direct:
                 contract_direct(
                     metadata,
@@ -497,22 +509,17 @@ def contraction(
 
     def run(inputs, outputs):
         source, target, *values = inputs
-        for result in outputs:
-            result.zero_()
-        count = values[0].shape[0] if source is None else source.numel()
-        if count and parse_metadata(metadata)[0]:
-            from .convolution import contract
-
-            contract(
-                metadata,
-                terms,
-                source,
-                target,
-                values,
-                outputs,
-                batch_paths,
-                projection_workspace_bytes=projection_workspace_bytes,
-            )
+        contract(
+            metadata,
+            terms,
+            source,
+            target,
+            values,
+            outputs,
+            batch_paths,
+            projection_workspace_bytes=projection_workspace_bytes,
+            initialize=True,
+        )
 
     if source is None:
         run((source, target, *operands), results)

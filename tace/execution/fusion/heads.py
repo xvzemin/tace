@@ -11,6 +11,7 @@ import torch
 from e3nn import o3
 
 from equivariantx import co3
+from equivariantx.o3 import harmonic_irreps
 from equivariantx.utils.autograd import forward_ad_active
 from tace.models.spherical import edge_inter
 from tace.models.spherical.fused import UvuTensorProduct
@@ -156,7 +157,7 @@ def _ordinary_pair_paths(p):
         or hasattr(p, "fused_tp")
         or any(True for _ in tp.parameters())
         or tp.irreps_in1 != o3.Irreps("64x0e+64x1o+64x1e+64x2e")
-        or tp.irreps_in2 != o3.Irreps.spherical_harmonics(3)
+        or tp.irreps_in2 != harmonic_irreps(3)
         or tp.irreps_out.simplify() != o3.Irreps("192x0e+384x1o+256x1e+384x2e")
         or (p.irreps_in1, p.irreps_in2, p.irreps_out, p.weight_numel)
         != (tp.irreps_in1, tp.irreps_in2, tp.irreps_out, tp.weight_numel)

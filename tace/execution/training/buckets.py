@@ -20,8 +20,8 @@ def _magnetic_bucket_stages(rep):
     from e3nn import o3
 
     from equivariantx.o2 import WignerD
+    from equivariantx.o3 import RegularSolidHarmonics
     from equivariantx.o3.cgtp import TensorProduct as EqxTensorProduct
-    from tace.models.angular import SolidHarmonics
     from tace.models.linear import e3nnLinear
     from tace.models.spherical.fused import UuuTensorProduct
     from tace.models.spherical.mtace import (
@@ -55,7 +55,7 @@ def _magnetic_bucket_stages(rep):
         # polynomials (never normalized by |m|). Zero dummy spins are nonsingular
         # for both magnetic forces and their parameter adjoints.
         and type(basis.radial_basis) is MagneticChebyshevBasis
-        and type(basis.angular_basis) is SolidHarmonics
+        and type(basis.angular_basis) is RegularSolidHarmonics
         and not basis.angular_basis.normalize
         and type(basis.magnetic_edge_tensor_product) is UuuTensorProduct
         and type(basis.magnetic_edge_tensor_product.tp)
@@ -1006,66 +1006,27 @@ def _directed_edge_layout(model):
     return "directed"
 
 
-def pack_multipole_graph(batch, packed, template=None):
-    """Remap a real tree into fixed level slots and isolate all padding."""
-    from tace.dataset.multipole_graph import multipole_graph
+def pack_multipole_graph(batch, packed, template=None, *, cutoff):
+    """Pad support and spectral tables without adding sources to the real graphs."""
+    from tace.dataset.multipole_graph import FMM_INPUTS, multipole_graph
 
-    real = len(batch["lattice"])
-    slots = len(packed["lattice"])
-    tree = (
-        batch
-        if "fmm_atoms" in batch
-        else multipole_graph(
-            batch["positions"], batch["batch"], batch["lattice"], batch["pbc"]
-        )
-    )
-    atoms = tree["fmm_atoms"]
-    n = len(atoms)
-
-    def table(key, width, rows):
-        if template is None:
-            capacity = (rows * 3 + 1) // 2
+    tree = batch if "fmm_node_shifts" in batch else multipole_graph(batch, cutoff)
+    for key in FMM_INPUTS:
+        values = tree[key]
+        if key == "fmm_node_shifts":
+            capacity = len(packed["positions"])
+        elif template is None:
+            capacity = (len(values) * 3 + 1) // 2
         else:
             capacity = len(template[key]) if key in template else 0
-            if rows > capacity:
-                raise UnsupportedReplayBatch(
-                    f"Multipole table {key} exceeds the recorded capacity"
-                )
-        return atoms.new_zeros((capacity, width))
-
-    offsets = [torch.arange(real, device=atoms.device)]
-    start = slots
-    level = 0
-    while True:
-        key = f"fmm_level_{level}"
-        if key not in tree and (template is None or key not in template):
-            break
-        rows = len(tree[key]) if key in tree else 0
-        links = table(key, 2, rows)
-        if rows:
-            links[:rows] = tree[key]
-        packed[key] = links
-        offsets.append(torch.arange(start, start + rows, device=atoms.device))
-        start += len(links)
-        level += 1
-    mapping = torch.cat(offsets)
-
-    leaves = atoms.new_zeros((len(packed["positions"]), 7))
-    leaves[:n, :6] = atoms[:, :6]
-    leaves[:n, 6] = mapping[atoms[:, 6]]
-    leaves[n:, 6] = real
-    members = tree["fmm_members"]
-    ownership = table("fmm_members", 2, len(members))
-    ownership[: len(members), 0] = members[:, 0]
-    ownership[: len(members), 1] = mapping[members[:, 1]]
-    ownership[len(members) :, 0] = n
-    ownership[len(members) :, 1] = real
-    pairs = tree["fmm_pairs"]
-    edges = table("fmm_pairs", 5, len(pairs))
-    edges[: len(pairs), :2] = mapping[pairs[:, :2]]
-    edges[: len(pairs), 2:] = pairs[:, 2:]
-    edges[len(pairs) :, :2] = real
-    packed.update(fmm_atoms=leaves, fmm_members=ownership, fmm_pairs=edges)
+        if len(values) > capacity:
+            raise UnsupportedReplayBatch(
+                f"Multipole table {key} exceeds the recorded capacity"
+            )
+        # Zero rows have zero membership or zero wavevector.
+        table = values.new_zeros((capacity, values.size(1)))
+        table[: len(values)] = values
+        packed[key] = table
 
 
 def pack_efs_training_batch(
@@ -1164,7 +1125,8 @@ def pack_efs_training_batch(
     )
     slots = packed["ptr"].numel() - 1
     if multipoles:
-        pack_multipole_graph(batch, packed, _template)
+        cutoff = next(iter(model.readout_fn.representation.nemora.values())).cutoff
+        pack_multipole_graph(batch, packed, _template, cutoff=cutoff)
     if max_graphs is not None:
         # Empty slots belong in the geometry ptr, but must not divide per-atom
         # losses by zero. Give only the loss a count of one for each empty slot.

@@ -15,6 +15,7 @@ from equivariantx.co2 import SphericalCoupling
 from equivariantx.o2 import O2O3TensorProductConv, O3TensorProduct, WignerD
 from equivariantx.o2 import UuO2TensorProductConv as EqxUuConv
 from equivariantx.o3 import Gate as EqxGate
+from equivariantx.o3 import RegularSolidHarmonics, harmonic_irreps
 from tace.models.mlp import MLPV1, MLPV2
 from tace.models.spherical.fused import O2TensorProductConv, UuO2TensorProductConv
 from tace.models.spherical.inter import (
@@ -59,11 +60,11 @@ def _aligned_programs(layer):
             is not torch.nn.ModuleDict
             or any(
                 type(c) is not SphericalCoupling
-                or type(getattr(c, "harmonics", None)) is not o3.SphericalHarmonics
+                or type(getattr(c, "harmonics", None)) is not RegularSolidHarmonics
                 for c in op.transverse_couplings.values()
             )
             or type(getattr(op, "harmonics", None)) is not torch.nn.ModuleDict
-            or any(type(h) is not o3.SphericalHarmonics for h in op.harmonics.values())
+            or any(type(h) is not RegularSolidHarmonics for h in op.harmonics.values())
             or "forward_packed" in vars(op.frame)
             or any(
                 k in vars(op)
@@ -169,7 +170,7 @@ def measured_aligned_stack(model):
     # TensorModel prepares FP64 physical directions even for FP32 features:
     # the actual measured branch constructs packed Wigner matrices, not the
     # same-precision transverse algorithm. Preserve alternate provider choices.
-    harmonics = o3.Irreps.spherical_harmonics(3)
+    harmonics = harmonic_irreps(3)
     output = o3.Irreps("64x0e+64x1o+64x2e+64x3o")
     for layer, inputs in zip(rep.interactions, ("64x0e", "64x0e+64x1o+64x2e")):
         param = next(layer.parameters())

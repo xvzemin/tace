@@ -108,15 +108,12 @@ class TensorModel(torch.nn.Module):
         if (
             not self.lmp
             and hasattr(getattr(self.readout_fn, "representation", None), "nemora")
-            and "fmm_atoms" not in data
+            and "fmm_node_shifts" not in data
         ):
             from tace.dataset.multipole_graph import multipole_graph
 
-            data.update(
-                multipole_graph(
-                    data["positions"], data["batch"], data["lattice"], data.get("pbc")
-                )
-            )
+            cutoff = next(iter(self.readout_fn.representation.nemora.values())).cutoff
+            data.update(multipole_graph(data, cutoff))
         if self.uses_reciprocal_weights():
             if not torch.compiler.is_compiling():
                 prepare_edge_pairs(data)
@@ -417,10 +414,10 @@ class TensorModel(torch.nn.Module):
                 edge_lattice = data["lattice"].expand(source.size(0), -1, -1)
             else:
                 edge_batch = data["batch"][source]
-                edge_lattice = data["lattice"][edge_batch]
+                edge_lattice = data["lattice"].index_select(0, edge_batch)
             edge_vector = (
-                data["positions"][target]
-                - data["positions"][source]
+                data["positions"].index_select(0, target)
+                - data["positions"].index_select(0, source)
                 + torch.einsum(
                     "ni,nij->nj", data["edge_shifts"].to(dtype), edge_lattice
                 )

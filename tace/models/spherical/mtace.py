@@ -11,11 +11,10 @@ import torch
 from e3nn import o3
 
 from equivariantx import o2
-from equivariantx.o3 import TransposeIrrepsLayout
+from equivariantx.o3 import RegularSolidHarmonics, TransposeIrrepsLayout
 from tace.utils.env import acceleration_enabled, eqx_backend
 from tace.utils.torch_scatter import scatter_sum
 
-from ..angular import SolidHarmonics
 from ..blocks import format_list
 from ..linear import e3nnLinear
 from ..mlp import ACTIVATION, MLP
@@ -158,9 +157,10 @@ class MagneticBasis(torch.nn.Module):
             .sort()
             .irreps.simplify()
         )
-        self.angular_basis = SolidHarmonics(
+        self.angular_basis = RegularSolidHarmonics(
             self.magnetic_node_irreps_out,
             normalization=angular_normalization,
+            backend=eqx_backend("conv"),
         )
 
         if use_spin_orbit_coupling:

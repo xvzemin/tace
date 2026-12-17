@@ -48,11 +48,7 @@ def _packaged_loss(path, model, objective, device):
     batch_fields = frozenset()
 
     def fields(data):
-        return frozenset(
-            k
-            for k, v in data.items()
-            if torch.is_tensor(v) and not k.startswith("fmm_level_")
-        )
+        return frozenset(k for k, v in data.items() if torch.is_tensor(v))
 
     def compute(batch, loss_fn):
         nonlocal runner, padded, signature

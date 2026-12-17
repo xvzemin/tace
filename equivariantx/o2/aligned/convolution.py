@@ -5,6 +5,7 @@ import math
 import torch
 from e3nn import o3
 
+from equivariantx.o3.harmonics import RegularSolidHarmonics
 from equivariantx.utils.layout import check_layout, feature_layout
 
 from ...ops import config, resolve_backend
@@ -199,8 +200,8 @@ class O2O3TensorProductConv(torch.nn.Module):
                 )
                 self.coefficient_data[f"full_cg_{name}"] = coefficients
             if str(ir_sh.l) not in self.harmonics:
-                self.harmonics[str(ir_sh.l)] = o3.SphericalHarmonics(
-                    ir_sh.l, normalize=False, normalization=self.normalization
+                self.harmonics[str(ir_sh.l)] = RegularSolidHarmonics(
+                    ir_sh.l, self.normalization, backend=backend
                 )
             transverse_paths.append(
                 (

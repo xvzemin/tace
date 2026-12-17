@@ -9,6 +9,7 @@ import torch
 from e3nn import o3
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
+from equivariantx.o3 import harmonic_irreps
 from tace.dataset.quantity import PROPERTIES
 from tace.utils.torch_scatter import scatter_sum
 
@@ -126,11 +127,10 @@ class SphericalTACE(torch.nn.Module):
         # === Will be used in __init__ ===
         target_irreps = get_target_irreps(self.target_property, parity=cfg["parity"])
         nemora = cfg["long_range"]["nemora"]
+        degree = cfg["Lmax"] if nemora["Lmax"] is None else nemora["Lmax"]
         if nemora["enable"] and self.num_layers - 1 in nemora["layers"]:
-            degrees = min(nemora["Lmax"], cfg["Lmax"])
-            target_irreps.extend(
-                str(ir) for _, ir in o3.Irreps.spherical_harmonics(degrees)
-            )
+            degrees = min(degree, cfg["Lmax"])
+            target_irreps.extend(str(ir) for _, ir in harmonic_irreps(degrees))
         les_cfg = cfg["long_range"]["les"]
         if les_cfg["enable"]:
             if "energy" not in self.target_property:
@@ -200,8 +200,9 @@ class SphericalTACE(torch.nn.Module):
                     str(layer): NeuralMultipole(
                         self.representation.irreps_outs[layer],
                         cfg["cutoff"],
-                        nemora["num_channel"],
-                        nemora["Lmax"],
+                        nemora["num_channel"]
+                        or self.representation.interactions[layer].num_hidden_channel,
+                        degree,
                         nemora["correlation"],
                         self.num_fidelities,
                         embedding_channels=cfg["num_channel"],
@@ -214,7 +215,7 @@ class SphericalTACE(torch.nn.Module):
 
         if "direct_hessian" in self.target_property:
             irreps_in = self.representation.irreps_outs[-1]
-            irreps_sh = o3.Irreps.spherical_harmonics(cfg["lmax"])
+            irreps_sh = harmonic_irreps(cfg["lmax"])
             irreps_hidden = to_possible_tp_irreps(
                 irreps_in,
                 irreps_sh,

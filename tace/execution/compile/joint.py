@@ -228,7 +228,7 @@ class JointTraining:
         )
         node_fields = {
             "positions",
-            "fmm_atoms",
+            "fmm_node_shifts",
             "atomic_numbers",
             "node_type",
             "batch",
@@ -281,7 +281,7 @@ class JointTraining:
             *(
                 (key, (key,))
                 for key in self.keys
-                if key.startswith("fmm_") and key != "fmm_atoms"
+                if key.startswith("fmm_") and key != "fmm_node_shifts"
             ),
         ):
             if fields[0] in data:
@@ -523,7 +523,7 @@ def trace_joint_training(model, loss_fn, data, *, fixed_shapes=False, max_edges=
     # strict ownership fingerprint) deterministic, without changing execution.
     with (
         torch.autograd.set_multithreading_enabled(False)
-        if getattr(model, "_joint_serial_trace", False) or "fmm_atoms" in data
+        if getattr(model, "_joint_serial_trace", False) or "fmm_node_shifts" in data
         else nullcontext()
     ):
         return JointTraining(

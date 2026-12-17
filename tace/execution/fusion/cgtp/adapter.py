@@ -41,6 +41,11 @@ class CgtpCompileAdapter(CompileTensorModel):
                 data["edge_pair_rows"] = torch.cat((rows, rows.new_zeros(extra)))
         return data
 
+    def _should_compile(self, data):
+        if not self.training and hasattr(self.readout_fn.representation, "nemora"):
+            return False
+        return super()._should_compile(data)
+
     def _input_keys(self, data):
         keys = super()._input_keys(data)
         if "oam_radial_map" in data:

@@ -102,6 +102,24 @@ class CapturedTraining:
         torch.cuda.empty_cache()
         self.pool_resets += 1
 
+    def uncached_step(self, batch):
+        """Use the same loss and gradient layout for infrequent multipole shapes."""
+        from tace.execution.compile.joint import TrainingLoss
+
+        keys = tuple(k for k, v in batch.items() if torch.is_tensor(v))
+        objective = TrainingLoss(self.adapter, self.loss_fn, keys)
+        with self.plan_scope():
+            loss, values = objective(*(batch[k].detach() for k in keys))
+            gradients = torch.autograd.grad(
+                loss, self.workspace.parameters, allow_unused=True
+            )
+        self.workspace.attach(gradients)
+        self.direct_steps += 1
+        predictions = dict(zip(objective.model.output_keys, values, strict=True))
+        return {
+            key: value.detach() for key, value in predictions.items()
+        }, loss.detach()
+
     def __call__(self, batch):
         from torch._inductor import config
 
@@ -129,7 +147,7 @@ class CapturedTraining:
         first_use = signature not in self.entries
         trial = end = None
         direct = False
-        if self.trials is not None:
+        if self.trials is not None and "fmm_node_shifts" not in batch:
             from ..selection import ScheduleTrial
 
             key = (
@@ -164,6 +182,11 @@ class CapturedTraining:
                 ),
             )
             if contract not in self.programs:
+                # Avoid a full recompile for a tail batch on one rank.
+                if "fmm_node_shifts" in batch and any(
+                    contract[0] < prior[0] for prior in self.programs
+                ):
+                    return self.uncached_step(batch)
                 if self.programs:
                     # A final partial batch has a different static graph count.
                     # Autotuning needs device memory before execution can retry.
@@ -174,11 +197,23 @@ class CapturedTraining:
                 passes = {"post_grad_custom_pre_pass": MixedGradientPass()}
                 if os.environ.get("EQX_XL_PARALLEL_MATRICES", "1") == "1":
                     passes["pre_grad_custom_pass"] = MixedGradientPass()
-                with config.patch(passes):
+                with (
+                    config.patch(passes),
+                    torch.autograd.set_multithreading_enabled(False)
+                    if "fmm_node_shifts" in batch
+                    else nullcontext(),
+                ):
                     self.programs[contract] = JointTraining(
                         self.adapter, self.loss_fn, batch
                     )
             program = self.programs[contract]
+            if "fmm_node_shifts" in batch:
+                # Support and reciprocal tables vary independently of the edge count.
+                with self.plan_scope():
+                    predictions, loss = program(batch)
+                    self.workspace.attach_loss(loss)
+                self.direct_steps += 1
+                return predictions, loss
             static = {
                 key: value.clone() if torch.is_tensor(value) else value
                 for key, value in batch.items()

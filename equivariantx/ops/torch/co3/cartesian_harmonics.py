@@ -6,8 +6,9 @@ from functools import lru_cache
 from itertools import product
 
 import torch
-from e3nn import o3
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
+
+from equivariantx.o3.harmonics import spherical_harmonics
 
 from ... import config
 
@@ -100,7 +101,9 @@ def polynomial(module, vectors):
         if degree <= 2
     }
     if 3 in unique:
-        values = o3.spherical_harmonics(3, vectors, False, module.normalization)
+        values = spherical_harmonics(
+            3, vectors, False, module.normalization, backend="torch"
+        )
         blocks[3] = values @ module.basis_3.to(vectors).T
     coordinates = vectors.unbind(-1)
     powers = [[value * 0 + 1] for value in coordinates]
@@ -147,8 +150,8 @@ def spherical(module, vectors):
     orders = degrees(module)
     if not orders:
         return vectors[..., :0]
-    values = o3.spherical_harmonics(
-        list(orders), vectors, module.normalize, module.normalization
+    values = spherical_harmonics(
+        orders, vectors, module.normalize, module.normalization, backend="torch"
     )
     blocks = values.split([2 * degree + 1 for degree in orders], -1)
     outputs = [

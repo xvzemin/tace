@@ -127,7 +127,7 @@ class AOTICompiledTensorModel(torch.nn.Module):
         if missing:
             raise KeyError(f"missing TACE graph .pt2 inputs: {missing}")
         real_sizes = None
-        multipoles = "fmm_atoms" in self.input_keys
+        multipoles = "fmm_node_shifts" in self.input_keys
         if not self.fixed_inputs and (
             self.metadata.get("tace_independent_efs") == "1" or multipoles
         ):
@@ -151,16 +151,7 @@ class AOTICompiledTensorModel(torch.nn.Module):
         if multipoles:
             from tace.dataset.multipole_graph import multipole_graph
 
-            depth = sum(key.startswith("fmm_level_") for key in self.input_keys)
-            data.update(
-                multipole_graph(
-                    data["positions"],
-                    data["batch"],
-                    data["lattice"],
-                    data["pbc"],
-                    depth,
-                )
-            )
+            data.update(multipole_graph(data, self.cutoff))
         for key, shape, dtype in self.fixed_inputs:
             value = data[key]
             if (
@@ -334,25 +325,10 @@ def export_graph(model, output_path, sample_data, *, fixed_shapes, flat_model_ty
         sample_data = {key: value for key, value in sample_data.items()}
     ensure_sample_inputs(sample_data, input_keys, compile_model)
     if hasattr(getattr(compile_model.readout_fn, "representation", None), "nemora"):
-        from tace.dataset.multipole_graph import (
-            EXPORT_DEPTH,
-            multipole_graph,
-            pad_levels,
-            topology_keys,
-        )
+        from tace.dataset.multipole_graph import FMM_INPUTS, multipole_graph
 
-        topology = multipole_graph(
-            sample_data["positions"],
-            sample_data["batch"],
-            sample_data["lattice"],
-            sample_data["pbc"],
-        )
-        depth = sum(key.startswith("fmm_level_") for key in topology)
-        if not fixed_shapes:
-            depth = max(depth, EXPORT_DEPTH)
-        pad_levels(topology, depth)
-        sample_data.update(topology)
-        input_keys += topology_keys(depth)
+        sample_data.update(multipole_graph(sample_data, compile_model.get_cutoff()))
+        input_keys += FMM_INPUTS
 
     flat_model = flat_model_type(compile_model, input_keys, output_keys)
     flat_model.eval()
@@ -704,10 +680,10 @@ def graph_dynamic_shapes(
         "direct_hessian_edge_pairs": {0: num_hessian_edges},
         "direct_hessian_edge_shifts": {0: num_hessian_edges},
     }
-    if "fmm_atoms" in input_keys:
-        shapes["fmm_atoms"] = {0: num_nodes}
+    if "fmm_node_shifts" in input_keys:
+        shapes["fmm_node_shifts"] = {0: num_nodes}
         for key in input_keys:
-            if key.startswith("fmm_") and key != "fmm_atoms":
+            if key.startswith("fmm_") and key != "fmm_node_shifts":
                 shapes[key] = {0: torch.export.Dim(key, min=2)}
     return tuple(shapes[key] for key in input_keys)
 

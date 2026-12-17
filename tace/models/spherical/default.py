@@ -135,8 +135,8 @@ DEFAULT_MODEL_CONFIG = {
     "long_range": {
         "nemora": {
             "enable": False,
-            "num_channel": 32,
-            "Lmax": 2,
+            "num_channel": None,
+            "Lmax": None,
             "correlation": 2,
             "layers": [0],
         },
@@ -374,6 +374,8 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
                 "long_range.nemora.layers requires unique zero-based product indices."
             )
         for name, minimum in (("num_channel", 1), ("Lmax", 0), ("correlation", 1)):
+            if name != "correlation" and nemora[name] is None:
+                continue
             if type(nemora[name]) is not int or nemora[name] < minimum:
                 raise ValueError(
                     f"long_range.nemora.{name} must be an integer >= {minimum}."

@@ -802,7 +802,7 @@ def test_segmented_paths_keep_periodic_edges_and_empty_nodes(channels, paths):
     expected = conv(x, y, w[rows], w.new_empty(0, tp.weight_numel), index)
     for split, images in ((0, 0), (2, 0), (0, 3)):
         segments = incoming_segments(*index, len(x), split=split, min_images=images)
-        result = torch.zeros_like(expected)
+        result = torch.full_like(expected, 0.0 if split or images else torch.nan)
         contract_segments(
             conv.kernel_metadata, index[0], x, y, w, result, rows, *segments
         )

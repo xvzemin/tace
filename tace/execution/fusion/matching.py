@@ -270,41 +270,24 @@ def customized_message_codegen(rep):
 
 
 def canonical_component_harmonics(basis, lmax):
-    """Check the exact e3nn degree order, conventions and polynomial evaluator."""
-    from e3nn.o3._spherical_harmonics import _spherical_harmonics
+    """Check the degree order, normalization and component evaluator."""
+    from equivariantx.o3 import SphericalHarmonics, harmonic_irreps
+    from equivariantx.ops.torch.o3.harmonics import solid_polynomials
 
-    if (
-        type(basis) is not o3.SphericalHarmonics
-        or basis.normalize
-        or basis.normalization != "component"
-        or basis.irreps_in != o3.Irreps("1o")
-        or basis.irreps_out != o3.Irreps.spherical_harmonics(lmax)
-        or basis._lmax != lmax
-        or not basis._is_range_lmax
-        or list(basis._ls_list) != list(range(lmax + 1))
-        or custom_forward(basis, recursive=True)
-    ):
-        return False
-    if not hasattr(basis, "sph_func"):
-        # Older e3nn called its module-level polynomial directly.
-        return "sph_func" not in o3.SphericalHarmonics.forward.__code__.co_names
-    evaluator = basis.sph_func
-    from .interactions import ComponentPolynomial
+    from .interactions import scheduled_polynomial
 
-    if type(evaluator) is ComponentPolynomial:
-        evaluator = evaluator.reference
-    if evaluator is _spherical_harmonics:
-        return True
-    if isinstance(evaluator, torch.jit.ScriptFunction):
-        # Compare the existing compiled graph; probing a plan must not script
-        # new code or accept an unrelated script function with the same name.
-        cached = torch.jit._state._try_get_jit_cached_function(_spherical_harmonics)
-        return cached is not None and evaluator.graph is cached.graph
-    # torch.compile installs both markers. functools.wraps alone is not proof
-    # that a user wrapper actually computes the original polynomial.
     return (
-        getattr(evaluator, "_torchdynamo_orig_callable", None) is _spherical_harmonics
-        and getattr(evaluator, "__wrapped__", None) is _spherical_harmonics
+        type(basis) is SphericalHarmonics
+        and not basis.normalize
+        and basis.normalization == "component"
+        and basis.irreps_in == o3.Irreps("1o")
+        and basis.irreps_out == harmonic_irreps(lmax)
+        and basis.degrees == tuple(range(lmax + 1))
+        and (
+            basis.sph_func is solid_polynomials
+            or basis.sph_func is scheduled_polynomial
+        )
+        and not custom_forward(basis, recursive=True)
     )
 
 

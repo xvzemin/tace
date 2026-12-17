@@ -8,10 +8,10 @@ from e3nn import o3
 from e3nn.nn import Gate
 from torch_geometric.data import Data
 
+from equivariantx.o3 import RegularSolidHarmonics
 from tace.dataset.augmentation import AugmentedDataset, validate_augmentations
 from tace.dataset.quantity import PROPERTIES, TIME_ODD_PROPERTIES
 from tace.models.adapter import TensorModel
-from tace.models.angular import SolidHarmonics
 from tace.models.layer_norm import get_normalization_layer
 from tace.models.linear import e3nnLinear
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_config
@@ -304,7 +304,7 @@ def test_time_reversal_helpers_support_both_e3nn_variants():
         assert _time_parities(irreps) == [1, 1]
         assert _time_parities(magnetic_irreps) == [1, 1, 1]
 
-    angular_basis = SolidHarmonics(magnetic_irreps)
+    angular_basis = RegularSolidHarmonics(magnetic_irreps)
     assert angular_basis.irreps_out == magnetic_irreps
     assert getattr(angular_basis.irreps_in[0].ir, "t", 1) == (
         -1 if supports_time_reversal() else 1

@@ -124,13 +124,32 @@ def decode_plans(metadata):
 @lru_cache(maxsize=128)
 @torch.compiler.assume_constant_result
 def independent_channel_groups(metadata):
-    """Find disjoint channel groups for complementary inputs sharing one factor.
+    """Find independent output groups sharing a channel-wise factor.
 
     The common factor's coordinate names the group. Every occupied coordinate
     of *every* role must belong to just one group, even in a transposed program.
     Keep the general evaluator for dense products, mixed widths and reductions.
     """
     width, dims, rows = parse_metadata(metadata)
+    if len(dims) == 3:
+        # One scalar gate per irrep. Its adjoint reduces the magnetic
+        # components locally, while both other axes have single writers.
+        if (
+            width not in (32, 64, 128, 256, 512, 1024)
+            or not 0 < dims[1] < len(rows) <= 128
+            or dims[0] != len(rows)
+            or dims[2] != len(rows)
+        ):
+            return None
+        groups = [[] for _ in range(dims[1])]
+        for i, entry in enumerate(rows):
+            (a, gate, out), _ = entry
+            if a != i or out != i or not 0 <= gate < dims[1]:
+                return None
+            groups[gate].append(entry)
+        if not all(0 < len(group) <= 15 for group in groups):
+            return None
+        return tuple(tuple(group) for group in groups)
     if (
         width not in (32, 64, 128)
         or len(dims) != 4

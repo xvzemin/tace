@@ -306,19 +306,8 @@ def validate_training_model(step, model, objective, data):
         step,
         model,
         objective,
-        multipole_inputs(getattr(step, "multipole_depth", None), data),
+        data,
     )
-
-
-def multipole_inputs(depth, batch):
-    """Align shorter trees with the levels unrolled in a joint package."""
-    if depth is None:
-        return batch
-    from tace.dataset.multipole_graph import pad_levels
-
-    data = dict(batch)
-    pad_levels(data, depth)
-    return data
 
 
 def _sum_single_graph(graph, batch):
@@ -457,9 +446,6 @@ def export_training(
     if replay_bucket is None:
         adapter = as_compile_tensor_model(model)
         data = training_batch(model, objective, sample)
-        if "fmm_atoms" in data:
-            depth = sum(key.startswith("fmm_level_") for key in data)
-            data = multipole_inputs(depth, data)
     else:
         if dynamic_shapes or max_edges is not None:
             raise ValueError(
@@ -732,14 +718,7 @@ def load_training(path, *, device_index=-1, replay_inputs=None):
         yield from (parameters[key] for key in schema["parameters"])
         yield from (buffers[key] for key in buffer_names)
 
-    depth = (
-        sum(key.startswith("fmm_level_") for key in schema["batch"])
-        if "fmm_atoms" in schema["batch"]
-        else None
-    )
-
     def batch_tensors(batch):
-        batch = multipole_inputs(depth, batch)
         if replay_bucket is not None:
             check_local_execution()
         if schema.get("local_only"):
@@ -857,7 +836,6 @@ def load_training(path, *, device_index=-1, replay_inputs=None):
         )
 
     step._host_binding = schema.get("host_binding")
-    step.multipole_depth = depth
     step.replay_bucket = replay_bucket
     return step
 

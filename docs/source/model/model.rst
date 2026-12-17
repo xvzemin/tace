@@ -67,25 +67,78 @@ additional graph cache are required.
          nemora:
            enable: true
            layers: [0]
-           num_channel: 32
-           Lmax: 2
+           num_channel: null
+           Lmax: null
            correlation: 2
 
-``layers`` lists zero-based product indices. Each selected layer projects
-its descriptors onto ``num_channel`` channels per degree through ``Lmax``.
-The initial element embedding also contributes to the scalar channels.
-Atoms pool into leaf boxes (P2M). Moments move up the tree (M2M), between
-boxes (M2L) and back to atoms through local fields (L2L and L2P).
-``correlation`` sets the polynomial order of the symmetric contraction
-on each box. Local and global Kelvin responses supplement the box fields.
-The resulting update enters both the node residual and a scalar energy
-readout. Forces and stress differentiate the total energy.
+Each entry in ``layers`` selects a zero-based product index.
+``linear_up`` maps the product output to one block per degree. A null
+``num_channel`` inherits the tensor product width of that interaction,
+including an explicit ``atomic_basis.num_hidden_channel``. A null ``Lmax``
+uses the model's node degree. The initial element embedding contributes to
+scalar channels. ``linear_down`` maps the gated response back to the product
+representation. A scalar readout of the update also contributes to the energy.
 
-Use isolated structures or fully periodic cells. The periodic root uses
-a finite image shell and a dipole correction, not an Ewald sum. Latent
-multipoles are not conserved charges. For a periodic axis with no resolved
-circular mean, the tree pools that coordinate at the common center.
-Do not enable LES at the same time.
+An atom is a ``node``. Each node anchors one ``leaf_cluster`` and each
+structure has one ``root_cluster``. In ``MultipoleTree``, the two prefixes of
+``*_edge_index`` identify the source and target, respectively. For example,
+``node_leaf_cluster_edge_index`` has shape (2, E) and maps nodes to leaf
+clusters. The reverse transfer swaps the rows and negates the edge vector.
+
+The five learned transfers follow NEMORA Eq. (6). For a dimensionless
+displacement :math:`u`, write :math:`b=(1+\lVert u\rVert^2)^{-1/2}`.
+With :math:`\mathcal S_\ell` the regular solid harmonic and
+:math:`\mathcal I^{\rm soft}_\ell` the regularized irregular solid harmonic,
+the filters are
+
+.. math::
+
+   \begin{aligned}
+   \mathrm{P2M,\,M2M,\,L2L,\,L2P}:&\quad
+      R_\theta^{(\ell)}(\lVert u\rVert)\,\mathcal S_\ell(bu),\\
+   \mathrm{M2L}:&\quad
+      R_\theta^{(\ell)}(\lVert u\rVert)\,\mathcal I^{\rm soft}_\ell(u),
+      \qquad \mathcal I^{\rm soft}_\ell(u)=b\,\mathcal S_\ell(b^2u).
+   \end{aligned}
+
+:math:`R_\theta` denotes a learned modulation of a sinc basis. The solid
+harmonics include the radial dependence absent from the angular harmonic
+:math:`Y_\ell`. Each stage has its own modulation, path coefficients
+and invariant gates. ``correlation`` specifies the order of the symmetric
+contraction on the downward fields.
+
+Unlike the hard subdivision in Section 4.5, particles share overlapping
+atom-centered supports with radius :math:`h=r_\mathrm{cut}/2`.
+For :math:`K(t)=(1-t)_+^4`, the deposition and interpolation weights are
+
+.. math::
+
+   w_{ia}=\frac{K(\lVert r_i-c_a\rVert^2/h^2)}
+                     {\sum_b K(\lVert r_i-c_b\rVert^2/h^2)}.
+
+The center at particle :math:`i` contributes one to the denominator.
+Both transfers differentiate these weights, following the source and
+target regularization principle of
+`Shamshirgar et al. <https://doi.org/10.1063/1.5122859>`_.
+Near-leaf M2L uses all directed neighbor images with a smooth window.
+Isolated structures use a common root at the centroid with a smooth
+root radius. Local and global Kelvin responses enter the downward pass.
+
+For fully periodic systems, the root carries the spatial average. A
+degree-diagonal response uses reciprocal structure factors instead of a
+fixed shell of integer cell images (Eq. 30). The half-sphere contains
+:math:`0<\lVert k\rVert<2\pi/r_\mathrm{cut}` with window
+:math:`K(\lVert k\rVert^2 r_\mathrm{cut}^2/(2\pi)^2)`.
+The sum uses the structure factors of
+`long-range Fourier message passing <https://arxiv.org/abs/2303.04791>`_.
+Replicating a cell multiplies both the structure factors at the original
+wavevectors and the volume by the same factor. The additional modes cancel
+by translation symmetry. The dipolar surface term uses the mean population
+of a cutoff sphere as a normalization. This is a learned response, not an electrostatic Ewald
+sum. The atom-mode work scales as :math:`O(N N_k)` per structure.
+
+Use isolated structures or fully periodic cells. Do not enable LES
+at the same time.
 
 From ``examples/train/benchmark/3BPA``, with the training structures in
 ``$HOME/dataset/3BPA/train_300K.xyz``, run:
@@ -94,20 +147,16 @@ From ``examples/train/benchmark/3BPA``, with the training structures in
 
    $ tace-train -cn o3_nemora.yaml
 
-Training batches carry integer box assignments and image offsets. Box
-centers, sizes and displacements remain differentiable functions of the
-positions and cell. Derivatives apply to the selected partition and can
-change at partition boundaries.
+Training batches carry integer support indices, image shifts and reciprocal
+indices. Positions, cells, weights and phases stay in the derivative graph.
+Forces and stress differentiate the total energy.
 
 On CUDA, eligible FP32 energy and force training with optional stress
 can replay the forward and backward passes with CUDA Graphs. Batches
 outside the recorded capacities run directly. CPU execution uses PyTorch.
 
-Dynamic AOTInductor inference packages unroll at least three box levels
-below the root. For deeper trees, export with a representative sample.
-Joint training packages use the depth and structure count of the sample.
-Shallower trees fit a dynamic package. Deeper trees require a new export.
-ML-IAP ghost edges do not provide the global geometry required here.
+Dynamic AOTInductor inference packages accept varying support and mode
+counts. ML-IAP ghost edges do not provide the global geometry required here.
 
 .. _legacy-blocks:
 

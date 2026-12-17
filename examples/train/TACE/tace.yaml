@@ -486,8 +486,8 @@ model:
       nemora:
         enable: false
         layers: [0] # zero-based product indices
-        num_channel: 32
-        Lmax: 2
+        num_channel: null # use the interaction TP width at each selected layer
+        Lmax: null # use the model Lmax
         correlation: 2
       les:
         enable: false

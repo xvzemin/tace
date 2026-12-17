@@ -4,8 +4,6 @@
 ################################################################################
 """Local schedules for the weighted spherical TACE message reduction."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from functools import partial
 from sys import modules
 
@@ -198,37 +196,32 @@ _SPHERICAL_TYPES = (
 )
 
 
-@dataclass(frozen=True, eq=False)
-class ComponentPolynomial:
-    """Evaluate the degree-three e3nn component polynomials on CUDA rows."""
+def scheduled_polynomial(lmax, vectors):
+    from equivariantx.ops.torch.o3.harmonics import solid_polynomials
 
-    reference: Callable
-    program: str
+    if (
+        lmax == 3
+        and vectors.is_cuda
+        and vectors.dtype == torch.float64
+        and vectors.ndim == 2
+    ):
+        from equivariantx.ops.cuda.o3.harmonics import (
+            solid_polynomials as cuda_polynomials,
+        )
 
-    def __deepcopy__(self, memo):
-        # The original e3nn evaluator may be a ScriptFunction; neither
-        # evaluator carries tensors or mutable model state.
-        return self
-
-    def __call__(self, degree, x, y, z):
-        if degree != 3 or not x.is_cuda or x.dtype != torch.float64 or x.ndim != 1:
-            return self.reference(degree, x, y, z)
-        from equivariantx.ops.common.edge import edge_program
-
-        xyz = torch.stack((x, y, z), dim=-1)
-        rows = torch.arange(x.size(0), device=x.device)
-        return edge_program("cuda", self.program, 0, rows, rows, xyz, inline=False)[0]
+        return cuda_polynomials(lmax, vectors)
+    return solid_polynomials(lmax, vectors)
 
 
 def schedule_polynomial(basis):
-    from equivariantx.utils.harmonics import harmonic_row_program
-
-    basis.sph_func = ComponentPolynomial(basis.sph_func, harmonic_row_program(3))
+    basis.sph_func = scheduled_polynomial
     return basis
 
 
 def restore_polynomial(basis):
-    basis.sph_func = basis.sph_func.reference
+    from equivariantx.ops.torch.o3.harmonics import solid_polynomials
+
+    basis.sph_func = solid_polynomials
     return basis
 
 
@@ -249,7 +242,7 @@ def harmonic_region(rep, backend, *, automatic):
         and memory_first()
         and (not automatic or torch.get_float32_matmul_precision() == "highest")
     )
-    if type(evaluator) is ComponentPolynomial:
+    if evaluator is scheduled_polynomial:
         if not enabled:
             return Region(
                 path,
@@ -257,7 +250,7 @@ def harmonic_region(rep, backend, *, automatic):
                 "restore the host harmonic evaluator",
                 restore_polynomial,
                 "regional",
-                "e3nn",
+                "eqx_torch",
             )
         return Region(
             path,

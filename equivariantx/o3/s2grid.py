@@ -9,7 +9,7 @@ from ..ops import resolve_backend
 from ..ops.precision import SUPPORTED_DTYPES, validate_module_precision
 from ..ops.torch.o3 import s2grid as torch_kernel
 from ..utils.layout import check_layout
-from .rotation import so3_generators
+from .harmonics import spherical_harmonics
 
 __all__ = ["S2Grid", "s2_points"]
 
@@ -193,15 +193,6 @@ def sphere_grid(resolution, quadrature):
     return points, weights, resolution
 
 
-def wigner_basis(lmax, alpha, beta):
-    """Yield real Wigner D matrices without changing the default dtype."""
-    for l in range(lmax + 1):
-        generator = so3_generators(l)
-        yield torch.matrix_exp(alpha[:, None, None] * generator[1]) @ torch.matrix_exp(
-            beta[:, None, None] * generator[0]
-        )
-
-
 class S2Grid(torch.nn.Module):
     """Transform spherical-harmonic coefficients to a sphere grid.
 
@@ -301,45 +292,25 @@ class S2Grid(torch.nn.Module):
         if quadrature == "equiangular":
             res_beta = max(2 * (lmax + 1), 2 * ((resolution + 2) // 2))
             res_alpha = resolution + 1
-            to_grid = o3.ToS2Grid(
-                lmax,
-                (res_beta, res_alpha),
-                normalization=normalization,
-                dtype=torch.float64,
-                device="cpu",
+            beta = (torch.arange(res_beta, dtype=torch.float64, device="cpu") + 0.5) * (
+                math.pi / res_beta
             )
-            points = to_grid.grid.reshape(-1, 3)
-            synthesis = torch.einsum("am,mbi->bai", to_grid.sha, to_grid.shb).reshape(
-                -1, (lmax + 1) ** 2
+            alpha = torch.arange(res_alpha, dtype=torch.float64, device="cpu") * (
+                math.tau / res_alpha
             )
-            # Midpoint sphere quadrature, evaluated entirely in float64.
+            points = o3.angles_to_xyz(alpha[None, :], beta[:, None]).reshape(-1, 3)
             orders = torch.arange(1, res_beta, 2, dtype=torch.float64, device="cpu")
-            beta = to_grid.betas
             weights = (beta[:, None] * orders).sin().div(orders).sum(-1)
             weights = weights * beta.sin() * (2 / res_beta)
             weights = weights[:, None].expand(-1, res_alpha).reshape(-1) / res_alpha
-            analysis = (synthesis * weights[:, None] / scale.square()).T
             self.degree = min(res_beta - 1, res_alpha - 1)
         else:
             points, weights, self.degree = sphere_grid(resolution, quadrature)
-            if lmax <= 12:
-                basis = o3.spherical_harmonics(
-                    list(range(lmax + 1)),
-                    points,
-                    normalize=False,
-                    normalization="component",
-                )
-            else:
-                alpha, beta = o3.xyz_to_angles(points)
-                basis = torch.cat(
-                    [
-                        matrix[:, :, l] * math.sqrt(2 * l + 1)
-                        for l, matrix in enumerate(wigner_basis(lmax, alpha, beta))
-                    ],
-                    dim=-1,
-                )
-            synthesis = basis * scale
-            analysis = (basis * (weights[:, None] / scale)).T
+        basis = spherical_harmonics(
+            range(lmax + 1), points, False, "component", backend="torch"
+        )
+        synthesis = basis * scale
+        analysis = (basis * (weights[:, None] / scale)).T
         self.dim = (lmax + 1) ** 2
         self.grid_shape = tuple(weights.shape)
         self._constants = dict(

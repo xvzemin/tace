@@ -11,6 +11,7 @@ from e3nn import o3
 
 from equivariantx import co3, o2
 from equivariantx.nn import indexed_rows
+from equivariantx.o3 import SphericalHarmonics, harmonic_irreps, spherical_harmonics
 from equivariantx.utils import EdgePairs
 
 from ...dataset.quantity import PROPERTIES
@@ -316,17 +317,18 @@ class NodeRepresentation(torch.nn.Module):
         else:
             self.o2_angular_basis = None
         self.o3_angular_basis = (
-            o3.SphericalHarmonics(
-                o3.Irreps.spherical_harmonics(lmax, p=-1),
+            SphericalHarmonics(
+                harmonic_irreps(lmax, p=-1),
                 normalize=False,
                 normalization="component",
+                backend=eqx_backend("conv"),
             )
             if self.use_o3_angular_basis
             else None
         )
         self.co3_angular_basis = (
             co3.CartesianHarmonics(
-                o3.Irreps.spherical_harmonics(lmax, p=-1),
+                harmonic_irreps(lmax, p=-1),
                 normalize=False,
                 normalization="component",
                 backend=eqx_backend("conv"),
@@ -569,7 +571,7 @@ class NodeRepresentation(torch.nn.Module):
             )
 
         if self.use_dens:
-            self.irreps_forces_sh = o3.Irreps.spherical_harmonics(lmax=Lmax)
+            self.irreps_forces_sh = harmonic_irreps(lmax=Lmax)
             self.forces_embedding = e3nnLinear(
                 self.irreps_forces_sh,
                 self.interactions[0].irreps_out,
@@ -937,9 +939,10 @@ class NodeRepresentation(torch.nn.Module):
                 (num_graphs, 1), dtype=torch.bool, device=device
             )
 
-        forces_sh = o3.spherical_harmonics(
+        forces_sh = spherical_harmonics(
             l=self.irreps_forces_sh,
             x=forces_data,
+            backend=eqx_backend("conv"),
             normalize=True,
             normalization="component",
         )
@@ -1056,8 +1059,11 @@ class PairRepresentation(torch.nn.Module):
         self.o3_angular_basis = None
         self.o2_angular_basis = None
         if interaction_type == "cgtp":
-            self.o3_angular_basis = o3.SphericalHarmonics(
-                irreps_sh, normalize=True, normalization="component"
+            self.o3_angular_basis = SphericalHarmonics(
+                irreps_sh,
+                normalize=True,
+                normalization="component",
+                backend=eqx_backend("conv"),
             )
         else:
             lmax = max(self.irreps_in.lmax, self.irreps_out.lmax)

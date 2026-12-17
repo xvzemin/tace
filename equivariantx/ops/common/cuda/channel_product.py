@@ -67,15 +67,17 @@ def joint_product_source(metadata, program, dtype):
     args = [f"const scalar* p{p},long long s{p},long long t{p}" for p in inputs]
     args += [f"scalar* q{k}" for k in range(len(sizes))]
     scalar = "double" if dtype == torch.float64 else "float"
-    tiles = 128 // width
+    tiles = max(1, 128 // width)
+    slices = max(1, width // 128)
     source = f"""
         using scalar={scalar};
         extern "C" __global__ void run({",".join(args)}) {{
-            long long n=blockIdx.x; int c=threadIdx.x%{width};
-            switch(blockIdx.y*{tiles}+threadIdx.x/{width}) {{ {"".join(cases)} }}
+            long long n=blockIdx.x;
+            int c=(blockIdx.y%{slices})*128+threadIdx.x%{width};
+            switch((blockIdx.y/{slices})*{tiles}+threadIdx.x/{width}) {{ {"".join(cases)} }}
         }}
     """
-    return source, inputs, (len(groups) + tiles - 1) // tiles
+    return source, inputs, ((len(groups) + tiles - 1) // tiles) * slices
 
 
 @lru_cache(maxsize=128)
@@ -252,7 +254,7 @@ def channel_product(
             output.zero_()
         return outputs
     width, dims, _ = parse_metadata(metadata)
-    if width and len(dims) == 4 and independent_channel_groups(metadata) is not None:
+    if width and independent_channel_groups(metadata) is not None:
         joint = joint_product_source(metadata, program, operands[0].dtype)
         if joint:
             source, inputs, grid_y = joint

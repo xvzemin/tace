@@ -40,8 +40,6 @@ def tabulated_radial_heads(inter, update, features, distance, source, target):
 
 
 def _model_copy(model, memo=None):
-    from e3nn import o3
-
     from .matching import customized_codegen
 
     if customized_codegen(model):
@@ -49,12 +47,6 @@ def _model_copy(model, memo=None):
             "Cannot copy an e3nn generated module with customized execution."
         )
     memo = {} if memo is None else memo
-    for child in model.modules():
-        if type(child) is o3.SphericalHarmonics:
-            evaluator = getattr(child, "sph_func", None)
-            if isinstance(evaluator, torch.jit.ScriptFunction):
-                # The scripted harmonic evaluator is code, not model state.
-                memo[id(evaluator)] = evaluator
     persistent = set(model.state_dict())
     result = copy.deepcopy(model, memo)
     for path, child in result.named_modules():

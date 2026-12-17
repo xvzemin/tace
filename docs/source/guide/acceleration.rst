@@ -114,9 +114,10 @@ For a baseline, run ``TACE_USE_OPTIMIZE=0 tace-train -cn o3.yaml`` in
 a separate directory with the same data and compare validation metrics.
 
 For learned multipole transport, run the same comparison with
-``o3_nemora.yaml``. The training loader prepares integer tree tables.
+``o3_nemora.yaml``. The training loader prepares integer support and mode tables.
 Eligible CUDA runs use native EQX operators and can replay the loss and
-gradients. Check ``Recorded nemora training`` and ``Training graphs`` in the
+gradients. The automatic replay probe requires at least 64 remaining batches
+before validation or the end of the epoch. Check ``Recorded nemora training`` and ``Training graphs`` in the
 debug log. Set ``TACE_USE_COMPILE=1`` for joint compilation instead.
 
 For an explicit AOTInductor training package, pass a training-mode model,

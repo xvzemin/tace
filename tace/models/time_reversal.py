@@ -5,6 +5,8 @@
 
 from e3nn import o3
 
+from equivariantx.o3 import harmonic_irreps
+
 
 def supports_time_reversal() -> bool:
     return hasattr(o3.Irrep("0e"), "t")
@@ -52,9 +54,4 @@ def spherical_harmonics_irreps(
     p: int = -1,
     time_reversal: int = 1,
 ) -> o3.Irreps:
-    irreps = o3.Irreps.spherical_harmonics(lmax, p=p)
-    if not supports_time_reversal() or time_reversal == 1:
-        return irreps
-    return o3.Irreps(
-        [(mul, make_irrep(ir.l, ir.p, time_reversal**ir.l)) for mul, ir in irreps]
-    )
+    return harmonic_irreps(lmax, p, time_reversal)
