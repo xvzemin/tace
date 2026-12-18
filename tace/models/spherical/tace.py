@@ -206,6 +206,7 @@ class SphericalTACE(torch.nn.Module):
                         nemora["correlation"],
                         self.num_fidelities,
                         embedding_channels=cfg["num_channel"],
+                        powers=nemora["powers"],
                     )
                     for layer in nemora["layers"]
                 }

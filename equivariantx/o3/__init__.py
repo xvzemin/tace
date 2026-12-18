@@ -15,7 +15,9 @@ from .gate import Gate
 from .generalized import GeneralizedContraction
 from .gtp import GauntTensorProduct, GauntTensorProductConv
 from .harmonics import (
+    IrregularMultipoleBasis,
     IrregularSolidHarmonics,
+    RegularMultipoleBasis,
     RegularSolidHarmonics,
     SphericalHarmonics,
     harmonic_irreps,
@@ -73,6 +75,8 @@ __all__ = [
     "SphericalHarmonics",
     "RegularSolidHarmonics",
     "IrregularSolidHarmonics",
+    "RegularMultipoleBasis",
+    "IrregularMultipoleBasis",
     "spherical_harmonics",
     "harmonic_irreps",
     "S2Grid",

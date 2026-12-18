@@ -151,6 +151,8 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         bias: bool = True,
         nonlinear: Union[str, None] = None,
         edge_nonlinear: Union[str, None] = None,
+        use_target: bool = True,
+        num_linears: int = 2,
         resnet_type: str = "BB",
         resnet_linear_type: str = "aware",
         use_first_resnet: bool = False,
@@ -232,6 +234,8 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.norm_eps = norm_eps
         self.nonlinear = nonlinear
         self.edge_nonlinear = edge_nonlinear
+        self.use_target = use_target
+        self.num_linears = num_linears
         self.stochastic_depth_p = stochastic_depth
         self.parity = parity
         self.num_head = num_head or 1

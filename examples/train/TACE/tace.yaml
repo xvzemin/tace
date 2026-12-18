@@ -437,7 +437,9 @@ model:
       l1l2: null # [null, <=], restriction for each layer
       scatter_norm: avg_num_neighbors  # [null, avg_num_neighbors, sqrt_avg_num_neighbors, density, cutoff]
       nonlinear: gate # [null, gate]
-      edge_nonlinear: gate # [gate]
+      edge_nonlinear: gate # gate, or null for a single uv_o2 map
+      use_target: true # uv_o2: concatenate target and source; false uses the source only
+      num_linears: 2 # uv_o2: local maps per layer, with a gate between maps
       scalar_act: null # (str or list[str]), name for 0e, or [0e, 0o]
       tensor_act: null # name for tensor-irrep 0e gates
       num_head: 2 # so2 attention heads; requires compatible channel count
@@ -485,6 +487,7 @@ model:
     long_range:
       nemora:
         enable: false
+        powers: [1] # inverse powers: [1] Coulomb, [6] dispersion, [1, 6, 8] combined
         layers: [0] # zero-based product indices
         num_channel: null # use the interaction TP width at each selected layer
         Lmax: null # use the model Lmax

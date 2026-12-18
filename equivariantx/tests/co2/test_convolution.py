@@ -30,7 +30,7 @@ def test_cartesian_plan_owns_synthesis_tables(mmax):
             torch.testing.assert_close(table, source)
 
 
-@pytest.mark.parametrize("kind", ["uu", "uv"])
+@pytest.mark.parametrize("kind", ["uu", "uv", "source", "single"])
 @pytest.mark.parametrize("backend", ["torch", "cuda"])
 @pytest.mark.parametrize("radial_mode", ["full", "last"])
 def test_cartesian_convolution(
@@ -46,7 +46,8 @@ def test_cartesian_convolution(
             frame, linear, frame, backend=backend, radial_mode=radial_mode
         )
     else:
-        inputs = co2.Irreps([(2 * m, ir) for m, ir in frame.irreps_out])
+        use_target = kind == "uv" or (kind == "single" and radial_mode == "last")
+        inputs = co2.Irreps([((1 + use_target) * m, ir) for m, ir in frame.irreps_out])
         gate = co2.Gate(
             "2x0e", [torch.tanh], "2x0e", [torch.sigmoid], "2x1m", backend="torch"
         )
@@ -59,6 +60,10 @@ def test_cartesian_convolution(
             if radial_mode == "last"
             else ()
         )
+        if kind == "single":
+            up = co2.Linear(inputs, frame.irreps_out, backend="torch")
+            gate = down = None
+            hidden = ()
         layer = co2.UvTensorProductConv(
             frame,
             up,
@@ -66,6 +71,7 @@ def test_cartesian_convolution(
             down,
             frame,
             hidden=hidden,
+            use_target=use_target,
             backend=backend,
             radial_mode=radial_mode,
         )
@@ -73,7 +79,7 @@ def test_cartesian_convolution(
     if radial_mode == "last":
         layer.float().double()
     net = torch.nn.Sequential(torch.nn.Linear(5, 4), torch.nn.SiLU()).to(device)
-    edges = torch.tensor([[2, 1, 2, 0, 0, 1], [0, 0, 1, 2, 1, 1]], device=device)
+    edges = torch.tensor([[3, 1, 2, 0, 0, 1], [0, 0, 1, 2, 1, 1]], device=device)
 
     def sample(*shape):
         return torch.randn(shape, device=device).requires_grad_()
@@ -94,7 +100,9 @@ def test_cartesian_convolution(
             cut,
             radial_network=net,
             projection=projection,
+            num_nodes=3,
         )
+        assert result.size(0) == 3
         g = torch.autograd.grad(result.square().mean(), vs, create_graph=True)
         gg = torch.autograd.grad(sum(v.square().mean() for v in g), vs)
         return (result, *g, *gg)

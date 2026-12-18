@@ -13,7 +13,9 @@ from ...common.torch import sparse_axis
 def reference(module, features, vectors, method):
     """Apply the original dense generator and minimum-degree CG schedule."""
     direction = vectors / vectors.norm(dim=-1, keepdim=True)
-    harmonic = module.harmonics(direction)
+    from ....o3.harmonics import evaluate as evaluate_harmonics
+
+    harmonic = evaluate_harmonics(direction, (module.delta,), "norm", "torch")
 
     def bridge(value):
         projected = (value @ module.cg.flatten(1)).unflatten(

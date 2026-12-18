@@ -79,6 +79,18 @@ Harmonics
 .. autoclass:: equivariantx.o3.RegularSolidHarmonics
 
 .. autoclass:: equivariantx.o3.IrregularSolidHarmonics
+
+Inverse-power multipoles
+------------------------
+
+Use the same ``trace_order`` for the source and target. The source is
+independent of the kernel power. At zero trace order and unit power these
+are the regular and irregular solid harmonics.
+
+.. autoclass:: equivariantx.o3.RegularMultipoleBasis
+   :members: forward
+
+.. autoclass:: equivariantx.o3.IrregularMultipoleBasis
    :members: forward
 
 Sphere sampling and grid transforms

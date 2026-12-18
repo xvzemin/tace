@@ -587,9 +587,8 @@ class O2CgtpInteraction(O3CgtpInteraction):
 class UvO2Interaction(O3CgtpInteraction):
     """Global O3 interaction evaluated through local O2 irreps.
 
-    The interaction concatenates source and target node features and applies
-    radial weighting and ``linear -> gate -> linear`` before inverse rotation
-    and scatter.
+    Apply radial weights to source or paired features, then alternate
+    Linear and Gate, ending with Linear before inverse rotation and scatter.
     """
 
     convolution_cls = UvO2TensorProductConv
@@ -600,6 +599,8 @@ class UvO2Interaction(O3CgtpInteraction):
             self.irreps_conv_out,
             num_channel=self.num_hidden_channel,
             mmax=self.mmax,
+            use_target=self.use_target,
+            num_linears=self.num_linears,
             even_scalar_act=ACTIVATION[
                 (
                     self.scalar_act[0]
@@ -648,7 +649,7 @@ class UvO2Interaction(O3CgtpInteraction):
 
     def _prepare_setup(self) -> None:
         super()._prepare_setup()
-        if self.edge_nonlinear is None:
+        if self.edge_nonlinear is None and self.num_linears > 1:
             raise ValueError("o2 requires edge_nonlinear to be set.")
         if not 0 <= self.mmax <= max(self.Lmax, self.lmax):
             raise ValueError("o2 requires 0 <= mmax <= max(Lmax, lmax).")

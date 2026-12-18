@@ -7,3 +7,4 @@ model:
     long_range:
       nemora:
         enable: true
+        powers: [1]

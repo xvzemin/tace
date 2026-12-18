@@ -189,7 +189,14 @@ def build_plan(module):
         )
     result = p.concatenate(result)
     result = p.binary("mul", result, p.gather(cutoff, (0,) * p.size(result)))
-    plan.metadata = repr((tuple(p.nodes), ((result, 0, "target"),)))
+    roots = ((result, 0, "target"),)
+    plan.metadata = repr((tuple(p.nodes), roots))
+    plan.receiver_metadata = None
+    if getattr(module, "use_target", False):
+        receiver = p.input(0, "target", frame_in.input_dim)
+        slot = 4 + len(tables) + len(module.operands())
+        p.nodes[receiver] = ("input", frame_in.input_dim, (), (slot, "target"))
+        plan.receiver_metadata = repr((tuple(p.nodes), roots))
     return plan
 
 
@@ -237,6 +244,7 @@ class CartesianEdgeProgram(torch.nn.Module):
         radial_network=None,
         projection=None,
         edge_pairs=None,
+        num_nodes=None,
     ):
         if edge_pairs is not None:
             from .edge_pairs import reciprocal_weights
@@ -257,7 +265,8 @@ class CartesianEdgeProgram(torch.nn.Module):
             or edge_index.dtype != torch.int64
         ):
             raise ValueError("Expected integer edge indices of shape (2, edges).")
-        n, e = features.shape[0], edge_index.shape[1]
+        n = features.shape[0] if num_nodes is None else num_nodes
+        e = edge_index.shape[1]
         if (
             edge_index.device != features.device
             or rotation.shape != (e, 3, 3)
@@ -267,7 +276,8 @@ class CartesianEdgeProgram(torch.nn.Module):
         parts = radial_parts(weights)
         for v, kind in parts:
             if (kind == "edge" and v.shape[0] != e) or (
-                kind in ("source", "target") and v.shape[0] != n
+                (kind == "source" and v.shape[0] != features.shape[0])
+                or (kind == "target" and v.shape[0] != n)
             ):
                 raise ValueError("Radial input rows do not match edge or node count.")
         if projection is not None and (
@@ -343,6 +353,11 @@ class CartesianEdgeProgram(torch.nn.Module):
         )
         inputs.extend(x.reshape(1, -1) for x in operands)
         metadata = self.metadata
+        if self.receiver_metadata is not None and not statically_known_true(
+            n == features.shape[0]
+        ):
+            inputs.append(features.narrow(0, 0, n))
+            metadata = self.receiver_metadata
         if (
             radial_network is not None
             or projection is not None

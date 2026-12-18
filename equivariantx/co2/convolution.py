@@ -33,6 +33,7 @@ class CartesianConvolution(torch.nn.Module):
         radial_network=None,
         projection=None,
         edge_pairs=None,
+        num_nodes=None,
     ):
         """Sum edge contributions at the target nodes.
 
@@ -55,12 +56,15 @@ class CartesianConvolution(torch.nn.Module):
             with the affine bias in its last row.
         edge_pairs : equivariantx.utils.EdgePairs, optional
             Supply invariant radial inputs per undirected pair. Geometry and messages remain directed.
+        num_nodes : int, optional
+            Number of receivers. Paired inputs store receiver rows first.
 
         Returns
         -------
         torch.Tensor
             Cartesian node features of shape ``(nodes, frame_out.input_dim)``.
         """
+        receivers = features.shape[0] if num_nodes is None else num_nodes
         if self.node_layout is not None:
             features = self.node_layout(features)
         if edge_pairs is not None:
@@ -99,7 +103,7 @@ class CartesianConvolution(torch.nn.Module):
             x = self.reference_local(features, w, edge_index, rotation)
             msg = torch_frame.to_global(self.frame_out, x, rotation) * cutoff
             result = features.new_zeros(
-                (features.shape[0], self.frame_out.input_dim)
+                (receivers, self.frame_out.input_dim)
             ).index_add(0, edge_index[1], msg)
         else:
             result = self.plan(
@@ -111,6 +115,7 @@ class CartesianConvolution(torch.nn.Module):
                 self.operands(),
                 radial_network=radial_network,
                 projection=projection,
+                num_nodes=receivers,
             )
         return (
             self.output_layout.inverse(result)
@@ -187,7 +192,7 @@ class UuTensorProductConv(CartesianConvolution):
 
 
 class UvTensorProductConv(CartesianConvolution):
-    """Mix both endpoints with a gated planar Cartesian channel network.
+    """Apply a local planar Cartesian channel network and sum over incoming edges.
 
     Parameters
     ----------
@@ -195,11 +200,13 @@ class UvTensorProductConv(CartesianConvolution):
         Order of multiplicities and components within each flat feature block.
     frame_in, frame_out : co2.LocalFrame
         Direct Cartesian restriction and synthesis.
-    up, down : co2.Linear
-        Shared local channel maps. Within each irrep, the input to ``up``
-        concatenates target copies followed by source copies.
-    gate : co2.Gate
-        Nonlinearity between the local channel maps.
+    up, down : co2.Linear or None
+        First and final channel maps. For a single map pass ``None`` for
+        both ``gate`` and ``down``.
+    gate : co2.Gate or None
+        Nonlinearity after the first channel map.
+    use_target : bool, optional
+        Prepend the target copies to the source copies within each irrep.
     hidden : sequence of (co2.Linear, co2.Gate), optional
         Additional channel maps and gates applied before ``down``.
     radial_mode : {"full", "last"}, optional
@@ -216,6 +223,10 @@ class UvTensorProductConv(CartesianConvolution):
     >>> gate = co2.Gate("2x0e", [torch.tanh], "", [], "")
     >>> conv = co2.UvTensorProductConv(frame, co2.Linear("4x0e", "2x0e"),
     ...     gate, co2.Linear("2x0e", "2x0e"), frame)
+    >>> single = co2.UvTensorProductConv(frame, co2.Linear("2x0e", "2x0e"),
+    ...     None, None, frame, use_target=False)
+    >>> single.weight_numel
+    2
     """
 
     def __init__(
@@ -227,23 +238,31 @@ class UvTensorProductConv(CartesianConvolution):
         frame_out,
         *,
         hidden=(),
+        use_target=True,
         backend=None,
         radial_mode="full",
         layout="mul_ir",
     ):
         super().__init__()
-        blocks = ((up, gate), *hidden)
-        following = [linear for linear, _ in blocks[1:]] + [down]
+        if type(use_target) is not bool:
+            raise TypeError("use_target must be a boolean.")
+        if (down is None) != (gate is None) or (down is None and hidden):
+            raise ValueError("Each pair of consecutive Linear maps requires a Gate.")
+        self.use_target = use_target
+        blocks = ((up, gate), *hidden) if gate is not None else ()
+        following = [linear for linear, _ in blocks[1:]] + ([down] if blocks else [])
+        last = down if blocks else up
         if (
             frame_in.method != "direct"
             or frame_out.method != "direct"
-            or [(2 * mul, ir) for mul, ir in frame_in.irreps_out] != list(up.irreps_in)
+            or [((1 + use_target) * mul, ir) for mul, ir in frame_in.irreps_out]
+            != list(up.irreps_in)
             or any(linear.irreps_out != act.irreps_in for linear, act in blocks)
             or any(
                 act.irreps_out != layer.irreps_in
                 for (_, act), layer in zip(blocks, following)
             )
-            or down.irreps_out != frame_out.irreps_out
+            or last.irreps_out != frame_out.irreps_out
             or any(
                 not layer.internal_weights
                 or not layer.shared_weights
@@ -272,6 +291,8 @@ class UvTensorProductConv(CartesianConvolution):
         )
 
     def operands(self):
+        if self.down is None:
+            return self.up.get_weights(), self.up.bias
         return tuple(
             value
             for layer in (self.up, *(block[0] for block in self.hidden), self.down)
@@ -279,17 +300,22 @@ class UvTensorProductConv(CartesianConvolution):
         )
 
     def local_program(self, p, source, maps, weights, slot):
-        target = analysis(
-            p, self.frame_in, p.input(0, "target", self.frame_in.input_dim), maps
+        target = (
+            analysis(
+                p, self.frame_in, p.input(0, "target", self.frame_in.input_dim), maps
+            )
+            if self.use_target
+            else None
         )
         offset = 0
         values = []
-        for s, t, (mul, ir) in zip(source, target, self.up.irreps_in):
+        for i, (s, (mul, ir)) in enumerate(zip(source, self.up.irreps_in)):
             dim = ir.dim
             factors = p.gather(
                 weights, (offset + c for c in range(mul) for _ in range(dim))
             )
-            value = p.binary("mul", p.concatenate([t, s]), factors)
+            pair = p.concatenate([target[i], s]) if target is not None else s
+            value = p.binary("mul", pair, factors)
             values.append(p.transpose(value, mul, dim))
             offset += mul
 
@@ -313,6 +339,8 @@ class UvTensorProductConv(CartesianConvolution):
             (value,) = p.compose(gate_program(act, cartesian=True), (value,))
             return value
 
+        if self.down is None:
+            return channel_map(self.up, values, slot)
         value = block(self.up, self.gate, values, slot)
         slot += 2
         for linear, act in self.hidden:
@@ -323,20 +351,28 @@ class UvTensorProductConv(CartesianConvolution):
     def reference_local(self, features, weight, edge_index, rotation):
         frame = self.frame_in
         source = torch_frame.to_local(frame, features[edge_index[0]], rotation)
-        target = torch_frame.to_local(frame, features[edge_index[1]], rotation)
+        target = (
+            torch_frame.to_local(frame, features[edge_index[1]], rotation)
+            if self.use_target
+            else None
+        )
         values = []
         for (mul, ir), section, w in zip(
             self.up.irreps_in,
             frame.irreps_out.slices(),
             weight.split([m for m, _ in self.up.irreps_in], -1),
         ):
-            pair = torch.cat([target[:, section], source[:, section]], -1)
+            pair = source[:, section]
+            if target is not None:
+                pair = torch.cat([target[:, section], pair], -1)
             values.append(
                 (pair.unflatten(-1, (mul, ir.dim)) * w[..., None]).flatten(-2)
             )
         value = torch_linear.linear(
             self.up, torch.cat(values, -1), self.up.get_weights(), self.up.bias
         )
+        if self.down is None:
+            return value
         value = torch_gate.evaluate(self.gate, value)
         for linear, act in self.hidden:
             value = torch_linear.linear(

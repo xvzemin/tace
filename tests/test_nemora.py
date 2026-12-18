@@ -65,11 +65,9 @@ def inputs(frames):
     ).to_dict()
 
 
-@pytest.mark.parametrize("cartesian", [False, True])
-def test_nemora_full_model(cartesian, tmp_path, double_precision):
-    config = model_config(layers=[0, 1])
-    if cartesian:
-        config["_target_"] = "tace.models.CartesianTACE"
+@pytest.mark.parametrize("powers", [[1], [6], [1, 6, 8]])
+def test_nemora_full_model(powers, tmp_path, double_precision):
+    config = model_config(layers=[0, 1], powers=powers)
     model = make_model(config)
     frames = structures()
     batch = inputs(frames)
@@ -122,8 +120,9 @@ def test_support_partition(double_precision):
 
 
 @pytest.mark.parametrize("periodic", [False, True])
-def test_tree_invariance_and_derivatives(periodic, double_precision):
-    model = make_model(model_config()).eval()
+@pytest.mark.parametrize("powers", [[1], [1, 6, 8]])
+def test_tree_invariance_and_derivatives(periodic, powers, double_precision):
+    model = make_model(model_config(powers=powers)).eval()
     atoms = structures()[0]
     atoms.pbc = periodic
     original = model(inputs([atoms]))
@@ -233,7 +232,7 @@ def test_closest_images(dtype):
 
 
 def test_periodic_cell_representations(double_precision):
-    model = make_model(model_config()).eval()
+    model = make_model(model_config(powers=[6, 1, 8])).eval()
     frame = Atoms(
         "H3",
         positions=[[0.1, 0.7, 0.1], [2.6, 1.1, 2.0], [4.6, 5.5, 0.9]],
@@ -289,7 +288,7 @@ def test_support_derivatives(double_precision):
     from tace.models.spherical.nemora import NeuralMultipole
 
     torch.manual_seed(42)
-    layer = NeuralMultipole(o3.Irreps("3x0e"), 4.0, 3, 2, 2, 1)
+    layer = NeuralMultipole(o3.Irreps("3x0e"), 4.0, 3, 2, 2, 1, powers=[1, 6, 8])
     h = torch.randn(3, 3)
 
     def derivatives(distance, length, dx):
@@ -308,7 +307,7 @@ def test_support_derivatives(double_precision):
         (second,) = torch.autograd.grad(grad, x)
         return torch.stack((value, grad, second)).detach()
 
-    for r, length in ((2.0, 7.0), (4.0, 9.0), (3.0, 6.0), (1.3, 8.0)):
+    for r, length in ((0.0, 7.0), (2.0, 7.0), (4.0, 9.0), (3.0, 6.0), (1.3, 8.0)):
         center = derivatives(r, length, 0.0)
         for step in (-1e-7, 1e-7):
             torch.testing.assert_close(
@@ -348,6 +347,46 @@ def test_separated_fragments(double_precision):
     torch.testing.assert_close(force[0], -force[1])
 
 
+def test_inverse_power_tail(double_precision):
+    distances = [448.0, 896.0]
+    batch = inputs([Atoms("H2", positions=[[0, 0, 0], [d, 0, 0]]) for d in distances])
+    for power in (6, 8):
+        torch.manual_seed(42)
+        model = make_model(model_config(powers=[power])).eval()
+        out = model(dict(batch))
+        energy = out["nemora_energy"].view(2, 2).sum(1)
+        force = out["forces"][1::2, 0]
+        for value, exponent in ((energy, power), (force, power + 1)):
+            slope = (value[0] / value[1]).abs().log2()
+            assert slope.item() == pytest.approx(exponent, abs=0.01)
+
+
+def test_inverse_power_mode_filters(double_precision):
+    from e3nn import o3
+
+    from tace.models.spherical.nemora import NeuralMultipole
+
+    layer = NeuralMultipole(o3.Irreps("2x0e"), 4, 2, 0, 1, 1, powers=[6, 1, 8])
+    tree = multipole_tree(
+        torch.zeros(1, 3),
+        torch.zeros(1, dtype=torch.long),
+        torch.eye(3)[None] * 12,
+        None,
+        4.0,
+    )
+    x = torch.logspace(-6, 0, 301)
+    window = (1 - x).pow(4)
+    w6, w1, w8 = layer.mode_filters(tree._replace(mode_square=x, mode_cutoff=window))
+    # Independent incomplete-gamma recurrence for J_p / J_1.
+    r2 = (torch.pi * x).sqrt() * torch.special.erfcx(x.sqrt())
+    r4 = 2 * x * (1 - r2)
+    r6 = 2 * x * (1 - r4) / 3
+    r8 = 2 * x * (1 - r6) / 5
+    assert torch.equal(w1, window)
+    for w, r in ((w6, r6), (w8, r8)):
+        torch.testing.assert_close(w, window * r, atol=2e-9, rtol=0)
+
+
 def test_nemora_contract():
     from tace.execution.compile.wrapper import CompileTensorModel
     from tace.models.spherical.default import check_model_config
@@ -355,6 +394,22 @@ def test_nemora_contract():
     for layers in ([], [0, 0], [-1], [2]):
         with pytest.raises(ValueError, match="nemora.layers"):
             check_model_config(model_config(layers=layers))
+    for powers in (
+        [],
+        [0],
+        [True],
+        [6, 6.0],
+        [-1],
+        [float("nan")],
+        [float("inf")],
+        "6",
+    ):
+        with pytest.raises(ValueError, match="nemora.powers"):
+            check_model_config(model_config(powers=powers))
+    config = model_config()
+    config["_target_"] = "tace.models.CartesianTACE"
+    with pytest.raises(RuntimeError, match="NEMORA requires spherical"):
+        make_model(config)
     config = model_config()
     config["long_range"]["les"]["enable"] = True
     with pytest.raises(ValueError, match="either"):
@@ -382,7 +437,7 @@ def test_nemora_dynamic_topology(double_precision):
         pack_multipole_graph,
     )
 
-    model = make_model(model_config()).train()
+    model = make_model(model_config(powers=[1, 6])).train()
     frames = structures()
     batch = inputs(frames)
     sample = Batch(**batch)

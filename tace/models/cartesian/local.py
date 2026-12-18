@@ -13,6 +13,7 @@ from equivariantx.o2.rotation_matrix import rotation_matrix_to_y_axis
 from equivariantx.o3 import TransposeIrrepsLayout
 from equivariantx.ops.common.gate import gate_program
 from equivariantx.ops.common.radial import materialize
+from tace.models.spherical.o2 import uv_mlp, uv_parameters
 from tace.models.spherical.tece_oam_rra import Convolution
 from tace.utils.env import acceleration_enabled, eqx_backend, memory_first
 from tace.utils.torch_scatter import scatter_sum
@@ -200,6 +201,8 @@ class UuConvolution(torch.nn.Module):
 class UvConvolution(torch.nn.Module):
     """Apply radial weighting, channel mixing and gates in Cartesian O(2)."""
 
+    supports_receiver_count = True
+
     def __init__(self, reference):
         super().__init__()
         self.irreps_in, self.irreps_out = (
@@ -217,11 +220,15 @@ class UvConvolution(torch.nn.Module):
             backend=eqx_backend("conv"),
         )
         self.node_irreps = self.local_frame_in.irreps_out
-        self.linear_up, self.linear_down = (
-            linear(reference.linear_up),
-            linear(reference.linear_down),
+        self.use_target = reference.use_target
+        self.linear_up = linear(reference.linear_up)
+        self.hidden = torch.nn.ModuleList(linear(layer) for layer in reference.hidden)
+        self.linear_down = (
+            linear(reference.linear_down) if reference.linear_down is not None else None
         )
-        self.nonlinearity = gate(reference.nonlinearity)
+        self.nonlinearity = (
+            gate(reference.nonlinearity) if reference.nonlinearity is not None else None
+        )
         self.weight_numel = reference.weight_numel
         self.eqx_tp = None
         self.local_irreps_in = self.linear_up.irreps_in
@@ -239,6 +246,8 @@ class UvConvolution(torch.nn.Module):
                     self.nonlinearity,
                     self.linear_down,
                     self.local_frame_out,
+                    use_target=self.use_target,
+                    hidden=[(layer, self.nonlinearity) for layer in self.hidden],
                     radial_mode="full" if memory_first() else "last",
                 ).plan
             except NotImplementedError:
@@ -266,6 +275,8 @@ class UvConvolution(torch.nn.Module):
         edge_cutoff=None,
         radial_network=None,
         edge_pairs=None,
+        *,
+        num_nodes=None,
     ):
         return self.convolution(
             features,
@@ -277,6 +288,7 @@ class UvConvolution(torch.nn.Module):
             edge_cutoff,
             radial_network,
             edge_pairs=edge_pairs,
+            num_nodes=num_nodes,
         )
 
     def convolution(
@@ -291,6 +303,7 @@ class UvConvolution(torch.nn.Module):
         radial_network=None,
         magnetic=None,
         edge_pairs=None,
+        num_nodes=None,
     ):
         if (
             use_streamed_convolution(self.eqx_tp, features, edge_index)
@@ -304,14 +317,10 @@ class UvConvolution(torch.nn.Module):
                     edge_index,
                     rotation,
                     edge_cutoff,
-                    (
-                        self.linear_up.get_weights(),
-                        self.linear_up.bias,
-                        self.linear_down.get_weights(),
-                        self.linear_down.bias,
-                    ),
+                    uv_parameters(self),
                     radial_network=radial_network,
                     edge_pairs=edge_pairs,
+                    num_nodes=num_nodes,
                 )
                 * self.scale
             )
@@ -327,8 +336,10 @@ class UvConvolution(torch.nn.Module):
         if edge_pairs is not None:
             weights = edge_pairs.expand(weights)
         source = self.local_frame_in(features[edge_index[0]], rotation)
-        target = self.local_frame_in(features[edge_index[1]], rotation)
-        inputs = [(target, self.node_irreps), (source, self.node_irreps)]
+        inputs = [(source, self.node_irreps)]
+        if self.use_target:
+            target = self.local_frame_in(features[edge_index[1]], rotation)
+            inputs.insert(0, (target, self.node_irreps))
         if magnetic is not None:
             inputs.append(
                 (
@@ -338,23 +349,20 @@ class UvConvolution(torch.nn.Module):
             )
         values, offset = [], 0
         for mul, ir in self.local_irreps_in:
-            value = torch.cat(
-                [
-                    value[:, section].reshape(-1, size, ir.dim)
-                    for value, irreps in inputs
-                    for (size, input_ir), section in zip(irreps, irreps.slices())
-                    if input_ir == ir
-                ],
-                -2,
-            )
+            parts = [
+                value[:, section].reshape(-1, size, ir.dim)
+                for value, irreps in inputs
+                for (size, input_ir), section in zip(irreps, irreps.slices())
+                if input_ir == ir
+            ]
+            value = parts[0] if len(parts) == 1 else torch.cat(parts, -2)
             values.append((value * weights[:, offset : offset + mul, None]).flatten(-2))
             offset += mul
-        local = self.linear_down(
-            self.nonlinearity(self.linear_up(torch.cat(values, -1)))
-        )
+        local = uv_mlp(self, torch.cat(values, -1))
         message = self.local_frame_out.to_global(local, rotation_inv) * self.scale
         message = message * edge_cutoff
-        return scatter_sum(message, edge_index[1], dim=0, dim_size=features.shape[0])
+        receivers = features.shape[0] if num_nodes is None else num_nodes
+        return scatter_sum(message, edge_index[1], dim=0, dim_size=receivers)
 
 
 class UvTensorProduct(torch.nn.Module):

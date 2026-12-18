@@ -443,6 +443,8 @@ class MagneticUvO2TensorProductConv(torch.nn.Module):
             backend=eqx_backend("linear"),
         )
         self.weight_numel = self.local_irreps_in.num_irreps
+        self.use_target = True
+        self.hidden = torch.nn.ModuleList()
         self.eqx_tp = uv_kernel(self)
 
     def __repr__(self) -> str:

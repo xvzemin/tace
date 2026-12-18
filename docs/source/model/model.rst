@@ -66,6 +66,7 @@ additional graph cache are required.
        long_range:
          nemora:
            enable: true
+           powers: [1]
            layers: [0]
            num_channel: null
            Lmax: null
@@ -79,17 +80,28 @@ uses the model's node degree. The initial element embedding contributes to
 scalar channels. ``linear_down`` maps the gated response back to the product
 representation. A scalar readout of the update also contributes to the energy.
 
+``powers`` is a nonempty list of distinct positive inverse powers.
+Use ``[1]`` for the default Coulomb kernel, ``[6]`` for a dispersion
+kernel, or ``[1, 6, 8]`` for joint transport. Each power has its own M2L
+and same-center responses. The branches share the upward and downward maps.
+Their fields are summed and divided by the square root of the number of
+powers before each cluster product. There is one energy readout per selected
+layer. Changing powers requires training the new responses. The sign and
+asymptotic coefficients of the energy are not fixed.
+
 An atom is a ``node``. Each node anchors one ``leaf_cluster`` and each
 structure has one ``root_cluster``. In ``MultipoleTree``, the two prefixes of
 ``*_edge_index`` identify the source and target, respectively. For example,
 ``node_leaf_cluster_edge_index`` has shape (2, E) and maps nodes to leaf
 clusters. The reverse transfer swaps the rows and negates the edge vector.
 
-The five learned transfers follow NEMORA Eq. (6). For a dimensionless
+All five transfers use spherical O(3) Clebsch–Gordan tensor products
+(CGTP) independently of the short-range interaction. This block requires
+``SphericalTACE``. Following NEMORA Eq. (6), for a dimensionless
 displacement :math:`u`, write :math:`b=(1+\lVert u\rVert^2)^{-1/2}`.
-With :math:`\mathcal S_\ell` the regular solid harmonic and
-:math:`\mathcal I^{\rm soft}_\ell` the regularized irregular solid harmonic,
-the filters are
+The filters use the zero-trace factors of ``o3.RegularMultipoleBasis``
+and ``o3.IrregularMultipoleBasis``. With the regular solid harmonic
+:math:`\mathcal S_\ell`, the regularized filters are
 
 .. math::
 
@@ -97,8 +109,8 @@ the filters are
    \mathrm{P2M,\,M2M,\,L2L,\,L2P}:&\quad
       R_\theta^{(\ell)}(\lVert u\rVert)\,\mathcal S_\ell(bu),\\
    \mathrm{M2L}:&\quad
-      R_\theta^{(\ell)}(\lVert u\rVert)\,\mathcal I^{\rm soft}_\ell(u),
-      \qquad \mathcal I^{\rm soft}_\ell(u)=b\,\mathcal S_\ell(b^2u).
+      R_{\theta,p}^{(\ell)}(\lVert u\rVert)\,\mathcal I^{\rm soft}_{\ell,p}(u),
+      \qquad \mathcal I^{\rm soft}_{\ell,p}(u)=b^p\,\mathcal S_\ell(b^2u).
    \end{aligned}
 
 :math:`R_\theta` denotes a learned modulation of a sinc basis. The solid
@@ -106,6 +118,11 @@ harmonics include the radial dependence absent from the angular harmonic
 :math:`Y_\ell`. Each stage has its own modulation, path coefficients
 and invariant gates. ``correlation`` specifies the order of the symmetric
 contraction on the downward fields.
+
+For :math:`p\ne1`, higher radial orders can have the same angular degree.
+The shared regular filters receive :math:`(1-b^2)^s` and these M2L filters
+receive :math:`b^{2s}` in addition to the sinc basis, for
+:math:`1\le s\le\lfloor L_{\max}/2\rfloor`.
 
 Unlike the hard subdivision in Section 4.5, particles share overlapping
 atom-centered supports with radius :math:`h=r_\mathrm{cut}/2`.
@@ -129,13 +146,18 @@ degree-diagonal response uses reciprocal structure factors instead of a
 fixed shell of integer cell images (Eq. 30). The half-sphere contains
 :math:`0<\lVert k\rVert<2\pi/r_\mathrm{cut}` with window
 :math:`K(\lVert k\rVert^2 r_\mathrm{cut}^2/(2\pi)^2)`.
-The sum uses the structure factors of
+For :math:`p\ne1` the window is multiplied by the ratio of the Gaussian
+spectral integrals :math:`J_p(x)/J_1(x)`, where
+:math:`J_p(x)=\int_0^1 t^{(p-5)/2}\exp(-x/t)\,dt` and
+:math:`x=\lVert k\rVert^2 r_\mathrm{cut}^2/(2\pi)^2`.
+All powers use the same structure factors from
 `long-range Fourier message passing <https://arxiv.org/abs/2303.04791>`_.
 Replicating a cell multiplies both the structure factors at the original
 wavevectors and the volume by the same factor. The additional modes cancel
-by translation symmetry. The dipolar surface term uses the mean population
+by translation symmetry. Only the Coulomb branch has a dipolar surface term.
+It uses the mean population
 of a cutoff sphere as a normalization. This is a learned response, not an electrostatic Ewald
-sum. The atom-mode work scales as :math:`O(N N_k)` per structure.
+sum. The atom-mode work scales as :math:`O(|P| N N_k)` for a set of powers :math:`P`.
 
 Use isolated structures or fully periodic cells. Do not enable LES
 at the same time.
@@ -146,6 +168,7 @@ From ``examples/train/benchmark/3BPA``, with the training structures in
 .. code-block:: console
 
    $ tace-train -cn o3_nemora.yaml
+   $ tace-train -cn o3_nemora.yaml 'model.config.long_range.nemora.powers=[1,6,8]'
 
 Training batches carry integer support indices, image shifts and reciprocal
 indices. Positions, cells, weights and phases stay in the derivative graph.

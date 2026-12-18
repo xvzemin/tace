@@ -34,6 +34,27 @@ a CGTP layer. ``so2`` is the TECE-RRA interaction. For ``uv_o2_mag`` or
 ``w6j_mag`` see :doc:`/guide/mTACE`. ``atomic_basis.bias`` controls optional
 scalar biases; ``radial_basis.bias`` is independent.
 
+For ``uv_o2``, set ``radial_basis.apply_cutoff: false``. The envelope multiplies
+the final edge message. ``atomic_basis.use_target`` selects source features
+alone (``false``) or target and source features concatenated within each local
+irrep (``true``, default). ``atomic_basis.num_linears`` counts local channel
+maps. One map applies no edge gate. The default of two applies Linear, Gate,
+Linear. With more maps, a Gate separates every consecutive pair. Both
+settings accept one value or a list with one entry per interaction.
+
+.. code-block:: yaml
+
+   model:
+     config:
+       num_layers: 2
+       radial_basis:
+         apply_cutoff: false
+       atomic_basis:
+         type: uv_o2
+         use_target: [false, true]
+         num_linears: [1, 3]
+         edge_nonlinear: [null, gate]
+
 ``atomic_basis.num_hidden_channel`` sets the multiplicity per irrep before
 gather. After scatter, the node projection restores ``model.config.num_channel``.
 Specify a positive integer or one value per layer. A ``null`` entry uses the

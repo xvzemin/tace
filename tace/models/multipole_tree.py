@@ -33,6 +33,7 @@ class MultipoleTree(NamedTuple):
     leaf_cluster_leaf_cluster_edge_cutoff: torch.Tensor
     leaf_cluster_mode_edge_index: torch.Tensor
     leaf_cluster_mode_edge_phase: torch.Tensor
+    mode_square: torch.Tensor
     mode_cutoff: torch.Tensor
     graph_volume: torch.Tensor
 
@@ -89,6 +90,7 @@ def reciprocal_geometry(positions, cells, batch, periodic, cutoff, topology):
     return (
         leaf_cluster_mode_edges[:, :2].T,
         leaf_cluster_mode_edge_phase,
+        k2,
         mode_cutoff,
         det.abs(),
     )

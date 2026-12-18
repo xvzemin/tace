@@ -138,6 +138,8 @@ class UvO2TensorProductConv(torch.nn.Module):
         backend = resolve_backend(backend)
         super().__init__()
         self.backend = backend
+        if type(use_target) is not bool:
+            raise TypeError("use_target must be a boolean.")
         self.use_target = use_target
         if radial_mode not in ("last", "full"):
             raise ValueError("radial_mode must be last or full.")
@@ -336,7 +338,11 @@ class UvO2TensorProductConv(torch.nn.Module):
                         if ir_in == ir
                     ]
                 )
-            scale = program.gather(weight, tuple(range(offset, offset + mul)) * dim)
+            scale = (
+                program.slice(weight, offset, mul)
+                if dim == 1
+                else program.gather(weight, tuple(range(offset, offset + mul)) * dim)
+            )
             outputs.append(program.binary("mul", value, scale))
             offset += mul
         roots = outputs if blocks else (program.concatenate(outputs),)
@@ -604,6 +610,8 @@ class UvO2TensorProductConv(torch.nn.Module):
             ).to(features)
             wigner_inv = None
             vectors = None
+        if wigner is not None and wigner.ndim == 2:
+            wigner_inv = None
         if wigner is not None:
             wigner = wigner.to(features)
         if wigner_inv is not None:

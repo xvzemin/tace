@@ -75,7 +75,9 @@ class TransverseFrame(torch.nn.Module):
                         reconstructed += value * cg[:, l2, :]
                         name = f"{l1}_{l2}_{l3}"
                         if name not in self.couplings:
-                            self.couplings[name] = SphericalCoupling(l1, l2, l3, "norm")
+                            self.couplings[name] = SphericalCoupling(
+                                l1, l2, l3, "norm", backend=backend
+                            )
                         paths[inverse].append(
                             (
                                 start,

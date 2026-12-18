@@ -458,6 +458,14 @@ def runtime_signature(device, options):
     return result
 
 
+@lru_cache(maxsize=None)
+def _log_cache_directory(directory):
+    from tace.utils.strategy import is_rank_0
+
+    if is_rank_0():
+        logging.info("TACE joint compilation cache: %s", directory)
+
+
 class JointArtifactCache:
     """Guard and persist the existing explicit loss/parameter-gradient runner.
 
@@ -473,6 +481,7 @@ class JointArtifactCache:
     def __init__(self, directory, contract):
         self.directory = Path(directory).expanduser().resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
+        _log_cache_directory(self.directory)
         self.contract = contract
         self.tensor_guard = None
         self.tensor_guard_attempted = False

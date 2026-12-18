@@ -1043,7 +1043,7 @@ def test_joint_artifact_fixed_and_dynamic_shapes(tmp_path, monkeypatch):
             fixed(batch(*shape))
 
 
-def test_joint_artifact_contract(tmp_path, monkeypatch):
+def test_joint_artifact_contract(tmp_path, monkeypatch, caplog):
     from torch._inductor.output_code import CompiledFxGraph
 
     from tace.execution.compile.artifact import (
@@ -1084,7 +1084,10 @@ def test_joint_artifact_contract(tmp_path, monkeypatch):
         "storage_aliases": storage_aliases(values),
         "dynamic_min": 2,
     }
-    cache = JointArtifactCache(tmp_path, contract)
+    with caplog.at_level("INFO"):
+        cache = JointArtifactCache(tmp_path, contract)
+        JointArtifactCache(tmp_path, contract)
+    assert caplog.text.count(f"TACE joint compilation cache: {tmp_path}") == 1
     assert cache.load() is None
     cache.binary.write_bytes(b"incomplete")
     cache.manifest.write_text(

@@ -16,15 +16,15 @@ import torch
 
 SOURCE_SIZE_LIMIT = 256 << 10
 
-logging.getLogger("filelock").addFilter(
-    lambda record: (
-        record.levelno >= logging.WARNING
-        or not any(
-            isinstance(arg, str) and "/eqx/cuda/" in arg.replace("\\", "/")
-            for arg in record.args
-        )
-    )
-)
+
+def _keep_lock_log(record):
+    if record.levelno != logging.DEBUG:
+        return True
+    message = record.getMessage().replace("\\", "/")
+    return "/eqx/cuda/" not in message and "/eqx_cuda_runtime" not in message
+
+
+logging.getLogger("filelock").addFilter(_keep_lock_log)
 
 
 _KERNELS = {}
@@ -33,6 +33,23 @@ _RUNTIME_LOCK = threading.Lock()
 _POOL = ThreadPoolExecutor(
     max_workers=max(1, min(int(os.environ.get("MAX_JOBS", "16")), os.cpu_count() or 1))
 )
+
+
+def _kernel_cache_dir():
+    root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return root / "eqx" / "cuda"
+
+
+@lru_cache(maxsize=None)
+def _log_cache_dirs(build_dir, kernel_dir):
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        rank = torch.distributed.get_rank()
+    else:
+        rank = int(os.environ.get("RANK", os.environ.get("LOCAL_RANK", "0")))
+    if rank == 0:
+        logging.getLogger(__name__).info(
+            "EQX CUDA cache: runtime=%s, kernels=%s", build_dir, kernel_dir
+        )
 
 
 @lru_cache(maxsize=1)
@@ -71,6 +88,7 @@ def runtime():
         source = (Path(__file__).parent / "csrc" / "runtime.cpp").read_bytes()
         cache_name = "eqx_cuda_runtime_" + hashlib.sha256(source).hexdigest()[:24]
         build_dir = Path(_get_build_directory(cache_name, False)) / "build"
+        _log_cache_dirs(build_dir, _kernel_cache_dir())
         build_dir.mkdir(parents=True, exist_ok=True)
         # Only OS-locked loaders use this directory. The OS releases this lock
         # on exit, so a torch FileBaton left by an interrupted build is stale.
@@ -80,7 +98,6 @@ def runtime():
         cached_source = build_dir / "runtime.cpp"
         if not cached_source.exists() or cached_source.read_bytes() != source:
             cached_source.write_bytes(source)
-        logging.getLogger(__name__).info("Loading EQX CUDA runtime: %s", build_dir)
         return load(
             name="eqx_cuda_runtime",
             sources=[str(cached_source)],
@@ -100,9 +117,7 @@ def compile_binary(source, options, compiler):
     digest = hashlib.sha256(
         (source + repr(options) + repr(compiler.version())).encode()
     ).hexdigest()
-    root = (
-        Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "eqx" / "cuda"
-    )
+    root = _kernel_cache_dir()
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{digest}.cubin"
     with FileLock(str(path) + ".lock"):

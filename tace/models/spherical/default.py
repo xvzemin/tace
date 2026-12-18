@@ -75,6 +75,8 @@ DEFAULT_MODEL_CONFIG = {
         "scatter_norm": "avg_num_neighbors",
         "nonlinear": "gate",
         "edge_nonlinear": "gate",
+        "use_target": True,
+        "num_linears": 2,
         "num_head": None,
         "gate_m0": True,
         "scalar_act": None,
@@ -135,6 +137,7 @@ DEFAULT_MODEL_CONFIG = {
     "long_range": {
         "nemora": {
             "enable": False,
+            "powers": [1],
             "num_channel": None,
             "Lmax": None,
             "correlation": 2,
@@ -268,7 +271,14 @@ def resolve_layer_options(
         (
             "atomic_basis",
             atomic,
-            ("type", "nonlinear", "edge_nonlinear", "num_hidden_channel"),
+            (
+                "type",
+                "nonlinear",
+                "edge_nonlinear",
+                "num_hidden_channel",
+                "use_target",
+                "num_linears",
+            ),
         ),
         (
             "product_basis",
@@ -287,6 +297,10 @@ def resolve_layer_options(
                 )
             if len(value) != num_layers:
                 raise ValueError(f"{path} requires one entry per layer.")
+            if key == "use_target" and any(type(v) is not bool for v in value):
+                raise ValueError(f"{path} must be a boolean per layer.")
+            if key == "num_linears" and any(type(v) is not int or v < 1 for v in value):
+                raise ValueError(f"{path} must be a positive integer per layer.")
             if key == "num_hidden_channel" and any(
                 v is not None and (type(v) is not int or v <= 0) for v in value
             ):
@@ -336,6 +350,22 @@ def check_interaction_cutoff(schedule, cutoff, lmax):
         )
 
 
+def check_multipole_powers(powers):
+    if (
+        not isinstance(powers, (list, tuple))
+        or not powers
+        or any(
+            type(p) not in (int, float) or not math.isfinite(p) or p <= 0
+            for p in powers
+        )
+        or len(set(powers)) != len(powers)
+    ):
+        raise ValueError(
+            "long_range.nemora.powers requires a nonempty list of distinct "
+            "finite positive inverse powers."
+        )
+
+
 def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Merge model defaults, validate options, and resolve per-layer settings."""
     cfg = recursive_update(cfg)
@@ -359,6 +389,7 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(nemora, Mapping) or not isinstance(nemora["enable"], bool):
         raise ValueError("long_range.nemora.enable must be a boolean.")
     if nemora["enable"]:
+        check_multipole_powers(nemora["powers"])
         if cfg["long_range"]["les"]["enable"]:
             raise ValueError("Select either long_range.nemora or long_range.les.")
         if "energy" not in cfg["target_property"]:
@@ -373,8 +404,12 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "long_range.nemora.layers requires unique zero-based product indices."
             )
-        for name, minimum in (("num_channel", 1), ("Lmax", 0), ("correlation", 1)):
-            if name != "correlation" and nemora[name] is None:
+        for name, minimum in (
+            ("num_channel", 1),
+            ("Lmax", 0),
+            ("correlation", 1),
+        ):
+            if name in ("num_channel", "Lmax") and nemora[name] is None:
                 continue
             if type(nemora[name]) is not int or nemora[name] < minimum:
                 raise ValueError(
@@ -449,6 +484,7 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Element path embeddings require edge_update.type='identity'.")
     if radial["apply_cutoff"] is not False:
         for enabled, option in (
+            ("uv_o2" in atomic_basis["type"], "atomic_basis.type='uv_o2'"),
             (element_paths, f"edge_embedding.type='{embedding}'"),
             (atomic_basis["scatter_norm"] == "cutoff", "scatter_norm='cutoff'"),
             (

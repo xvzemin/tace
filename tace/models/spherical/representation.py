@@ -442,6 +442,8 @@ class NodeRepresentation(torch.nn.Module):
                     edge_feats_channel=self.edge_updates[layer].out_dim,
                     nonlinear=atomic_basis["nonlinear"][layer],
                     edge_nonlinear=atomic_basis["edge_nonlinear"][layer],
+                    use_target=atomic_basis["use_target"][layer],
+                    num_linears=atomic_basis["num_linears"][layer],
                     irreps_in=self.node_embedding.irreps_out
                     if layer == 0
                     else self.products[layer - 1].irreps_out,

@@ -120,7 +120,10 @@ def _direct_uv_geometry(module, ranks):
     c = module.rejector
     up, gate, down = c.linear_up, c.nonlinearity, c.linear_down
     return (
-        _direct_frames(module, ranks)
+        c.use_target
+        and not c.hidden
+        and down is not None
+        and _direct_frames(module, ranks)
         and c.magnetic_frame is None
         and "convolution" not in vars(c)
         and "to_local" not in vars(c.local_frame_in)

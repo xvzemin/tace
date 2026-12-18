@@ -17,6 +17,29 @@ from tace.utils.torch_scatter import scatter_sum
 from ..utils import repr_without
 
 
+def uv_linears(module):
+    if module.linear_down is None:
+        return (module.linear_up,)
+    return (module.linear_up, *module.hidden, module.linear_down)
+
+
+def uv_parameters(module):
+    return tuple(
+        value
+        for linear in uv_linears(module)
+        for value in (linear.get_weights(), linear.bias)
+    )
+
+
+def uv_mlp(module, features):
+    value = module.linear_up(features)
+    if module.linear_down is None:
+        return value
+    for linear in module.hidden:
+        value = linear(module.nonlinearity(value))
+    return module.linear_down(module.nonlinearity(value))
+
+
 def uv_convolution(
     module,
     node_feats,
@@ -32,7 +55,6 @@ def uv_convolution(
     num_nodes=None,
 ):
     """Evaluate radial weighting and the fused local O(2) MLP."""
-    linears = [module.linear_up, module.linear_down]
     message = module.eqx_tp(
         module.reshape_in(node_feats),
         module.reshape_magnetic(magnetic_edge_attrs)
@@ -43,9 +65,7 @@ def uv_convolution(
         wigner,
         wigner_inv,
         edge_cutoff,
-        tuple(
-            value for linear in linears for value in (linear.get_weights(), linear.bias)
-        ),
+        uv_parameters(module),
         radial_network=radial_network,
         edge_pairs=edge_pairs,
         **({"num_nodes": num_nodes} if num_nodes is not None else {}),
@@ -55,12 +75,15 @@ def uv_convolution(
 
 def uv_kernel(module):
     """Describe the native paths; unsupported activations keep their Torch path."""
+    linears = uv_linears(module)
     try:
         return eqx.o2.UvO2TensorProductConv(
             module.local_frame_in,
-            [module.linear_up, module.linear_down],
-            [module.nonlinearity],
+            linears,
+            [module.nonlinearity] * (len(linears) - 1),
             module.local_frame_out,
+            use_target=module.use_target,
+            backend=eqx_backend("conv"),
             radial_mode="full",
             frame_edge=getattr(module, "magnetic_frame", None),
             with_transverse=False,
@@ -70,7 +93,7 @@ def uv_kernel(module):
 
 
 class UvO2TensorProductConv(torch.nn.Module):
-    """Local O(2) Linear → Gate → Linear convolution.
+    """Apply a radially weighted local O(2) network and sum at each receiver.
 
     Parameters
     ----------
@@ -82,6 +105,10 @@ class UvO2TensorProductConv(torch.nn.Module):
         Maximum local order.
     even_scalar_act, odd_scalar_act, tensor_act : torch.nn.Module
         Even-scalar, odd-scalar and gate activations. ``None`` gates odd scalars.
+    use_target : bool, optional
+        Concatenate target copies before source copies in each local irrep.
+    num_linears : int, optional
+        Number of channel maps. A Gate separates each consecutive pair.
 
     Examples
     --------
@@ -106,8 +133,13 @@ class UvO2TensorProductConv(torch.nn.Module):
         even_scalar_act: torch.nn.Module,
         odd_scalar_act: Optional[torch.nn.Module],
         tensor_act: torch.nn.Module,
+        use_target: bool = True,
+        num_linears: int = 2,
     ) -> None:
         super().__init__()
+        if type(num_linears) is not int or num_linears < 1:
+            raise ValueError("num_linears must be a positive integer.")
+        self.use_target = use_target
         self.irreps_in = o3.Irreps(irreps_in)
         self.irreps_out = o3.Irreps(irreps_out)
         self.num_channel = num_channel
@@ -133,8 +165,19 @@ class UvO2TensorProductConv(torch.nn.Module):
             backend=eqx_backend("conv"),
         )
         self.node_irreps = self.local_frame_in.irreps_out
-        self.local_irreps_in = self.node_irreps.scale_multiplicities(2)
+        self.local_irreps_in = self.node_irreps.scale_multiplicities(1 + use_target)
         self.local_irreps_out = self.local_frame_out.irreps_out
+        self.weight_numel = self.local_irreps_in.num_irreps
+        self.hidden = torch.nn.ModuleList()
+        if num_linears == 1:
+            self.linear_up = o2.Linear(
+                self.local_irreps_in,
+                self.local_irreps_out,
+                backend=eqx_backend("linear"),
+            )
+            self.nonlinearity = self.linear_down = None
+            self.eqx_tp = uv_kernel(self)
+            return
         hidden_irreps = self.local_irreps_out.filter(
             keep=lambda ir_mul: self.local_irreps_in.count(ir_mul.ir) > 0
         )
@@ -169,13 +212,19 @@ class UvO2TensorProductConv(torch.nn.Module):
             self.nonlinearity.irreps_in,
             backend=eqx_backend("linear"),
         )
+        for _ in range(num_linears - 2):
+            self.hidden.append(
+                o2.Linear(
+                    self.nonlinearity.irreps_out,
+                    self.nonlinearity.irreps_in,
+                    backend=eqx_backend("linear"),
+                )
+            )
         self.linear_down = o2.Linear(
             self.nonlinearity.irreps_out,
             self.local_irreps_out,
             backend=eqx_backend("linear"),
         )
-        self.weight_numel = self.local_irreps_in.num_irreps
-
         self.eqx_tp = uv_kernel(self)
 
     def __repr__(self) -> str:
@@ -186,8 +235,14 @@ class UvO2TensorProductConv(torch.nn.Module):
         node_features: torch.Tensor,
         edge_index: torch.Tensor,
         wigner: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
         node_features = self.reshape_in(node_features)
+        if not self.use_target:
+            return (
+                node_features,
+                self.local_frame_in.to_local(node_features[edge_index[0]], wigner),
+                None,
+            )
         paired = self.local_frame_in.to_local(
             node_features[edge_index.T],
             wigner,
@@ -197,7 +252,7 @@ class UvO2TensorProductConv(torch.nn.Module):
     def _convolution(
         self,
         source_features: torch.Tensor,
-        target_features: torch.Tensor,
+        target_features: Optional[torch.Tensor],
         conv_weights: torch.Tensor,
     ) -> torch.Tensor:
         inputs = []
@@ -206,18 +261,11 @@ class UvO2TensorProductConv(torch.nn.Module):
             self.node_irreps,
             self.node_irreps.slices(),
         ):
-            values = torch.cat(
-                (
-                    target_features[..., ir_slice].view(
-                        target_features.size(0), ir.dim, mul
-                    ),
-                    source_features[..., ir_slice].view(
-                        source_features.size(0), ir.dim, mul
-                    ),
-                ),
-                dim=-1,
-            )
-            width = 2 * mul
+            values = source_features[..., ir_slice].unflatten(-1, (ir.dim, mul))
+            if target_features is not None:
+                target = target_features[..., ir_slice].unflatten(-1, (ir.dim, mul))
+                values = torch.cat((target, values), -1)
+            width = values.size(-1)
             weight = conv_weights[..., offset : offset + width].unsqueeze(-2)
             values = values * weight
             inputs.append(values.reshape(values.size(0), ir.dim * width))
@@ -225,10 +273,7 @@ class UvO2TensorProductConv(torch.nn.Module):
         features = torch.cat(inputs, dim=-1)
         if offset != conv_weights.size(-1):
             raise ValueError("Invalid O2 convolution weight size.")
-        projected = self.linear_up(features)
-        hidden = self.nonlinearity(projected)
-        message = self.linear_down(hidden)
-        return message
+        return uv_mlp(self, features)
 
     def _to_global(
         self,

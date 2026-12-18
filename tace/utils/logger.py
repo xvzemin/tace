@@ -54,6 +54,9 @@ def set_logger(_level: Union[int, str] = "info", _rank_zero_only: bool = True) -
             format="[%(levelname)s] %(message)s",
         )
     root_logger.setLevel(log_level)
+    lock_logger = logging.getLogger("filelock")
+    if lock_logger.getEffectiveLevel() < logging.INFO:
+        lock_logger.setLevel(logging.INFO)
     if _rank_zero_only:
         logging.debug = rank_zero_only(logging.debug)
         logging.info = rank_zero_only(logging.info)

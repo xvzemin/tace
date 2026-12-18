@@ -1,4 +1,4 @@
-"""Real spherical, regular and irregular solid harmonics for O(3)."""
+"""Real spherical harmonics, solid harmonics and inverse-power multipoles."""
 
 import math
 
@@ -219,8 +219,75 @@ class RegularSolidHarmonics(SphericalHarmonics):
         )
 
 
-class IrregularSolidHarmonics(RegularSolidHarmonics):
-    r"""Evaluate :math:`\mathcal I_l(x)=\mathcal S_l(x)/(|x|^2+a^2)^{l+1/2}`.
+def check_trace_order(trace_order):
+    if type(trace_order) is not int or trace_order < 0:
+        raise ValueError("trace_order must be a non-negative integer.")
+    return trace_order
+
+
+class RegularMultipoleBasis(RegularSolidHarmonics):
+    r"""Evaluate the source basis :math:`|x|^{2s}\mathcal S_l(x)`.
+
+    Parameters
+    ----------
+    irreps_out : int, sequence of int, str or Irreps
+        Output degrees in the requested order.
+    normalization : {"integral", "component", "norm"}, optional
+        Angular normalization.
+    irreps_in : str or Irreps, optional
+        Vector representation, including spatial and time parity.
+    trace_order : int, optional
+        Non-negative radial trace index shared by the requested degrees.
+        Zero gives the regular solid harmonics.
+    backend : {None, "torch", "cuda"}, optional
+        Execution provider.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Component order within repeated output blocks.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx import o3
+    >>> o3.RegularMultipoleBasis(0, "norm", trace_order=1)(torch.tensor([2., 0., 0.]))
+    tensor([4.])
+    """
+
+    def __init__(
+        self,
+        irreps_out,
+        normalization="integral",
+        irreps_in=None,
+        *,
+        trace_order=0,
+        backend=None,
+        layout="mul_ir",
+    ):
+        super().__init__(
+            irreps_out, normalization, irreps_in, backend=backend, layout=layout
+        )
+        self.trace_order = check_trace_order(trace_order)
+
+    def forward(self, x):
+        """Evaluate the source factors.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Source displacements of shape (..., 3).
+
+        Returns
+        -------
+        torch.Tensor
+            Regular multipoles of shape (..., irreps_out.dim).
+        """
+        values = super().forward(x)
+        if self.trace_order == 0:
+            return values
+        return values * x.square().sum(-1, keepdim=True).pow(self.trace_order)
+
+
+class IrregularMultipoleBasis(RegularSolidHarmonics):
+    r"""Evaluate the target basis :math:`\mathcal S_l(x)/(|x|^2+a^2)^{l+p/2+s}`.
 
     Parameters
     ----------
@@ -231,8 +298,88 @@ class IrregularSolidHarmonics(RegularSolidHarmonics):
     irreps_in : str or Irreps, optional
         Vector representation, including spatial and time parity.
     softening : float, optional
-        Radius :math:`a` in the input units. Zero gives the unsoftened
-        irregular solid harmonic, defined only away from the origin.
+        Radius :math:`a` in the input units. Zero requires nonzero displacements.
+    power : float, optional
+        Positive kernel exponent :math:`p`.
+    trace_order : int, optional
+        Non-negative radial trace index :math:`s` of the matching source basis.
+        The Coulomb expansion uses only zero.
+    backend : {None, "torch", "cuda"}, optional
+        Execution provider.
+    layout : {"mul_ir", "ir_mul"}, optional
+        Component order within repeated output blocks.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx import o3
+    >>> basis = o3.IrregularMultipoleBasis(0, "norm", power=6, trace_order=1)
+    >>> basis(torch.tensor([2., 0., 0.])).item()
+    0.00390625
+    """
+
+    def __init__(
+        self,
+        irreps_out,
+        normalization="integral",
+        irreps_in=None,
+        *,
+        softening=0.0,
+        power=1.0,
+        trace_order=0,
+        backend=None,
+        layout="mul_ir",
+    ):
+        super().__init__(
+            irreps_out, normalization, irreps_in, backend=backend, layout=layout
+        )
+        if not math.isfinite(softening) or softening < 0:
+            raise ValueError("softening must be finite and non-negative.")
+        self.softening = float(softening)
+        if isinstance(power, bool) or not math.isfinite(power) or power <= 0:
+            raise ValueError("power must be finite and positive.")
+        self.power = float(power)
+        self.trace_order = check_trace_order(trace_order)
+
+    @staticmethod
+    def kernel_inputs(x, inverse_radius, power=1.0):
+        """Return the Kelvin-inverted vector and common amplitude for fused convolutions."""
+        amplitude = inverse_radius if power == 1 else inverse_radius.pow(power)
+        return x * inverse_radius.square(), amplitude
+
+    def forward(self, x):
+        """Evaluate the target factors.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Target displacements of shape (..., 3).
+
+        Returns
+        -------
+        torch.Tensor
+            Irregular multipoles of shape (..., irreps_out.dim).
+        """
+        inverse = torch.rsqrt(x.square().sum(dim=-1, keepdim=True) + self.softening**2)
+        vectors, amplitude = self.kernel_inputs(
+            x, inverse, self.power + 2 * self.trace_order
+        )
+        return super().forward(vectors) * amplitude
+
+
+class IrregularSolidHarmonics(IrregularMultipoleBasis):
+    r"""Evaluate :math:`\mathcal S_l(x)/(|x|^2+a^2)^{l+1/2}`.
+
+    Parameters
+    ----------
+    irreps_out : int, sequence of int, str or Irreps
+        Output degrees in the requested order.
+    normalization : {"integral", "component", "norm"}, optional
+        Angular normalization.
+    irreps_in : str or Irreps, optional
+        Vector representation, including spatial and time parity.
+    softening : float, optional
+        Radius :math:`a` in the input units. Zero requires nonzero displacements.
     backend : {None, "torch", "cuda"}, optional
         Execution provider.
     layout : {"mul_ir", "ir_mul"}, optional
@@ -257,21 +404,13 @@ class IrregularSolidHarmonics(RegularSolidHarmonics):
         layout="mul_ir",
     ):
         super().__init__(
-            irreps_out, normalization, irreps_in, backend=backend, layout=layout
+            irreps_out,
+            normalization,
+            irreps_in,
+            softening=softening,
+            backend=backend,
+            layout=layout,
         )
-        if not math.isfinite(softening) or softening < 0:
-            raise ValueError("softening must be finite and non-negative.")
-        self.softening = float(softening)
-
-    @staticmethod
-    def kernel_inputs(x, inverse_radius):
-        """Return the Kelvin-inverted vector and common amplitude for fused convolutions."""
-        return x * inverse_radius.square(), inverse_radius
-
-    def forward(self, x):
-        inverse = torch.rsqrt(x.square().sum(dim=-1, keepdim=True) + self.softening**2)
-        vectors, amplitude = self.kernel_inputs(x, inverse)
-        return super().forward(vectors) * amplitude
 
 
 def spherical_harmonics(

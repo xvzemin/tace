@@ -6,6 +6,7 @@
 
 import math
 
+import numpy as np
 import torch
 from e3nn import o3
 
@@ -14,6 +15,7 @@ from tace.utils.env import eqx_backend
 
 from ..linear import e3nnLinear, torchLinear
 from ..multipole_tree import MultipoleTree, reduce_rows
+from .default import check_multipole_powers
 from .symmetric_contraction import mace_couplings
 
 
@@ -34,7 +36,7 @@ def block_norms(features, irreps):
     return (1 + torch.stack([block.mean(1) for block in blocks], 1)).sqrt()
 
 
-def radial_basis(x, modes):
+def radial_basis(x, modes, traces=0, *, far=False):
     # Blend the even Taylor series into sinc away from its removable singularity.
     t = (x * 1e5 - 1).clamp(0, 1)
     switch = t.pow(4) * (35 + t * (-84 + t * (70 - 20 * t)))
@@ -44,7 +46,12 @@ def radial_basis(x, modes):
     series = 1 + square * (
         -1 / 6 + square * (1 / 120 + square * (-1 / 5040 + square / 362880))
     )
-    return torch.lerp(series, z.sin() / z, switch.expand_as(series))
+    basis = torch.lerp(series, z.sin() / z, switch.expand_as(series))
+    if not traces:
+        return basis
+    # Successive trace sectors have the same degree and two more radial powers.
+    base = 1 - x if far else x
+    return torch.cat([basis, *(base.pow(s) for s in range(1, traces + 1))], dim=1)
 
 
 class MultipoleInteraction(torch.nn.Module):
@@ -56,12 +63,18 @@ class MultipoleInteraction(torch.nn.Module):
         Hidden irreps with one block per degree and equal multiplicities.
     far : bool
         Use the regularized inverse-power kernel and source-target alignment gate.
+    power : float
+        Leading inverse power of the far kernel.
+    traces : int
+        Number of additional even radial powers.
     """
 
-    def __init__(self, irreps, *, far=False):
+    def __init__(self, irreps, *, far=False, power=1.0, traces=0):
         super().__init__()
         self.irreps = irreps
         self.far = far
+        self.power = power
+        self.traces = traces
         self.width = irreps[0].mul
         harmonics = eqx.o3.harmonic_irreps(irreps.lmax)
         instructions = [
@@ -90,7 +103,7 @@ class MultipoleInteraction(torch.nn.Module):
             torch.randn(len(instructions), self.width)
         )
         self.radial = torch.nn.Sequential(
-            torchLinear(8, 64),
+            torchLinear(8 + traces, 64),
             torch.nn.SiLU(),
             torchLinear(64, len(instructions) * self.width),
         )
@@ -124,14 +137,16 @@ class MultipoleInteraction(torch.nn.Module):
         r2 = u.square().sum(1, keepdim=True)
         inverse = torch.rsqrt(1 + r2)
         if self.far:
-            harmonic_vector, amplitude = eqx.o3.IrregularSolidHarmonics.kernel_inputs(
-                u, inverse
+            harmonic_vector, amplitude = eqx.o3.IrregularMultipoleBasis.kernel_inputs(
+                u, inverse, self.power
             )
         else:
             harmonic_vector = u * inverse
         distance = r2 / (1 + r2)
         x = distance.to(node_or_cluster_feats.dtype)
-        basis = radial_basis(distance, self.modes).to(node_or_cluster_feats.dtype)
+        basis = radial_basis(distance, self.modes, self.traces, far=self.far).to(
+            node_or_cluster_feats.dtype
+        )
         radial = self.radial(basis).reshape(
             source.size(0), len(self.out_blocks), self.width
         )
@@ -144,8 +159,10 @@ class MultipoleInteraction(torch.nn.Module):
             )
             invariant = torch.stack(
                 [
-                    part.sum(1) / math.sqrt(part.size(1))
-                    for part in aligned.split([ir.dim for _, ir in self.irreps], 1)
+                    part.sum(1) / math.sqrt(2 * ir.l + 1)
+                    for part, (_, ir) in zip(
+                        aligned.split([ir.dim for _, ir in self.irreps], 1), self.irreps
+                    )
                 ],
                 dim=1,
             )
@@ -170,7 +187,7 @@ class MultipoleInteraction(torch.nn.Module):
 class KelvinResponse(torch.nn.Module):
     """Map multipoles to same-center local fields with a learned diagonal response."""
 
-    def __init__(self, irreps):
+    def __init__(self, irreps, power=1.0):
         super().__init__()
         self.irreps = irreps
         self.value = e3nnLinear(irreps, irreps, bias=False)
@@ -180,7 +197,9 @@ class KelvinResponse(torch.nn.Module):
             torchLinear(64, len(irreps)),
         )
         self.register_buffer(
-            "powers", torch.tensor([2 * ir.l + 1 for _, ir in irreps]), persistent=False
+            "powers",
+            torch.tensor([2 * ir.l + power for _, ir in irreps], dtype=torch.float64),
+            persistent=False,
         )
 
     def forward(self, moments, radius, square):
@@ -188,7 +207,7 @@ class KelvinResponse(torch.nn.Module):
         inputs = torch.cat(
             (x, x.square(), x.pow(3), block_norms(moments, self.irreps)), dim=1
         )
-        gate = self.response(inputs).sigmoid() * radius.pow(-self.powers).to(
+        gate = self.response(inputs).sigmoid() * radius.pow(-self.powers.to(radius)).to(
             moments.dtype
         )
         return scale_blocks(self.value(moments), self.irreps, gate)
@@ -216,7 +235,8 @@ class MultipoleContraction(torch.nn.Module):
 
     def forward(self, fields):
         types = torch.zeros(fields.size(0), device=fields.device, dtype=torch.long)
-        return fields + self.linear(self.product(fields, self.weight, types))
+        product = self.product(fields, self.weight, types)
+        return fields + self.linear(product)
 
 
 class NeuralMultipole(torch.nn.Module):
@@ -238,6 +258,9 @@ class NeuralMultipole(torch.nn.Module):
         Number of energy heads.
     embedding_channels : int, optional
         Width of the initial scalar embedding used to seed the monopoles.
+    powers : sequence of float, optional
+        Distinct positive inverse powers. Use (1,) for Coulomb transport or
+        (1, 6, 8) for joint Coulomb and dispersion transport.
 
     Examples
     --------
@@ -259,8 +282,12 @@ class NeuralMultipole(torch.nn.Module):
         correlation,
         num_fidelities,
         embedding_channels=None,
+        *,
+        powers=(1,),
     ):
         super().__init__()
+        check_multipole_powers(powers)
+        self.powers = tuple(powers)
         self.cutoff = cutoff
         self.irreps_in = irreps_in
         irreps = o3.Irreps(
@@ -270,14 +297,31 @@ class NeuralMultipole(torch.nn.Module):
         self.linear_up = e3nnLinear(irreps_in, irreps, bias=False)
         if embedding_channels is not None:
             self.monopole = torchLinear(embedding_channels, num_channel, bias=False)
-        self.p2m = MultipoleInteraction(irreps)
-        self.m2m = MultipoleInteraction(irreps)
-        self.m2l = MultipoleInteraction(irreps, far=True)
-        self.l2l = MultipoleInteraction(irreps)
-        self.l2p = MultipoleInteraction(irreps)
+
+        def transfer(power=None):
+            far = power is not None
+            traces = power != 1 if far else any(p != 1 for p in self.powers)
+            return MultipoleInteraction(
+                irreps,
+                far=far,
+                power=power if far else 1,
+                traces=Lmax // 2 if traces else 0,
+            )
+
+        self.p2m = transfer()
+        self.m2m = transfer()
+        self.m2l = transfer(powers[0])
+        self.l2l = transfer()
+        self.l2p = transfer()
         self.product = MultipoleContraction(irreps, correlation)
-        self.local_kelvin = KelvinResponse(irreps)
-        self.global_kelvin = KelvinResponse(irreps)
+        self.local_kelvin = KelvinResponse(irreps, powers[0])
+        self.global_kelvin = KelvinResponse(irreps, powers[0])
+        self.extra_kernels = torch.nn.ModuleList(
+            torch.nn.ModuleList(
+                [transfer(p), KelvinResponse(irreps, p), KelvinResponse(irreps, p)]
+            )
+            for p in powers[1:]
+        )
         self.linear_down = e3nnLinear(irreps, irreps_in, bias=False)
         self.gate = torchLinear(2 * len(irreps), len(irreps))
         self.scalar = next(
@@ -289,9 +333,47 @@ class NeuralMultipole(torch.nn.Module):
             torchLinear(16, num_fidelities, bias=False),
         )
         self.image_gain = torch.nn.Parameter(torch.full((Lmax,), 0.01))
+        self.register_buffer(
+            "dipole_mask",
+            torch.tensor([ir.l == 1 for _, ir in irreps]),
+            persistent=False,
+        )
+        if self.powers != (1,):
+            # Gaussian mixture of the inverse powers, t = exp(-y), 0 <= y <= 24.
+            nodes, weights = np.polynomial.legendre.leggauss(64)
+            y = torch.from_numpy(12 * (nodes + 1))
+            exponents = torch.tensor(self.powers, dtype=y.dtype)
+            self.register_buffer("mode_rates", y.exp(), persistent=False)
+            self.register_buffer(
+                "mode_logits", torch.from_numpy(weights).log() + y, persistent=False
+            )
+            self.register_buffer(
+                "mode_ratios",
+                (0.5 * y[:, None] * (1 - exponents)).exp(),
+                persistent=False,
+            )
+
+    def kernels(self):
+        return ((self.m2l, self.local_kelvin, self.global_kelvin), *self.extra_kernels)
+
+    def merge_fields(self, fields):
+        if len(fields) == 1:
+            return fields[0]
+        return sum(fields) / math.sqrt(len(fields))
+
+    def mode_filters(self, tree):
+        if self.powers == (1,):
+            return (tree.mode_cutoff,)
+        x = tree.mode_square[:, None].clamp_max(1)
+        logits = self.mode_logits.to(x) - x * self.mode_rates.to(x)
+        ratios = logits.softmax(dim=1) @ self.mode_ratios.to(x)
+        return tuple(
+            tree.mode_cutoff if p == 1 else tree.mode_cutoff * ratios[:, i]
+            for i, p in enumerate(self.powers)
+        )
 
     def periodic_response(self, leaf_cluster_moments, tree):
-        # The half-cutoff_volume represents both signs of each nonzero wavevector.
+        # Each nonzero reciprocal vector represents both signs.
         leaf_cluster_index, mode_index = tree.leaf_cluster_mode_edge_index
         leaf_cluster_mode_edge_phase = tree.leaf_cluster_mode_edge_phase.to(
             leaf_cluster_moments.dtype
@@ -302,27 +384,38 @@ class NeuralMultipole(torch.nn.Module):
             mode_index,
             tree.mode_cutoff.size(0),
         )
-        mode_density = mode_density * tree.mode_cutoff[:, None, None].to(
-            leaf_cluster_moments.dtype
-        )
-        leaf_cluster_field = reduce_rows(
-            (mode_density[mode_index] * leaf_cluster_mode_edge_phase[:, :, None]).sum(
-                1
-            ),
-            leaf_cluster_index,
-            leaf_cluster_moments.size(0),
-        )
         leaf_cluster_batch = tree.leaf_cluster_root_cluster_edge_index[1]
         # One volume factor cancels replication of the structure factors.
-        leaf_cluster_field = leaf_cluster_field * (
+        volume_scale = (
             2 * self.cutoff**3 / tree.graph_volume[leaf_cluster_batch, None]
         ).to(leaf_cluster_moments.dtype)
-        leaf_cluster_response = self.global_kelvin(
-            leaf_cluster_field,
-            torch.ones_like(tree.leaf_cluster_radius),
-            torch.zeros_like(tree.leaf_cluster_radius),
+        gain = torch.nn.functional.pad(self.image_gain, (1, 0)).to(
+            leaf_cluster_moments.dtype
         )
-        # Only the dipole receives the surface correction.
+        fields = []
+        for (_, _, response), window in zip(self.kernels(), self.mode_filters(tree)):
+            modes = mode_density * window[:, None, None].to(mode_density)
+            field = (
+                reduce_rows(
+                    (modes[mode_index] * leaf_cluster_mode_edge_phase[:, :, None]).sum(
+                        1
+                    ),
+                    leaf_cluster_index,
+                    leaf_cluster_moments.size(0),
+                )
+                * volume_scale
+            )
+            fields.append(
+                response(
+                    field,
+                    torch.ones_like(tree.leaf_cluster_radius),
+                    torch.zeros_like(tree.leaf_cluster_radius),
+                )
+                + scale_blocks(field, self.irreps, gain[None, :])
+            )
+        if 1 not in self.powers:
+            return self.merge_fields(fields)
+        # Only the Coulomb dipole receives the surface correction.
         cutoff_volume = 4 * math.pi / 3 * self.cutoff**3
         surface_strength = cutoff_volume / (
             tree.graph_volume + tree.num_nodes_per_graph * cutoff_volume
@@ -333,18 +426,16 @@ class NeuralMultipole(torch.nn.Module):
         root_cluster_surface_field = root_cluster_moment_sum * surface_strength[
             :, None
         ].to(leaf_cluster_moments.dtype)
-        dipole = (self.local_kelvin.powers == 3).to(leaf_cluster_moments.dtype)
-        gain = torch.nn.functional.pad(self.image_gain, (1, 0)).to(
-            leaf_cluster_moments.dtype
-        )
-        return (
-            leaf_cluster_response
-            + scale_blocks(leaf_cluster_field, self.irreps, gain[None, :])
+        dipole = self.dipole_mask.to(leaf_cluster_moments.dtype)
+        index = self.powers.index(1)
+        fields[index] = (
+            fields[index]
             + scale_blocks(root_cluster_surface_field, self.irreps, dipole[None, :])[
                 leaf_cluster_batch
             ]
             * tree.graph_periodic[leaf_cluster_batch, None]
         )
+        return self.merge_fields(fields)
 
     def forward(self, node_feats, tree: MultipoleTree, node_embedding=None):
         """Return an additive feature update and per-fidelity energy.
@@ -363,8 +454,6 @@ class NeuralMultipole(torch.nn.Module):
         tuple of torch.Tensor
             Descriptor residual of the input shape and energies of shape (N, num_fidelities).
         """
-        if hasattr(self, "to_spherical"):
-            node_feats = self.to_spherical(node_feats)
         node_moments = self.linear_up(node_feats)
         if node_embedding is not None:
             node_moments = node_moments + torch.nn.functional.pad(
@@ -392,16 +481,28 @@ class NeuralMultipole(torch.nn.Module):
             num_leaf_clusters,
             tree.node_leaf_cluster_edge_weight,
         )
-        root_cluster_moments = self.m2m(
-            leaf_cluster_moments,
-            tree.leaf_cluster_root_cluster_edge_index,
-            tree.leaf_cluster_root_cluster_edge_vector,
-            leaf_cluster_root_cluster_edge_scale,
-            num_root_clusters,
-        ) / tree.num_nodes_per_graph[:, None].to(node_moments.dtype)
+        counts = tree.num_nodes_per_graph[:, None].to(node_moments.dtype)
+        root_cluster_moments = (
+            self.m2m(
+                leaf_cluster_moments,
+                tree.leaf_cluster_root_cluster_edge_index,
+                tree.leaf_cluster_root_cluster_edge_vector,
+                leaf_cluster_root_cluster_edge_scale,
+                num_root_clusters,
+            )
+            / counts
+        )
         root_cluster_scale = tree.root_cluster_radius / cutoff
-        root_cluster_response = self.global_kelvin(
-            root_cluster_moments, root_cluster_scale, root_cluster_scale.square() - 1
+        kernels = self.kernels()
+        root_cluster_response = self.merge_fields(
+            [
+                response(
+                    root_cluster_moments,
+                    root_cluster_scale,
+                    root_cluster_scale.square() - 1,
+                )
+                for _, _, response in kernels
+            ]
         )
 
         # M2L indexes leaf clusters first, followed by root clusters.
@@ -434,13 +535,19 @@ class NeuralMultipole(torch.nn.Module):
                 leaf_cluster_root_cluster_edge_cutoff,
             )
         )
-        cluster_fields = self.m2l(
-            torch.cat((leaf_cluster_moments, root_cluster_moments)),
-            cluster_cluster_edge_index,
-            cluster_cluster_edge_vector,
-            cutoff,
-            num_clusters,
-            cluster_cluster_edge_cutoff,
+        cluster_moments = torch.cat((leaf_cluster_moments, root_cluster_moments))
+        cluster_fields = self.merge_fields(
+            [
+                m2l(
+                    cluster_moments,
+                    cluster_cluster_edge_index,
+                    cluster_cluster_edge_vector,
+                    cutoff,
+                    num_clusters,
+                    cluster_cluster_edge_cutoff,
+                )
+                for m2l, _, _ in kernels
+            ]
         )
         cluster_degree = reduce_rows(
             cluster_cluster_edge_cutoff.square(),
@@ -469,8 +576,15 @@ class NeuralMultipole(torch.nn.Module):
             num_leaf_clusters,
         )
         leaf_cluster_scale = tree.leaf_cluster_radius / cutoff
-        leaf_cluster_response = self.local_kelvin(
-            leaf_cluster_moments, leaf_cluster_scale, leaf_cluster_scale.square() - 1
+        leaf_cluster_response = self.merge_fields(
+            [
+                response(
+                    leaf_cluster_moments,
+                    leaf_cluster_scale,
+                    leaf_cluster_scale.square() - 1,
+                )
+                for _, response, _ in kernels
+            ]
         )
         leaf_cluster_response = leaf_cluster_response * (
             1 - (cutoff / tree.leaf_cluster_radius).square()
@@ -508,6 +622,4 @@ class NeuralMultipole(torch.nn.Module):
         ) | tree.graph_periodic[tree.node_batch]
         node_update = node_update * node_active[:, None]
         node_energy = self.energy(node_update[:, self.scalar])
-        if hasattr(self, "to_cartesian"):
-            node_update = self.to_cartesian(node_update)
         return node_update, node_energy
