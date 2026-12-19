@@ -20,8 +20,8 @@ from ..linear import e3nnLinear
 from ..mlp import ACTIVATION, MLP
 from ..time_reversal import make_irrep, spherical_harmonics_irreps
 from ..utils import repr_without
-from .fused import UuuTensorProduct, Wigner6jTensorProductConv
-from .inter import O3CgtpInteraction, UvO2Interaction
+from .fused import UuuTensorProduct
+from .inter import UvO2Interaction
 from .o2 import uv_convolution, uv_kernel
 from .paths import to_possible_tp_irreps
 
@@ -220,8 +220,7 @@ class MagneticBasis(torch.nn.Module):
         node_type: torch.Tensor,
         edge_index: torch.Tensor,
         node_fidelity: torch.Tensor,
-        compute_edge: bool = True,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         magnetic_scale = self.magnetic_scale[node_fidelity, node_type].unsqueeze(-1)
         scaled_magmoms = initial_noncollinear_magmoms / magnetic_scale
         squared_magnitude = scaled_magmoms.square().sum(dim=-1, keepdim=True)
@@ -232,19 +231,10 @@ class MagneticBasis(torch.nn.Module):
         magnetic_radial_basis = self.radial_basis(radial_coordinate)
         magnetic_node_attrs = self.angular_basis(initial_noncollinear_magmoms)
         source, target = edge_index
-        magnetic_edge_attrs = (
-            self.magnetic_edge_tensor_product(
-                magnetic_node_attrs[target], magnetic_node_attrs[source]
-            )
-            if compute_edge
-            else None
+        magnetic_edge_attrs = self.magnetic_edge_tensor_product(
+            magnetic_node_attrs[target], magnetic_node_attrs[source]
         )
-
-        return (
-            magnetic_radial_basis,
-            magnetic_node_attrs,
-            magnetic_edge_attrs,
-        )
+        return magnetic_radial_basis, magnetic_node_attrs, magnetic_edge_attrs
 
     def __repr__(self) -> str:
         return (
@@ -585,92 +575,6 @@ class MagneticUvO2TensorProductConv(torch.nn.Module):
             wigner_inv,
             edge_cutoff,
             node_features.size(0),
-        )
-
-
-class O3MagneticWigner6jInteraction(O3CgtpInteraction):
-    """Couple node features, spatial harmonics and source magnetic harmonics."""
-
-    def _prepare_setup(self) -> None:
-        if self.magnetic_node_irreps is None:
-            raise ValueError("w6j_mag requires magnetic node irreps.")
-        self.irreps_mid = self.irrreps_tp_out
-        self.irrreps_tp_out = to_possible_tp_irreps(
-            self.irreps_mid,
-            self.magnetic_node_irreps,
-            self.parity,
-            lmax=self.Lmax if self.correlation == 1 else self.lmax,
-            target_irreps=self.path_irreps,
-        )
-        self.irreps_out = (
-            (self.irrreps_tp_out * self.num_channel).sort().irreps.simplify()
-        )
-        if self.layer != self.num_layers - 1:
-            self.irreps_sc = to_possible_tp_irreps(
-                self.irreps_out,
-                self.irreps_out,
-                self.parity,
-                lmax=self.Lmax,
-                target_irreps=self.path_irreps,
-            )
-            self.irreps_sc = (
-                (self.irreps_sc * self.num_channel).sort().irreps.simplify()
-            )
-
-    def _build_rejector(self) -> torch.nn.Module:
-        return Wigner6jTensorProductConv(
-            self.irreps_conv_in,
-            self.irreps_sh,
-            self.magnetic_node_irreps,
-            self.irreps_mid,
-            self.irreps_conv_out,
-            l1l2=self.l1l2,
-        )
-
-    def _setup_additional_modules(self) -> None:
-        self.magnetic_edge_info = MLP[self.mlp_type](
-            [
-                self.num_mag_radial_basis,
-                *self.radial_mlp,
-                self.rejector.magnetic_weight_numel,
-            ],
-            bias=self.radial_bias,
-            layer_norm=self.radial_mlp_norm == "layer_norm",
-            rms_norm=self.radial_mlp_norm == "rms_norm",
-            act="silu",
-        )
-
-    def _compute_messages(
-        self,
-        node_feats,
-        node_types,
-        edge_radial_basis,
-        edge_feats,
-        edge_attrs,
-        edge_index,
-        edge_cutoff,
-        edge_wigner=None,
-        edge_wigner_inv=None,
-        magnetic_node_info=None,
-        magnetic_edge_attrs=None,
-        graph=None,
-        *,
-        magnetic_node_attrs=None,
-    ) -> torch.Tensor:
-        if magnetic_node_attrs is None or magnetic_node_info is None:
-            raise ValueError("w6j_mag requires magnetic harmonics and radial features.")
-        weights = self.conv_network(edge_feats)
-        if edge_cutoff is not None:
-            weights = weights * edge_cutoff
-        source_radial, _ = magnetic_node_info
-        magnetic_weights = self.magnetic_edge_info(source_radial)[edge_index[0]]
-        return self.rejector(
-            node_feats,
-            edge_attrs,
-            magnetic_node_attrs,
-            weights,
-            magnetic_weights,
-            edge_index,
         )
 
 

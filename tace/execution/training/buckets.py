@@ -40,8 +40,6 @@ def _magnetic_bucket_stages(rep):
         and rep.use_local_frame
         and not rep.use_packed_wigner
         and not rep.reciprocal_radial
-        and not rep.use_magnetic_wigner6j
-        and rep.use_magnetic_edge_attrs
         and type(rep.o2_angular_basis) is WignerD
         and rep.o2_angular_basis.backend == "torch"
         and canonical_component_harmonics(rep.o3_angular_basis, 2)

@@ -36,7 +36,6 @@ from ..spherical.fused import (
     UuuTensorProduct,
     UvO2TensorProduct,
     UvuTensorProduct,
-    Wigner6jTensorProductConv,
 )
 from ..spherical.les import TACELES
 from ..spherical.mtace import MagneticUvO2TensorProductConv
@@ -51,6 +50,7 @@ from ..spherical.prod import (
 from ..spherical.readout import DirectHessianReadout
 from ..spherical.residual import ProjectDown, ProjectUp
 from ..spherical.tece_oam_rra import BilinearACE, Convolution
+from ..spherical.wigner6j import Wigner6jConv
 from .local import (
     RadialRotaryConvolution,
     UuConvolution,
@@ -175,53 +175,6 @@ class CartesianTensorProductConvLayer(torch.nn.Module):
         )
 
 
-class CartesianWigner6jConvolution(torch.nn.Module):
-    """Recouple Cartesian node tensors before the edge convolution."""
-
-    def __init__(self, reference):
-        super().__init__()
-        product = reference.eqx_tp
-        self.tp13 = cartesian_tensor_product(product.tp13)
-        self.tp132 = cartesian_tensor_product(product.tp132)
-        self.conv13 = CartesianTensorProductConv(self.tp13)
-        self.eqx_tp = CartesianTensorProductConv(self.tp132)
-        for name in ("irreps_in1", "irreps_in2", "irreps_in3", "irreps_out"):
-            setattr(self, name, co3.Irreps(getattr(reference, name)))
-        self.weight_numel = reference.weight_numel
-        self.magnetic_weight_numel = reference.magnetic_weight_numel
-        self.coefficient_values = product.coefficient_values
-        for name in ("weight_index1", "weight_index2", "coefficients"):
-            self.register_buffer(name, getattr(product, name).clone(), persistent=False)
-
-    def forward(self, x1, x2, x3, weight1, weight2, edge_index):
-        weight1 = torch.cat((weight1, torch.ones_like(weight1[..., :1])), -1)
-        weight2 = torch.cat((weight2, torch.ones_like(weight2[..., :1])), -1)
-        weight = (
-            weight1.index_select(-1, self.weight_index1)
-            * weight2.index_select(-1, self.weight_index2)
-            * self.coefficients
-        )
-        if x1.is_cuda and acceleration_enabled("eqx", kernel="conv"):
-            features = self.conv13(
-                x1, x3, x1.new_empty((1, 0)), x1.new_empty((0, 0)), None
-            )
-            return self.eqx_tp(
-                features,
-                x2,
-                weight,
-                weight.new_empty((0, self.tp132.weight_numel)),
-                edge_index,
-            )
-        features = self.tp13(x1, x3)
-        message = self.tp132(features[edge_index[0]], x2, weight)
-        return scatter_sum(message, edge_index[1], dim=0, dim_size=x1.shape[0])
-
-    def _apply(self, fn, recurse=True):
-        super()._apply(fn, recurse)
-        self.coefficients = self.coefficients.new_tensor(self.coefficient_values)
-        return self
-
-
 def linear_layout(module):
     """Replace angular storage without changing learned channel weights."""
     old = module.linear
@@ -260,8 +213,6 @@ def cartesian_modules(module):
         return MagneticUvConvolution(module)
     if isinstance(module, UvO2TensorProduct):
         return UvTensorProduct(module)
-    if isinstance(module, Wigner6jTensorProductConv):
-        return CartesianWigner6jConvolution(module)
     if isinstance(module, (e3nnLinear, e3nnElementLinear)):
         return linear_layout(module)
     if isinstance(module, e3nnMoEElementLinear):
@@ -318,6 +269,14 @@ def cartesian_modules(module):
         )
         gate.metadata = gate.build_program()
         return gate
+    if isinstance(module, Wigner6jConv):
+        return Wigner6jConv(
+            module.irreps_in1,
+            module.irreps_out,
+            module.irreps_in2.lmax,
+            module.instructions,
+            cartesian=True,
+        )
     if isinstance(module, O3TensorProductConv):
         conv = CartesianTensorProductConvLayer(module.tp)
         conv.eqx_tp.radial_mode = module.eqx_tp.radial_mode

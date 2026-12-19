@@ -165,7 +165,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         gate_m0: bool = True,
         num_mag_radial_basis: int = 8,
         magnetic_edge_irreps: o3.Irreps = None,
-        magnetic_node_irreps: o3.Irreps | None = None,
         mlp_type: str = "mlp_v1",
         radial_mlp_norm: str | None = None,
         path_irreps: o3.Irreps | None = None,
@@ -241,7 +240,6 @@ class Interaction(torch.nn.Module, e3nnGhostExchangeMixin):
         self.num_head = num_head or 1
         self.num_mag_radial_basis = num_mag_radial_basis
         self.magnetic_edge_irreps = magnetic_edge_irreps
-        self.magnetic_node_irreps = magnetic_node_irreps
 
         self.irreps_in = irreps_in
         self.irreps_sh = harmonic_irreps(lmax=self.lmax, p=-1)

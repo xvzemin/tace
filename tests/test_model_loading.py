@@ -114,7 +114,7 @@ def test_model_target(tmp_path, monkeypatch, double_precision, basis, compiled):
         "tensor_glu_readouts",
         "uv_o2_mag",
         "uv_o2_mag_non_soc",
-        "w6j_mag",
+        "w6j_cgtp",
         "bilinear",
         "correlation3",
         "nl_cgtp",
@@ -160,7 +160,7 @@ def test_native_cartesian_model(
         "uv_o2",
         "uu_o2",
         "uv_o2_mag",
-        "w6j_mag",
+        "w6j_cgtp",
         "so2",
         "co3",
         "o2_cgtp",
@@ -183,9 +183,7 @@ def test_native_cartesian_model(
         else:
             config["product_basis"]["nonlinear"] = "bilinear_gate"
     if "mag" in interaction:
-        config["atomic_basis"]["type"] = (
-            "w6j_mag" if interaction == "w6j_mag" else "uv_o2_mag"
-        )
+        config["atomic_basis"]["type"] = "uv_o2_mag"
         config["fidelity"]["magnetic_scale"] = 3.0
         config["angular_basis"].update(
             magnetic_Lmax=1, use_spin_orbit_coupling=interaction != "uv_o2_mag_non_soc"
@@ -243,7 +241,13 @@ def test_native_cartesian_model(
         )
     if fused:
         for block in module.readout_fn.representation.interactions:
-            assert block.use_eqx
+            if interaction == "w6j_cgtp":
+                from equivariantx import co3
+
+                assert isinstance(block.rejector.source_product, co3.TensorProduct)
+                assert isinstance(block.rejector.target_product, co3.TensorProduct)
+            else:
+                assert block.use_eqx
             if hasattr(block.rejector, "eqx_tp"):
                 if interaction in (
                     "uv_o2",
@@ -1988,6 +1992,7 @@ def make_model(
         ("jn", "cgtp", "element2", False),
         ("jn", "co3", "element", False),
         ("jn", "o2_cgtp", "element2", False),
+        ("jn", "w6j_cgtp", "element2", False),
         ("jn", "nonlinear_ictd", "element2", False),
     ],
 )
@@ -2078,7 +2083,9 @@ def evaluate(model, fidelity=0, numbers=(1, 1, 8)):
     )
 
 
-@pytest.mark.parametrize("interaction", ["cgtp", "o2_cgtp", "co3", "nonlinear_ictd"])
+@pytest.mark.parametrize(
+    "interaction", ["cgtp", "o2_cgtp", "w6j_cgtp", "co3", "nonlinear_ictd"]
+)
 @pytest.mark.parametrize("embedding", ["element", "element2"])
 def test_element_edge_convolution(
     interaction, embedding, double_precision, monkeypatch
@@ -2266,9 +2273,7 @@ def test_attenuation_final_weights(
         assert rows == [3 if actual.uses_reciprocal_weights() else 6]
 
 
-@pytest.mark.parametrize(
-    "interaction", ["uv_o2", "uu_o2", "so2", "uv_o2_mag", "w6j_mag"]
-)
+@pytest.mark.parametrize("interaction", ["uv_o2", "uu_o2", "so2", "uv_o2_mag"])
 def test_attenuation_requires_cgtp(interaction, double_precision):
     with pytest.raises(RuntimeError) as error:
         make_model(interaction, short_range={"attenuation": {"enable": True}})
@@ -3014,7 +3019,7 @@ def test_convert_cgtp_script_arguments(monkeypatch, tmp_path, arguments, dtype, 
     monkeypatch.setattr(sys, "argv", ["tace-convert-cgtp", "-m", str(path), *arguments])
     script.main()
     load.assert_called_once_with(str(path), device=device, dtype=dtype)
-    convert.assert_called_once_with(load.return_value)
+    convert.assert_called_once_with(load.return_value, "auto")
     export.assert_called_once_with(
         convert.return_value, str(tmp_path / "model-converted.pt")
     )
@@ -3032,12 +3037,14 @@ def test_convert_cgtp_script_arguments(monkeypatch, tmp_path, arguments, dtype, 
     ("interaction", "Lmax", "lmax"),
     [
         ("o2_cgtp", 2, 2),
+        ("w6j_cgtp", 2, 2),
+        (["cgtp", "w6j_cgtp"], 2, 3),
         (["cgtp", "o2_cgtp"], 2, 2),
         ("o2_cgtp", 4, 2),
         ("o2_cgtp", 1, 3),
     ],
 )
-def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
+def test_equivalent_cgtp_model_matches_energy_forces_stress_and_training(
     double_precision,
     monkeypatch,
     tmp_path,
@@ -3094,12 +3101,12 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         assert representation.o2_angular_basis.mmax == max(Lmax, lmax)
     else:
         assert representation.o2_angular_basis is None
-    if interaction == "o2_cgtp":
+    if isinstance(interaction, str) and interaction in ("o2_cgtp", "w6j_cgtp"):
         assert not representation.use_o3_angular_basis
         assert not representation.use_local_frame
 
         def no_alignment(*args):
-            raise AssertionError("o2_cgtp should not construct an alignment frame")
+            raise AssertionError("CGTP should not construct an alignment frame")
 
         monkeypatch.setattr(o2.WignerD, "forward", no_alignment)
 
@@ -3123,6 +3130,17 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         ptr=torch.tensor([0, 3, 5]),
         fidelity_idx=torch.zeros(2, dtype=torch.long),
     )
+    if interaction == "w6j_cgtp":
+        # A pair of periodic self images and a wrapped atom in the second graph.
+        data["lattice"] *= 0.4
+        data["edge_index"] = torch.cat(
+            (data["edge_index"], torch.tensor([[0, 0], [0, 0]])), dim=1
+        )
+        data["edge_shifts"] = torch.cat(
+            (data["edge_shifts"], torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]))
+        )
+        data["positions"][4] += data["lattice"][1, 1]
+        data["edge_shifts"][6:8, 1] = torch.tensor([-1.0, 1.0])
     expected = reference({key: value.clone() for key, value in data.items()})
     actual = module({key: value.clone() for key, value in data.items()})
     for key in ("energy", "forces", "stress", "virials"):
@@ -3151,7 +3169,7 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         for key in ("energy", "forces", "stress", "virials"):
             torch.testing.assert_close(output[key], expected[key], atol=2e-9, rtol=2e-8)
 
-    if interaction == "o2_cgtp" and Lmax == lmax == 2:
+    if isinstance(interaction, str) and Lmax == lmax == 2:
         from tace.execution.compile.compile import trace_to_fx
         from tace.execution.compile.wrapper import (
             CompileTensorModel,
@@ -3167,13 +3185,15 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         for key, output in zip(output_keys, traced(*inputs)):
             torch.testing.assert_close(output, actual[key], atol=2e-9, rtol=2e-8)
 
-    if interaction == "o2_cgtp" and Lmax == lmax == 2:
+    if isinstance(interaction, str) and Lmax == lmax == 2:
         from tace.lightning import convert_cgtp, export_tace, load_tace
+
+        implementation = "w6j_cgtp" if interaction == "w6j_cgtp" else "auto"
 
         reference.eval()
         next(reference.parameters()).requires_grad_(False)
         reference.retain_graph = True
-        converted = convert_cgtp(reference)
+        converted = convert_cgtp(reference, implementation)
         assert not converted.training
         assert converted.retain_graph
         assert reference.readout_fn.model_config["atomic_basis"]["type"] == "cgtp"
@@ -3185,12 +3205,12 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
             assert parameter.data_ptr() != other.data_ptr()
             torch.testing.assert_close(parameter, other, atol=0, rtol=0)
         restored = convert_cgtp(converted)
-        path = str(tmp_path / "o2_cgtp.pt")
+        path = str(tmp_path / f"{interaction}.pt")
         export_tace(converted, path)
         reloaded = load_tace(path, device="cpu").eval()
         assert reloaded.readout_fn.model_config["atomic_basis"]["type"] == [
-            "o2_cgtp",
-            "o2_cgtp",
+            interaction,
+            interaction,
         ]
         for model in (converted, restored, reloaded):
             output = model({key: value.clone() for key, value in data.items()})
@@ -3208,12 +3228,14 @@ def test_o2_cgtp_model_matches_energy_forces_stress_and_training(
         path = tmp_path / "cli.pt"
         export_tace(reference, str(path))
         source_bytes = path.read_bytes()
-        for kind in ("o2_cgtp", "cgtp"):
+        for kind in (interaction, "cgtp"):
             monkeypatch.setattr(
                 sys,
                 "argv",
                 [
                     "tace-convert-cgtp",
+                    "--implementation",
+                    implementation if kind == interaction else "auto",
                     "-m",
                     str(path),
                     "--dtype",

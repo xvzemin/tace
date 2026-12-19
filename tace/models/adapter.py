@@ -430,6 +430,7 @@ class TensorModel(torch.nn.Module):
             node_fidelity=node_fidelity,
             num_atoms_arange=num_atoms_arange,
             node_type=data["node_type"],
+            edge_derivatives=not self.lmp and "edge_vector" in requires_grad_p_list,
         )
 
     def get_fidelity_idx(self) -> int:

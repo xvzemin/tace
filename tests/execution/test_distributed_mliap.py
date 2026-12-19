@@ -140,31 +140,19 @@ def test_rank_local_preserves_custom_call_boundaries(monkeypatch, customize):
             assert rep.interactions[1] is layer
 
 
-@pytest.mark.parametrize("basis", ["uv_magnetic", "wigner6j"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_rank_local_keeps_magnetic_interactions_even_with_eager_provider(
-    basis, device, monkeypatch
+    device, monkeypatch
 ):
     from tace.execution.planner import plan
-    from tace.models.spherical.mtace import (
-        O2MagneticInteraction,
-        O3MagneticWigner6jInteraction,
-    )
-    from tests.execution.test_interaction_schedule import _wigner6j_model
+    from tace.models.spherical.mtace import O2MagneticInteraction
     from tests.execution.test_tace_plan import physics_model
 
     if device == "cuda" and (not torch.cuda.is_available() or torch.version.hip):
         pytest.skip("eager magnetic regional kernels require NVIDIA CUDA")
     monkeypatch.setenv("TACE_USE_EQX", "0")
     monkeypatch.setenv("TACE_MEMORY_FIRST", "1")
-    if basis == "wigner6j":
-        model, expected = _wigner6j_model(), O3MagneticWigner6jInteraction
-    else:
-        model, expected = (
-            physics_model("noncollinear_magnetic_forces"),
-            O2MagneticInteraction,
-        )
-    model = model.float().to(device).eval()
+    model = physics_model("noncollinear_magnetic_forces").float().to(device).eval()
     rep = model.readout_fn.representation
     backend = "torch" if device == "cpu" else "cuda"
     report = plan(model, task="inference", backend=backend, regional_only=True)
@@ -174,7 +162,7 @@ def test_rank_local_keeps_magnetic_interactions_even_with_eager_provider(
         if r.path.startswith("interactions.") and r.path.count(".") == 1
     ]
     assert len(interactions) == len(rep.interactions) and all(
-        type(i) is expected for i in rep.interactions
+        type(i) is O2MagneticInteraction for i in rep.interactions
     )
     if device == "cuda":
         # This contrast is important: these are real full-graph providers,

@@ -31,8 +31,6 @@ the lattice stays fixed. With SOC, that rotation can change the energy.
          cd examples/train/mTACE
          tace-train -cn soc_o2_mtace.yaml
 
-      Use ``soc_w6j_mtace.yaml`` for the Wigner-6j interaction instead.
-
 Keep the `magnetic YAMLs <https://github.com/xvzemin/tace/tree/main/examples/train/mTACE>`__
 and their sibling ``TACE`` directory together. The run writes
 ``checkpoints_epoch/last.ckpt``; use :ref:`magnetic-relaxation` to pass magnetic

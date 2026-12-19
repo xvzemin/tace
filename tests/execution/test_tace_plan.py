@@ -701,20 +701,12 @@ def test_hip_pair_provider_is_host_owned_and_device_guarded(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA magnetic contractions")
-@pytest.mark.parametrize("basis", ["uv_o2_mag", "w6j_mag"])
-def test_magnetic_zero_spin_and_periodic_self_images(
-    basis, monkeypatch, double_precision
-):
+def test_magnetic_zero_spin_and_periodic_self_images(monkeypatch, double_precision):
     from tace.execution.planner import optimize_model as optimize
-    from tests.execution.test_interaction_schedule import _wigner6j_model
 
     monkeypatch.setenv("TACE_USE_EQX", "0")
     prop = "noncollinear_magnetic_forces"
-    model = (
-        (_wigner6j_model() if basis == "w6j_mag" else physics_model(prop))
-        .cuda()
-        .train()
-    )
+    model = physics_model(prop).cuda().train()
     prepared = optimize(model, regional_only=True, backend="cuda")
     data = graph("cuda")
     data["node_type"].zero_()

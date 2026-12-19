@@ -25,8 +25,10 @@ from .fused import (
 )
 from .nonlinear import get_nonlinear_layer
 from .o2 import UvO2TensorProductConv
+from .paths import generate_paths
 from .residual import get_resnet_layer
 from .scatter_norm import CutoffScatterNorm, get_scatter_norm_layer
+from .wigner6j import Wigner6jConv
 
 
 class O3CgtpInteraction(Interaction):
@@ -339,7 +341,6 @@ class O3CgtpInteraction(Interaction):
         magnetic_edge_attrs: Union[torch.Tensor, None],
         batch: torch.Tensor,
         graph: Graph,
-        magnetic_node_attrs: torch.Tensor | None = None,
         message_cutoff: torch.Tensor | None = None,
         element: tuple[torch.Tensor, torch.Tensor | None] | None = None,
         edge_pairs=None,
@@ -411,8 +412,6 @@ class O3CgtpInteraction(Interaction):
         message_inputs = {}
         if luna_graph is not None:
             message_inputs["luna_graph"] = luna_graph
-        if magnetic_node_attrs is not None:
-            message_inputs["magnetic_node_attrs"] = magnetic_node_attrs
         if element is not None:
             message_inputs["element"] = element
         if message_cutoff is None:
@@ -473,6 +472,18 @@ class O3CgtpInteraction(Interaction):
 
         sc = resBB if resBB is not None else resAB
         return m_i, self.truncate_ghosts(sc, nlocal)
+
+
+class O3Wigner6jInteraction(O3CgtpInteraction):
+    """Factor CGTP into source and target node products with Wigner-6j recoupling."""
+
+    def _build_rejector(self):
+        instructions, output = generate_paths(
+            self.irreps_conv_out, self.irreps_conv_in, self.irreps_sh, l1l2=self.l1l2
+        )
+        return Wigner6jConv(
+            self.irreps_conv_in, output, self.irreps_sh.lmax, instructions
+        )
 
 
 class O3IctdInteraction(O3CgtpInteraction):
@@ -803,18 +814,18 @@ class UuO2Interaction(O3CgtpInteraction):
         )
 
 
-from .mtace import O2MagneticInteraction, O3MagneticWigner6jInteraction
+from .mtace import O2MagneticInteraction
 from .tece_oam_rra import UvSO2Interaction
 
 INTERACTION: Dict[str, type[Interaction]] = {
     "cgtp": O3CgtpInteraction,
+    "w6j_cgtp": O3Wigner6jInteraction,
     "co3": O3IctdInteraction,
     "o2_cgtp": O2CgtpInteraction,
     "so2": UvSO2Interaction,
     "uv_o2": UvO2Interaction,
     "uu_o2": UuO2Interaction,
     "uv_o2_mag": O2MagneticInteraction,
-    "w6j_mag": O3MagneticWigner6jInteraction,
 }
 
 interaction_aliases = {

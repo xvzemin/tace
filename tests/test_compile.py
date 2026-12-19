@@ -2244,8 +2244,8 @@ def test_trace_to_fx_removes_full_dynamic_slice_scatter():
     torch.testing.assert_close(traced(x, value), _slice_update(x, value))
 
 
-@pytest.mark.parametrize("atomic_basis_type", ["uv_o2_mag", "w6j_mag"])
-def test_aoti_keeps_magnetic_embedding_without_magnetic_force_target(atomic_basis_type):
+def test_aoti_keeps_magnetic_embedding_without_magnetic_force_target():
+    atomic_basis_type = "uv_o2_mag"
     model = CompileTensorModel(_MagneticEmbeddingReadout(atomic_basis_type)).eval()
     sample = _magnetic_embedding_sample()
 

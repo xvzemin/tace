@@ -24,14 +24,18 @@ In ``SphericalTACE``, ``model.config.atomic_basis.type`` selects how to
 evaluate the same Clebsch–Gordan couplings: ``cgtp`` uses
 :doc:`/equivariantx/api/o3`, ``o2_cgtp`` uses :doc:`/equivariantx/api/o2`
 in a bond-aligned frame, and ``co3`` uses :doc:`/equivariantx/api/co3`.
-The rest of the spherical model need not change. To switch these equivalent
-implementations use ``tace-convert-cgtp``. To convert the **whole** model,
+``w6j_cgtp`` uses the regular solid harmonic addition theorem and Wigner-6j
+recoupling. It contracts the source features before aggregation and the
+target harmonics afterwards. A path of edge degree :math:`\ell` uses
+:math:`w_{ij}/r_{ij}^{\ell}` as its scalar edge weight. Both spherical and
+Cartesian models retain the original paths, weights and output ordering.
+To switch these equivalent implementations use ``tace-convert-cgtp``. To convert the **whole** model,
 use :doc:`/guide/conversion`.
 
 ``uv_o2`` and ``uu_o2`` instead select local :math:`O(2)` linear
 interactions; they are not general replacements that preserve the weights of
-a CGTP layer. ``so2`` is the TECE-RRA interaction. For ``uv_o2_mag`` or
-``w6j_mag`` see :doc:`/guide/mTACE`. ``atomic_basis.bias`` controls optional
+a CGTP layer. ``so2`` is the TECE-RRA interaction. For ``uv_o2_mag``
+see :doc:`/guide/mTACE`. ``atomic_basis.bias`` controls optional
 scalar biases; ``radial_basis.bias`` is independent.
 
 For ``uv_o2``, set ``radial_basis.apply_cutoff: false``. The envelope multiplies
@@ -76,6 +80,9 @@ Operator API
 ------------
 
 .. autoclass:: tace.models.spherical.inter.O3CgtpInteraction
+   :no-members:
+
+.. autoclass:: tace.models.spherical.inter.O3Wigner6jInteraction
    :no-members:
 
 .. autoclass:: tace.models.spherical.inter.O2CgtpInteraction

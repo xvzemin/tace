@@ -64,129 +64,6 @@ def _model_config() -> dict:
     return config
 
 
-@pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
-def test_magnetic_wigner6j_model(mlp_type, monkeypatch, double_precision):
-    config = _model_config()
-    config.update(num_layers=2, parity=True, mlp_type=mlp_type)
-    config["statistics"][0].update(
-        atomic_numbers=[1, 8], atomic_energy={1: 0.0, 8: 0.0}
-    )
-    config["target_property"] = ["energy", "forces", "noncollinear_magnetic_forces"]
-    config["fidelity"][0]["magnetic_scale"] = 2.0
-    config["atomic_basis"]["type"] = "w6j_mag"
-    config["angular_basis"]["magnetic_Lmax"] = 1
-    config["radial_basis"]["apply_cutoff"] = False
-    config["edge_embedding"]["type"] = "linear"
-    config["edge_update"]["type"] = "element2"
-    model = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
-    representation = model.readout_fn.representation
-    for spatial in representation.edge_updates:
-        assert isinstance(spatial, EDGE_UPDATE["element2"])
-    data = {
-        "positions": torch.tensor(
-            [[0.0, 0.0, 0.0], [1.0, 0.2, 0.1], [-0.3, 1.1, 0.4]], device=DEVICE
-        ),
-        "node_type": torch.tensor([0, 1, 0], device=DEVICE),
-        "edge_index": torch.tensor(
-            [[0, 1, 0, 2, 1, 2], [1, 0, 2, 0, 2, 1]], device=DEVICE
-        ),
-        "edge_shifts": torch.zeros(6, 3, device=DEVICE),
-        "lattice": torch.eye(3, device=DEVICE).unsqueeze(0) * 10,
-        "batch": torch.zeros(3, dtype=torch.long, device=DEVICE),
-        "ptr": torch.tensor([0, 3], device=DEVICE),
-        "initial_noncollinear_magmoms": torch.randn(3, 3, device=DEVICE) / 2,
-    }
-    properties = config["target_property"]
-    radial, _, _ = representation.magnetic_basis(
-        data["initial_noncollinear_magmoms"],
-        data["node_type"],
-        data["edge_index"],
-        data["batch"],
-        compute_edge=False,
-    )
-    node_inputs, edge_weights, hooks = [], [], []
-    for interaction in representation.interactions:
-        hooks.append(
-            interaction.magnetic_edge_info.register_forward_pre_hook(
-                lambda module, args: node_inputs.append(args[0])
-            )
-        )
-        hooks.append(
-            interaction.rejector.register_forward_pre_hook(
-                lambda module, args: edge_weights.append(args[4])
-            )
-        )
-    model(dict(data))
-    for hook in hooks:
-        hook.remove()
-    source = data["edge_index"][0]
-    for interaction, features, weights in zip(
-        representation.interactions, node_inputs, edge_weights, strict=True
-    ):
-        torch.testing.assert_close(features, radial)
-        torch.testing.assert_close(
-            weights, interaction.magnetic_edge_info(radial[source])
-        )
-        # Outgoing edges with different targets use the same source weights.
-        torch.testing.assert_close(weights[0], weights[2])
-        gradients = torch.autograd.grad(weights[0].sum(), features)[0]
-        assert gradients[1:].count_nonzero() == 0
-        assert gradients[0].count_nonzero() > 0
-    with monkeypatch.context() as patch:
-        for interaction in representation.interactions:
-            tp = interaction.rejector.eqx_tp
-            patch.setattr(
-                tp,
-                "forward",
-                lambda *args, reference=tp.forward_reference, **kwargs: reference(
-                    *args
-                ),
-            )
-        expected = model(dict(data))
-        expected_grad = torch.autograd.grad(
-            sum(expected[name].square().sum() for name in properties),
-            tuple(model.parameters()),
-            allow_unused=True,
-        )
-    for enabled in ("0", "1"):
-        monkeypatch.setenv("TACE_USE_EQX", enabled)
-        actual = model(dict(data))
-        for name in properties:
-            torch.testing.assert_close(
-                actual[name], expected[name], atol=1e-10, rtol=1e-10
-            )
-        actual_grad = torch.autograd.grad(
-            sum(actual[name].square().sum() for name in properties),
-            tuple(model.parameters()),
-            allow_unused=True,
-        )
-        for a, b in zip(actual_grad, expected_grad):
-            if b is None:
-                assert a is None
-            else:
-                torch.testing.assert_close(a, b, atol=1e-9, rtol=1e-9)
-    # An axial magnetic moment is unchanged by spatial inversion.
-    baseline = model(dict(data))["energy"]
-    for rotation, reverse_time in (
-        (o3.rand_matrix().to(DEVICE), False),
-        (-torch.eye(3, device=DEVICE), False),
-        (torch.eye(3, device=DEVICE), True),
-    ):
-        transformed = dict(data)
-        transformed["positions"] = data["positions"] @ rotation.T
-        transformed["initial_noncollinear_magmoms"] = (
-            data["initial_noncollinear_magmoms"]
-            @ rotation.T
-            * rotation.det()
-            * (-1 if reverse_time else 1)
-        )
-        if reverse_time and not supports_time_reversal():
-            continue
-        torch.testing.assert_close(
-            model(transformed)["energy"], baseline, atol=1e-10, rtol=1e-10
-        )
-
-
 def _time_parities(irreps: o3.Irreps) -> list[int]:
     return [getattr(ir, "t", 1) for _, ir in irreps]
 
@@ -339,9 +216,12 @@ def test_parity_selects_natural_or_complete_magnetic_paths():
     natural_representation = natural_model.representation
     natural_basis = natural_representation.magnetic_basis.angular_basis
     assert natural_basis.irreps_in[0].ir.p == -1
-    assert natural_basis.irreps_out == natural_representation.magnetic_node_irreps_out
+    assert (
+        natural_basis.irreps_out
+        == natural_representation.magnetic_basis.magnetic_node_irreps_out
+    )
     for irreps in (
-        natural_representation.magnetic_node_irreps_out,
+        natural_representation.magnetic_basis.magnetic_node_irreps_out,
         natural_representation.magnetic_edge_irreps_out,
         natural_representation.interactions[0].irreps_out,
         natural_representation.products[0].irreps_out,
@@ -353,13 +233,16 @@ def test_parity_selects_natural_or_complete_magnetic_paths():
     complete_representation = complete_model.representation
     complete_basis = complete_representation.magnetic_basis.angular_basis
     assert complete_basis.irreps_in[0].ir.p == 1
-    assert complete_basis.irreps_out == complete_representation.magnetic_node_irreps_out
+    assert (
+        complete_basis.irreps_out
+        == complete_representation.magnetic_basis.magnetic_node_irreps_out
+    )
     assert _time_parities(natural_basis.irreps_out) == _time_parities(
         complete_basis.irreps_out
     )
     assert any(
         ir.p != (-1) ** ir.l
-        for _, ir in complete_representation.magnetic_node_irreps_out
+        for _, ir in complete_representation.magnetic_basis.magnetic_node_irreps_out
     )
     if complete_representation.magnetic_edge_irreps_out is not None:
         assert any(
@@ -484,7 +367,7 @@ def test_time_reversal_model_uses_default_eqx(monkeypatch):
     for name in ("TACE_USE_CUE", "TACE_USE_OEQ", "TACE_USE_EQX"):
         monkeypatch.delenv(name, raising=False)
     config = _model_config()
-    config["atomic_basis"]["type"] = "w6j_mag"
+    config["atomic_basis"]["type"] = "uv_o2_mag"
     config["angular_basis"]["magnetic_Lmax"] = 1
     config["fidelity"][0]["magnetic_scale"] = 2.0
     config["product_basis"]["correlation"] = 3

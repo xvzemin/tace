@@ -11,7 +11,12 @@ from e3nn import o3
 
 from equivariantx import co3, o2
 from equivariantx.nn import indexed_rows
-from equivariantx.o3 import SphericalHarmonics, harmonic_irreps, spherical_harmonics
+from equivariantx.o3 import (
+    RegularSolidHarmonics,
+    SphericalHarmonics,
+    harmonic_irreps,
+    spherical_harmonics,
+)
 from equivariantx.utils import EdgePairs
 
 from ...utils.env import (
@@ -40,15 +45,17 @@ from .inter import (
     O2CgtpInteraction,
     O3CgtpInteraction,
     O3IctdInteraction,
+    O3Wigner6jInteraction,
     UuO2Interaction,
     UvO2Interaction,
 )
-from .mtace import MagneticBasis, O2MagneticInteraction, O3MagneticWigner6jInteraction
+from .mtace import MagneticBasis, O2MagneticInteraction
 from .node import NODE_EMBEDDING
 from .prod import PRODUCT, FullyConnectedSymmetricContraction, PathProduct
 from .residual import get_resnet_layer
 from .scatter_norm import CutoffScatterNorm
 from .tece_oam_rra import BilinearACE, BilinearMoEACE, UvSO2Interaction
+from .wigner6j import solid_geometry
 
 
 class NodeRepresentation(torch.nn.Module):
@@ -148,13 +155,14 @@ class NodeRepresentation(torch.nn.Module):
             raise ValueError(
                 "Shared product weights require the TECE-OAM-RRA-1.0 architecture."
             )
-        equivalent_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
+        streaming_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
+        equivalent_cgtp = (*streaming_cgtp, O3Wigner6jInteraction)
         self.attenuation = attenuation
         if self.attenuation is not None:
             for layer, cls in enumerate(interaction_classes):
                 if cls not in equivalent_cgtp:
                     raise ValueError(
-                        "Attenuation requires cgtp, co3 or o2_cgtp; "
+                        "Attenuation requires cgtp, co3, o2_cgtp or w6j_cgtp; "
                         f"layer {layer + 1} uses {atomic_basis['type'][layer]!r}."
                     )
         if widths is not None and any(
@@ -162,11 +170,11 @@ class NodeRepresentation(torch.nn.Module):
         ):
             raise ValueError(
                 f"{radial_basis['radial_basis']} requires harmonic-degree paths: "
-                "use cgtp, co3 or o2_cgtp."
+                "use cgtp, co3, o2_cgtp or w6j_cgtp."
             )
         weighted_interactions = (*equivalent_cgtp, UvO2Interaction, UuO2Interaction)
         self.indexed_element_layers = tuple(
-            cls in equivalent_cgtp for cls in interaction_classes
+            cls in streaming_cgtp for cls in interaction_classes
         )
         self.first_indexed_layer = next(
             (i for i, indexed in enumerate(self.indexed_element_layers) if indexed),
@@ -197,7 +205,10 @@ class NodeRepresentation(torch.nn.Module):
             for interaction_cls in interaction_classes
         )
         self.use_o3_angular_basis = any(
-            not issubclass(interaction_cls, (O2CgtpInteraction, O3IctdInteraction))
+            not issubclass(
+                interaction_cls,
+                (O2CgtpInteraction, O3IctdInteraction, O3Wigner6jInteraction),
+            )
             and interaction_cls not in (UvO2Interaction, UuO2Interaction)
             for interaction_cls in interaction_classes
         )
@@ -211,26 +222,15 @@ class NodeRepresentation(torch.nn.Module):
         self._can_skip_wigner = not uses_so2_interaction and not any(
             issubclass(cls, UvO2Interaction) for cls in interaction_classes
         )
-        uses_o2_magnetic_interaction = any(
+        self.use_magnetic_interaction = any(
             issubclass(interaction_cls, O2MagneticInteraction)
             for interaction_cls in interaction_classes
         )
-        self.use_magnetic_wigner6j = any(
-            issubclass(interaction_cls, O3MagneticWigner6jInteraction)
-            for interaction_cls in interaction_classes
-        )
-        self.use_magnetic_interaction = (
-            uses_o2_magnetic_interaction or self.use_magnetic_wigner6j
-        )
-        if self.use_magnetic_wigner6j and not angular_basis["use_spin_orbit_coupling"]:
-            raise ValueError("w6j_mag requires use_spin_orbit_coupling=True.")
         self.use_time_reversal = (
             self.use_magnetic_interaction
             and not uses_so2_interaction
             and supports_time_reversal()
         )
-        self.use_magnetic_edge_attrs = uses_o2_magnetic_interaction
-        self.magnetic_node_irreps_out = None
         self.magnetic_edge_irreps_out = None
         if self.use_magnetic_interaction:
             self.magnetic_basis = MagneticBasis(
@@ -243,7 +243,6 @@ class NodeRepresentation(torch.nn.Module):
                 parity=parity,
                 path_irreps=path_irreps,
             )
-            self.magnetic_node_irreps_out = self.magnetic_basis.magnetic_node_irreps_out
             self.magnetic_edge_irreps_out = self.magnetic_basis.magnetic_edge_irreps_out
 
         # === angular basis ===
@@ -253,7 +252,7 @@ class NodeRepresentation(torch.nn.Module):
             raise ValueError("Mixing o2_cgtp with legacy so2 requires mmax == lmax.")
         if self.use_local_frame:
             wigner_lmax = max(Lmax, lmax)
-            if uses_o2_magnetic_interaction:
+            if self.use_magnetic_interaction:
                 wigner_lmax = max(wigner_lmax, self.magnetic_edge_irreps_out.lmax)
             self.o2_angular_basis = o2.WignerD(
                 wigner_lmax if uses_o2_cgtp_interaction else mmax,
@@ -272,6 +271,13 @@ class NodeRepresentation(torch.nn.Module):
             if self.use_o3_angular_basis
             else None
         )
+        self.solid_harmonics = (
+            RegularSolidHarmonics(
+                harmonic_irreps(lmax), "component", backend=eqx_backend("conv")
+            )
+            if O3Wigner6jInteraction in interaction_classes
+            else None
+        )
         self.co3_angular_basis = (
             co3.CartesianHarmonics(
                 harmonic_irreps(lmax, p=-1),
@@ -286,6 +292,7 @@ class NodeRepresentation(torch.nn.Module):
             self.o2_angular_basis,
             self.o3_angular_basis,
             self.co3_angular_basis,
+            self.solid_harmonics,
         ):
             if angular_basis is not None:
                 angular_basis.geometry_precision = True
@@ -355,7 +362,6 @@ class NodeRepresentation(torch.nn.Module):
             "scalar_act": atomic_basis["scalar_act"],
             "tensor_act": atomic_basis["tensor_act"],
             "magnetic_edge_irreps": self.magnetic_edge_irreps_out,
-            "magnetic_node_irreps": self.magnetic_node_irreps_out,
         }
 
         self.interactions = torch.nn.ModuleList()
@@ -567,6 +573,11 @@ class NodeRepresentation(torch.nn.Module):
             if getattr(self, "use_o3_angular_basis", True)
             else graph.edge_vector.new_empty((graph.edge_vector.size(0), 0))
         )
+        solids = (
+            solid_geometry(data, graph, self.solid_harmonics)
+            if self.solid_harmonics is not None
+            else None
+        )
         cartesian_edge_attrs = (
             self.co3_angular_basis(
                 graph.edge_vector / graph.edge_length.clamp_min(1e-12)
@@ -613,31 +624,23 @@ class NodeRepresentation(torch.nn.Module):
         initial_noncollinear_magmoms = data.get("initial_noncollinear_magmoms")
         magnetic_radial_basis = None
         magnetic_node_info = None
-        magnetic_node_attrs = None
         magnetic_edge_attrs = None
         if self.use_magnetic_interaction:
             if initial_noncollinear_magmoms is None:
                 raise ValueError(
                     "A magnetic model requires initial_noncollinear_magmoms"
                 )
-            (
-                magnetic_radial_basis,
-                magnetic_node_attrs,
-                magnetic_edge_attrs,
-            ) = self.magnetic_basis(
+            magnetic_radial_basis, _, magnetic_edge_attrs = self.magnetic_basis(
                 initial_noncollinear_magmoms,
                 node_type,
                 data["edge_index"],
                 node_fidelity=(
                     graph.node_fidelity[:1] if graph.lmp else graph.node_fidelity
                 ),
-                compute_edge=getattr(self, "use_magnetic_edge_attrs", True),
             )
             magnetic_radial_basis = magnetic_radial_basis.to(self.model_dtype)
             magnetic_node_info = (magnetic_radial_basis, magnetic_radial_basis)
-            magnetic_node_attrs = magnetic_node_attrs.to(self.model_dtype)
-            if magnetic_edge_attrs is not None:
-                magnetic_edge_attrs = magnetic_edge_attrs.to(self.model_dtype)
+            magnetic_edge_attrs = magnetic_edge_attrs.to(self.model_dtype)
 
         # === node initialize ===
         node_feats = self.node_embedding(node_type)
@@ -714,8 +717,6 @@ class NodeRepresentation(torch.nn.Module):
                 interaction_inputs["luna_graph"] = luna_graph
             if pairs is not None:
                 interaction_inputs["edge_pairs"] = pairs
-            if isinstance(inter, O3MagneticWigner6jInteraction):
-                interaction_inputs["magnetic_node_attrs"] = magnetic_node_attrs
             if isinstance(self.edge_embedding, ElementEdgeEmbedding):
                 interaction_inputs["element"] = (
                     self.edge_embedding.layer_weights(idx),
@@ -729,7 +730,9 @@ class NodeRepresentation(torch.nn.Module):
                 local_node_type,
                 edge_radial_basis,
                 this_edge_feats,
-                cartesian_edge_attrs
+                solids
+                if isinstance(inter, O3Wigner6jInteraction)
+                else cartesian_edge_attrs
                 if isinstance(inter, O3IctdInteraction)
                 else edge_attrs,
                 data["edge_index"],

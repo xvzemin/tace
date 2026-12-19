@@ -219,7 +219,6 @@ def log_training_backend(model, trainer):
         return
     from ..fusion.interactions import host_interaction_provider
     from ..fusion.products import host_product_provider
-    from ..fusion.wigner6j import host_wigner6j_provider
 
     for kind, provider in (
         ("interactions", host_interaction_provider),
@@ -228,8 +227,6 @@ def log_training_backend(model, trainer):
         layers = []
         for layer in getattr(rep, kind, ()):
             name = provider(layer)
-            if kind == "interactions" and not name:
-                name = host_wigner6j_provider(layer)
             layers.append(name or type(layer).__name__)
         if layers:
             logging.debug("Host %s by layer: %s", kind, ", ".join(layers))

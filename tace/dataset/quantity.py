@@ -889,7 +889,7 @@ def interaction_inputs(atomic_basis: Dict) -> List[str]:
     types = atomic_basis.get("type", ())
     if isinstance(types, str):
         types = [types]
-    if any(name in ("uv_o2_mag", "w6j_mag") for name in types):
+    if "uv_o2_mag" in types:
         return ["initial_noncollinear_magmoms"]
     return []
 

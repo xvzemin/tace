@@ -18,10 +18,7 @@ from tace.models.spherical.inter import (
     UuO2Interaction,
     UvO2Interaction,
 )
-from tace.models.spherical.mtace import (
-    O2MagneticInteraction,
-    O3MagneticWigner6jInteraction,
-)
+from tace.models.spherical.mtace import O2MagneticInteraction
 from tace.models.spherical.prod import (
     FullyConnectedAsymmetricContraction,
     FullyConnectedSymmetricContraction,
@@ -166,7 +163,6 @@ def block_rules(model, *, backend, task, automatic=False, rank_local=False):
     )
     from .magnetic import magnetic_rule
     from .rotary.regional import rotary_rule
-    from .wigner6j import host_wigner6j_provider, wigner6j_rule
 
     rep = model.readout_fn.representation
     canonical = not rank_local and canonical_geometry(rep)
@@ -202,11 +198,6 @@ def block_rules(model, *, backend, task, automatic=False, rank_local=False):
     # More specific host types precede their base classes.
     return (
         bind(
-            BlockRule(
-                (O3MagneticWigner6jInteraction,),
-                wigner6j_rule,
-                provider=host_wigner6j_provider,
-            ),
             BlockRule(
                 (O2MagneticInteraction,),
                 partial(magnetic_rule, automatic=automatic),

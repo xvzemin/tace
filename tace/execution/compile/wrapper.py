@@ -360,6 +360,7 @@ class FlatTorchModel(torch.nn.Module):
             node_fidelity=node_fidelity,
             num_atoms_arange=num_atoms_arange,
             node_type=data["node_type"],
+            edge_derivatives=edge_derivatives,
         )
 
     def _first_derivatives(

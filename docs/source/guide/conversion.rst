@@ -65,5 +65,12 @@ Displace one atom so the force comparison is not just between symmetry zeros.
 
 Expect agreement within floating-point tolerance, not bitwise identity.
 ``tace-convert-cgtp`` only replaces the convolution implementation; it does
-not convert the model's tensor representation. For the distinction, see
-:doc:`/model/representations`.
+not convert the model's tensor representation. For example, to switch to
+node-based solid harmonic convolution and back:
+
+.. code-block:: bash
+
+   tace-convert-cgtp -m model.pt --implementation w6j_cgtp
+   tace-convert-cgtp -m model-converted.pt --implementation o3
+
+For the distinction, see :doc:`/model/representations`.

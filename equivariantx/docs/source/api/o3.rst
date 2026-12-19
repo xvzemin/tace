@@ -119,6 +119,9 @@ Convolutions
 .. autoclass:: equivariantx.o3.MatrixTensorProductConv
    :members: forward
 
+.. autoclass:: equivariantx.o3.SolidHarmonicConv
+   :members: forward
+
 .. autoclass:: equivariantx.o3.Wigner6jTensorProductConv
    :members: forward
 

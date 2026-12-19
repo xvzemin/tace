@@ -38,7 +38,6 @@ _KERNEL_MODULES = frozenset(
         "cartesian",
         "local",
         "magnetic",
-        "wigner6j",
         "rotary.regional",
     )
 )

@@ -717,18 +717,19 @@ def load_tace(
 
 
 def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorModel:
-    """Copy a model with an equivalent spherical, aligned-frame, or Cartesian CGTP.
+    """Copy a model with an equivalent CGTP implementation.
 
     Parameters
     ----------
     model : TensorModel
         Eager TACE model, for example returned by ``load_tace``.
-    implementation : {"auto", "o2", "o3", "co3"}, optional
+    implementation : {"auto", "o2", "o3", "co3", "w6j", "w6j_cgtp"}, optional
         By default, switch spherical interactions to aligned-frame ones and
         other CGTP implementations to spherical ones. Select ``"o2"`` or
         ``"o3"`` to convert all CGTP
         interactions to aligned-frame or spherical tensor products. Select
         ``"co3"`` for Cartesian ICTD contractions with spherical products.
+        ``"w6j"`` or ``"w6j_cgtp"`` selects solid-harmonic node recoupling.
 
     Returns
     -------
@@ -738,7 +739,7 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
 
     Notes
     -----
-    Only ``cgtp``, ``o2_cgtp``, and ``co3`` interactions are converted. Their paths,
+    Only ``cgtp``, ``w6j_cgtp``, ``o2_cgtp``, and ``co3`` interactions are converted. Their paths,
     weights, and normalization are identical; outputs and derivatives agree
     up to floating-point roundoff. Other interaction types are unchanged.
     Recreate any optimizer for the returned model before further training.
@@ -747,10 +748,18 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
         O2CgtpInteraction,
         O3CgtpInteraction,
         O3IctdInteraction,
+        O3Wigner6jInteraction,
     )
 
-    if implementation not in ("auto", "o2", "o3", "co3"):
-        raise ValueError("implementation must be 'auto', 'o2', 'o3' or 'co3'.")
+    kinds = {
+        "o2": "o2_cgtp",
+        "o3": "cgtp",
+        "co3": "co3",
+        "w6j": "w6j_cgtp",
+        "w6j_cgtp": "w6j_cgtp",
+    }
+    if implementation != "auto" and implementation not in kinds:
+        raise ValueError("Unknown CGTP implementation: " + str(implementation))
     if not isinstance(model, TensorModel):
         raise TypeError(
             "Conversion requires an eager TensorModel; use load_tace first."
@@ -767,21 +776,20 @@ def convert_cgtp(model: TensorModel, implementation: str = "auto") -> TensorMode
             O3CgtpInteraction,
             O2CgtpInteraction,
             O3IctdInteraction,
+            O3Wigner6jInteraction,
         )
     ]
     if not selected:
         raise ValueError(
-            "The model has no cgtp, o2_cgtp or co3 interactions to convert."
+            "The model has no cgtp, w6j_cgtp, o2_cgtp or co3 interactions to convert."
         )
     for index in selected:
-        to_o2 = (
-            type(interactions[index]) is O3CgtpInteraction
-            if implementation == "auto"
-            else implementation == "o2"
-        )
-        types[index] = (
-            "co3" if implementation == "co3" else "o2_cgtp" if to_o2 else "cgtp"
-        )
+        if implementation == "auto":
+            types[index] = (
+                "o2_cgtp" if type(interactions[index]) is O3CgtpInteraction else "cgtp"
+            )
+        else:
+            types[index] = kinds[implementation]
     config["atomic_basis"]["type"] = types
     config["target_property"] = model.get_target_property()
     config["embedding_property"] = model.get_embedding_property()

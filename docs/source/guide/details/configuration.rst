@@ -73,8 +73,8 @@ highlighted values. The angular cutoff ``mmax: 3`` is unchanged.
 The merge order is ``tace.yaml``, then ``o3.yaml``, then
 ``o2_uv.yaml``. The magnetic examples in ``examples/train/mTACE`` follow
 the same pattern: ``soc_o2_mtace.yaml`` inherits ``../TACE/tace.yaml`` and supplies
-the shared magnetic settings. ``nosoc_o2_mtace.yaml`` and
-``soc_w6j_mtace.yaml`` inherit it and override the non-SOC or interaction settings.
+the shared magnetic settings. ``nosoc_o2_mtace.yaml`` inherits these settings
+and disables spin–orbit coupling.
 
 Keep the referenced files and their relative locations when copying an example.
 These paths locate configuration files; they do not change dataset paths stored

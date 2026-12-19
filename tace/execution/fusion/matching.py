@@ -217,7 +217,6 @@ def native_spherical_message(layer, *, host_type=None):
         inter.UuO2Interaction: fused.UuO2TensorProductConv,
         inter.UvO2Interaction: o2.UvO2TensorProductConv,
         mtace.O2MagneticInteraction: mtace.MagneticUvO2TensorProductConv,
-        mtace.O3MagneticWigner6jInteraction: fused.Wigner6jTensorProductConv,
         rotary.UvSO2Interaction: rotary.Convolution,
     }
     return convolutions.get(host_type or type(layer)) is type(layer.rejector)

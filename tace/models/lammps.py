@@ -138,3 +138,4 @@ class Graph(NamedTuple):
     node_fidelity: torch.Tensor
     num_atoms_arange: torch.Tensor
     node_type: Union[torch.Tensor, None] = None
+    edge_derivatives: bool = False

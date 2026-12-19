@@ -38,8 +38,11 @@ from .symmetric_contraction import (
     UuuFullyConnectedSymmetricContraction,
     UuuSymmetricContraction,
 )
-from .wigner6j.convolution import Wigner6jTensorProductConv
-from .wigner6j.tensor_product import Wigner6jTensorProduct
+from .wigner6j import (
+    SolidHarmonicConv,
+    Wigner6jTensorProduct,
+    Wigner6jTensorProductConv,
+)
 
 __all__ = [
     "Irrep",
@@ -64,6 +67,7 @@ __all__ = [
     "wigner6j",
     "Wigner6jTensorProduct",
     "Wigner6jTensorProductConv",
+    "SolidHarmonicConv",
     "so3_generators",
     "ICTD",
     "path_matrices",

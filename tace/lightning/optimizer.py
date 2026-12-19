@@ -225,10 +225,6 @@ PARAMETER_RULES = {
     "equivariantx.o3.linear.Linear": linear_parameter_roles,
     TensorProductWeights: tensor_product_roles,
     "equivariantx.o3.tensor_product.FactorizedTensorProduct": {"weight.*": "adam"},
-    "equivariantx.o3.wigner6j.tensor_product.Wigner6jTensorProduct": {
-        "weight1.*": "adam",
-        "weight2.*": "adam",
-    },
 }
 
 ParameterRules = Mapping[

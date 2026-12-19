@@ -97,12 +97,6 @@ def _model(basis):
         from tests.execution.test_tace_plan import physics_model
 
         return physics_model("direct_hessian")
-    if basis == "w6j_mag":
-        from tests.execution.test_interaction_schedule import (
-            _wigner6j_model,
-        )
-
-        return _wigner6j_model()
     if basis == "uv_o2_mag":
         from tests.execution.test_tace_plan import physics_model
 
@@ -322,7 +316,7 @@ def test_replay_preserves_output_tree(tmp_path):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="regional AOTI needs CUDA")
 @pytest.mark.parametrize(
-    "basis", ["cgtp", "uu_o2", "rotary", "uv_o2_mag", "w6j_mag", "hip", "hip_rowwise"]
+    "basis", ["cgtp", "uu_o2", "rotary", "uv_o2_mag", "hip", "hip_rowwise"]
 )
 def test_regional_efs_package(tmp_path, monkeypatch, basis):
     for variable in ACCELERATION_ENV.values():
@@ -346,7 +340,7 @@ def test_regional_efs_package(tmp_path, monkeypatch, basis):
     tensor_model = aot.as_compile_tensor_model(prepared)
     keys = aot.graph_aoti_input_keys(tensor_model)
     properties = ("energy", "forces", "stress")
-    magnetic = basis in ("uv_o2_mag", "w6j_mag")
+    magnetic = basis == "uv_o2_mag"
     if magnetic:
         properties += ("noncollinear_magnetic_forces",)
     cases, records = _cases(), []
@@ -415,8 +409,6 @@ def test_regional_efs_package(tmp_path, monkeypatch, basis):
     print("retained EQX operators:", dict(ops), flush=True)
     if basis in ("cgtp", "hip", "hip_rowwise"):
         assert any("o3_" in op or "edge_program" in op for op in ops), ops
-    elif basis == "w6j_mag":
-        assert any("sparse_bilinear" in op or "o3_contraction" in op for op in ops), ops
     elif basis == "rotary":
         assert _has_indexed_o3(exported), ops
         assert any("tece_interaction" in op for op in ops), ops
@@ -542,7 +534,6 @@ print(json.dumps(history))
         "rotary",
         "nonlinear_ictd",
         "uv_o2_mag",
-        "w6j_mag",
         "hip",
     ],
 )
@@ -597,7 +588,7 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
     properties = ["energy", "forces", "stress"]
     loss_functions = ["mse_energy_per_atom", "mse_forces", "mse_stress"]
     weights = [1.0, 2.0, 15.0]
-    if basis in ("uv_o2_mag", "w6j_mag"):
+    if basis == "uv_o2_mag":
         properties.append("noncollinear_magnetic_forces")
         loss_functions.append("mse_noncollinear_magnetic_forces")
         weights.append(3.0)
@@ -618,7 +609,7 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
             direct_hessian=torch.einsum("gia,gjb->gijab", u, u).reshape(-1, 3, 3),
             direct_hessian_weight=ones,
         )
-    if basis in ("uv_o2_mag", "w6j_mag"):
+    if basis == "uv_o2_mag":
         _spin_inputs(batch, basis)
         batch.update(
             noncollinear_magnetic_forces=0.4 * torch.cos(pos),
@@ -675,8 +666,6 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
             assert _has_indexed_o3(exported), ops
             assert any("tece_interaction" in op for op in ops), ops
             assert any("tece_contraction" in op for op in ops), ops
-        elif basis == "w6j_mag":
-            assert ops["eqx.o3_contraction.default"], ops
         elif basis in ("cgtp", "hip"):
             assert ops["eqx.o3_pair_contraction.default"], ops
         elif basis == "uu_o2":

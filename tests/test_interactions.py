@@ -1524,7 +1524,7 @@ def test_o2_representation_uses_common_angular_coverage(Lmax, lmax, interaction)
     assert incompatible.unexpected_keys == []
 
 
-@pytest.mark.parametrize("interaction", ["uv_o2_mag_non_soc", "uv_o2_mag", "w6j_mag"])
+@pytest.mark.parametrize("interaction", ["uv_o2_mag_non_soc", "uv_o2_mag"])
 @pytest.mark.parametrize("fused", [False, True])
 def test_magnetic_degree_independent_of_node_degree(
     interaction, fused, monkeypatch, double_precision
@@ -1562,11 +1562,10 @@ def test_magnetic_degree_independent_of_node_degree(
     config["readout_emlp"]["use_one_body_magmoms"] = False
     model = TensorModel(SphericalTACE(**config)).to(DEVICE).train()
     representation = model.readout_fn.representation
-    assert representation.magnetic_node_irreps_out.lmax == 3
+    assert representation.magnetic_basis.magnetic_node_irreps_out.lmax == 3
     assert representation.irreps_outs[-1].lmax == 0
-    if interaction != "w6j_mag":
-        expected = 3 if interaction == "uv_o2_mag" else 1
-        assert representation.o2_angular_basis.lmax == expected
+    expected = 3 if interaction == "uv_o2_mag" else 1
+    assert representation.o2_angular_basis.lmax == expected
 
     data = dict(
         positions=torch.randn(3, 3, device=DEVICE),

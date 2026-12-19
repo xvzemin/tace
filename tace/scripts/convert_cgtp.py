@@ -12,7 +12,7 @@ from tace.lightning import convert_cgtp, export_tace, load_tace
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Automatically switch cgtp and o2_cgtp interactions.",
+        description="Convert equivalent CGTP interactions without retraining.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
@@ -28,6 +28,12 @@ def main():
         help="Model dtype; omitted to preserve the stored precision",
     )
     parser.add_argument("--device", default="cpu", help="Conversion device")
+    parser.add_argument(
+        "--implementation",
+        choices=["auto", "o2", "o3", "co3", "w6j", "w6j_cgtp"],
+        default="auto",
+        help="Target CGTP implementation",
+    )
     args = parser.parse_args()
 
     path = Path(args.model)
@@ -37,7 +43,7 @@ def main():
         parser.error(f"Output already exists: {output}")
 
     model = load_tace(args.model, device=args.device, dtype=args.dtype)
-    converted = convert_cgtp(model)
+    converted = convert_cgtp(model, args.implementation)
     export_tace(converted, str(output))
     print(f"Converted model saved to: {output}")
 

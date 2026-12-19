@@ -56,7 +56,12 @@ class CartesianTACE(SphericalTACE):
             and self.pair_representation.o2_angular_basis is not None
         ):
             self.pair_representation.o2_angular_basis = RotationMatrices()
-        for name in ("o2_angular_basis", "o3_angular_basis", "co3_angular_basis"):
+        for name in (
+            "o2_angular_basis",
+            "o3_angular_basis",
+            "co3_angular_basis",
+            "solid_harmonics",
+        ):
             angular_basis = getattr(representation, name, None)
             if angular_basis is not None:
                 angular_basis.geometry_precision = True
