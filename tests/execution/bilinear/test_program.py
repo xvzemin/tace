@@ -19,7 +19,7 @@ from importlib import import_module
 from tace.execution.registry import REGISTRATION_MODULES
 assert not hasattr(torch.ops.eqx_tace_product, "bilinear_ace")
 sys.modules["tace.models"] = None
-import_module("tace.execution." + REGISTRATION_MODULES["eqx_tace_product"])
+import_module(REGISTRATION_MODULES["eqx_tace_product"])
 assert torch.ops.eqx_tace_product.bilinear_ace.default._schema.name == "eqx_tace_product::bilinear_ace"
 assert not hasattr(torch.ops.tace, "bilinear_ace")
 """

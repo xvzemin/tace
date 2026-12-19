@@ -396,7 +396,6 @@ def paired_cartesian_stack(model):
         type(model) in (TensorModel, _PairedCartesianModel)
         and type(model.readout_fn) is CartesianTACE
         and type(rep) is NodeRepresentation
-        and not hasattr(rep, "degree_cutoffs")
         and not {
             "prepare_graph",
             "prepare_property_data",

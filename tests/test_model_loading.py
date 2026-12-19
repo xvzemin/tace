@@ -57,28 +57,9 @@ def assert_model_precision(model, dtype):
             assert buffer.dtype == (torch.float64 if physical else dtype)
 
 
-def test_model_config_class_names():
-    from importlib import import_module
-
-    from tace.lightning.torch_model import select_wrapper
-
-    for old, new, old_cls, new_cls in (
-        ("_e3nn", "spherical", "e3nnTACE", "SphericalTACE"),
-        ("_cart", "cartesian", "cartTACE", "CartesianTACE"),
-    ):
-        package = import_module(f"tace.models.{new}")
-        model_cls = getattr(package, new_cls)
-        for prefix in ("tace.models", f"tace.models.{old}", f"tace.models.{old}.tace"):
-            assert select_wrapper(f"{prefix}.{old_cls}") is model_cls
-    assert not any(
-        name.startswith(("tace.models._e3nn", "tace.models._cart"))
-        for name in sys.modules
-    )
-
-
 @pytest.mark.parametrize("basis", ["spherical", "cartesian"])
 @pytest.mark.parametrize("compiled", [False, True])
-def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, compiled):
+def test_model_target(tmp_path, monkeypatch, double_precision, basis, compiled):
     from tace import models
     from tace.lightning import convert_basis
 
@@ -87,45 +68,35 @@ def test_model_target_aliases(tmp_path, monkeypatch, double_precision, basis, co
         reference = convert_basis(reference)
     expected = evaluate(reference)
     cls_name = "SphericalTACE" if basis == "spherical" else "CartesianTACE"
-    old_package = "_e3nn" if basis == "spherical" else "_cart"
-    old_name = "e3nnTACE" if basis == "spherical" else "cartTACE"
     canonical = f"tace.models.{cls_name}"
     assert reference.readout_fn.model_config["_target_"] == canonical
     path = tmp_path / "model.pt"
     export_tace(reference, str(path))
     saved = torch.load(path, weights_only=False)
-    names = [f"tace.models.{old_package}.tace.{old_name}"]
     if basis == "spherical":
-        names.append(None)
+        saved["cfg"].pop("_target_")
     monkeypatch.setenv("TACE_USE_COMPILE", str(int(compiled)))
     saved["cfg"]["compile_backend"] = "aot_eager"
-    for name in names:
-        if name is None:
-            saved["cfg"].pop("_target_", None)
-        else:
-            saved["cfg"]["_target_"] = name
-        torch.save(saved, path)
-        restored = load_tace(path, device=DEVICE, dtype=torch.float64).eval()
-        assert type(restored) is (
-            models.CompileTensorModel if compiled else models.TensorModel
-        )
-        assert type(restored.readout_fn) is getattr(models, cls_name)
-        assert restored.readout_fn.compile_backend == "aot_eager"
-        assert restored.readout_fn.model_config["compile_backend"] == "aot_eager"
-        assert restored.readout_fn.model_config["_target_"] == canonical
-        assert (
-            restored.readout_fn.model_config["atomic_basis"]
-            == reference.readout_fn.model_config["atomic_basis"]
-        )
-        assert (
-            dict(restored.named_parameters()).keys()
-            == dict(reference.named_parameters()).keys()
-        )
-        actual = evaluate(restored)
-        for key in ("energy", "forces", "stress"):
-            torch.testing.assert_close(
-                actual[key], expected[key], atol=1e-10, rtol=1e-10
-            )
+    torch.save(saved, path)
+    restored = load_tace(path, device=DEVICE, dtype=torch.float64).eval()
+    assert type(restored) is (
+        models.CompileTensorModel if compiled else models.TensorModel
+    )
+    assert type(restored.readout_fn) is getattr(models, cls_name)
+    assert restored.readout_fn.compile_backend == "aot_eager"
+    assert restored.readout_fn.model_config["compile_backend"] == "aot_eager"
+    assert restored.readout_fn.model_config["_target_"] == canonical
+    assert (
+        restored.readout_fn.model_config["atomic_basis"]
+        == reference.readout_fn.model_config["atomic_basis"]
+    )
+    assert (
+        dict(restored.named_parameters()).keys()
+        == dict(reference.named_parameters()).keys()
+    )
+    actual = evaluate(restored)
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[key], expected[key], atol=1e-10, rtol=1e-10)
 
 
 @pytest.mark.parametrize(
@@ -430,31 +401,17 @@ def test_saved_model_options(precision_model, tmp_path, suffix):
     path = tmp_path / ("model" + suffix)
     save = save_checkpoint if suffix == ".ckpt" else export_tace
     cfg = precision_model.readout_fn.model_config
-    cfg["kwargs"] = {"kwargs": {"normalizer": {}}}
-    cfg["node_update"]["magnetic_type"] = "identity"
-    cfg["atomic_basis"]["num_hiden_channel"] = 4
-    cfg["product_basis"]["num_expert"] = 8
+    cfg["obsolete"] = {"key": True}
+    cfg["atomic_basis"]["obsolete"] = True
     cfg["fidelity"][1]["obsolete"] = True
-    cfg["universal_embedding"]["electric_field"] = {"normalizer": 2.5}
-    cfg["universal_embedding"]["obsolete"] = True
-    cfg["long_range"]["les"]["les_arguments"].update(remove_mean=False, obsolete=True)
     del cfg["edge_update"], cfg["target_property"], cfg["embedding_property"]
     save(precision_model, str(path))
     device = next(precision_model.parameters()).device
     loaded = load_tace(path, device=device).eval()
     restored = loaded.readout_fn.model_config
-    assert restored["node_update"] == {}
-    assert "num_hiden_channel" not in restored["atomic_basis"]
-    assert "num_expert" not in restored["product_basis"]
+    assert "obsolete" not in restored
+    assert "obsolete" not in restored["atomic_basis"]
     assert "obsolete" not in restored["fidelity"][1]
-    assert "obsolete" not in restored["universal_embedding"]
-    assert restored["universal_embedding"]["electric_field"] == {
-        "enable": False,
-        "normalizer": 2.5,
-    }
-    les = restored["long_range"]["les"]["les_arguments"]
-    assert "obsolete" not in les and les["remove_mean"] is False
-    assert "kwargs" not in restored and "normalizer" not in restored
     assert restored["edge_update"] == DEFAULT_MODEL_CONFIG["edge_update"]
     assert restored["fidelity"][1]["name"] == "second"
     data = model_batch(precision_model)
@@ -487,7 +444,7 @@ def test_expert_product_requires_saved_weights(monkeypatch, tmp_path):
     export_tace(expert, str(path))
     loaded = load_tace(path, device="cpu")
     assert type(loaded.readout_fn.representation.products[0]) is BilinearMoEACE
-    assert "_rotary" not in loaded.readout_fn.model_config
+    assert "_tece_oam_rra" not in loaded.readout_fn.model_config
 
 
 @pytest.mark.parametrize("method", ["spline", "sample"])
@@ -2080,22 +2037,6 @@ def test_spectral_radial_convolution(
         torch.testing.assert_close(run(other), ref, rtol=1e-8, atol=1e-9)
 
 
-def test_spb_legacy_spectral_cutoff(double_precision, tmp_path):
-    pytest.importorskip("physical_basis")
-    model = make_model(radial={"radial_basis": "spb", "max_eigenvalue": 36.0})
-    expected = evaluate(model)
-    model.readout_fn.model_config["radial_basis"].update(
-        radial_basis="physical_basis", max_eigenvalue=None
-    )
-    path = tmp_path / "legacy.pt"
-    export_tace(model, str(path))
-    restored = load_tace(path, device=DEVICE, dtype=torch.float64)
-    assert restored.readout_fn.representation.radial_basis.widths == (3, 2)
-    actual = evaluate(restored)
-    for key in ("energy", "forces", "stress"):
-        torch.testing.assert_close(actual[key], expected[key])
-
-
 def test_ejn_export_elements(double_precision):
     model = make_model(radial=dict(radial_basis="ejn", max_eigenvalue=40))
     basis = model.readout_fn.representation.radial_basis.radial_fn
@@ -3566,13 +3507,6 @@ def test_zbl_physical_prior_model_roundtrip(cutoff, tmp_path, double_precision):
     assert all(g.isfinite().all() for g in gradients)
     path = tmp_path / "prior.pt"
     export_tace(model.eval(), str(path))
-    if cutoff is None:
-        from tace.models.short_range import ZBL_SCREENING
-
-        saved = torch.load(path, map_location="cpu", weights_only=False)
-        zbl = saved["cfg"]["short_range"]["zbl"]
-        zbl["screening"] = list(ZBL_SCREENING[zbl.pop("type")])
-        torch.save(saved, path)
     restored = load_tace(path, device=DEVICE, dtype=torch.float64)
     torch.testing.assert_close(
         restored.readout_fn.zbl.decay_rates, head.zbl.decay_rates

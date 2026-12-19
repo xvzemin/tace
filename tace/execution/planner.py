@@ -88,9 +88,9 @@ def release_schedule(model, *, task="inference"):
     if not isinstance(rep, torch.nn.Module):
         return None, "Whole-model schedules require a TACE property adapter."
     schedules = WHOLE_MODEL_SCHEDULES
-    if hasattr(rep, "nemora"):
+    if hasattr(rep, "llr"):
         if task != "joint_training":
-            return None, "NEMORA uses dynamic support and reciprocal tables."
+            return None, "LLR uses dynamic support and reciprocal tables."
         schedules = ("cgtp",)
     if getattr(rep, "_tace_execution_regional", False):
         return None, "Keep the existing regional execution plan."

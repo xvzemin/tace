@@ -349,9 +349,9 @@ class LightningWrapperModel(L.LightningModule):
 
     def update_spectral_state(self, optimizer, args, kwargs):
         """Advance spectral vectors after the complete optimizer update."""
-        from tace.models.sigma_reparam import update_sigma_reparam
+        from tace.models.sigma_reparam import spectral_step
 
-        update_sigma_reparam(self.model)
+        spectral_step(self.model, optimizer)
 
     def configure_optimizers(self, *, shard_muon: bool = False):
         """Build the optimizer and attach its scheduler after optional sharding."""
@@ -473,7 +473,7 @@ class LightningWrapperModel(L.LightningModule):
         }
         with torch_default_dtype(model_dtype):
             model = create_model(
-                saved_radial_config(cfg["model"]["config"], state_dict),
+                cfg["model"]["config"],
                 statistics,
                 target_property,
                 embedding_property=None,
@@ -517,30 +517,6 @@ class LightningWrapperModel(L.LightningModule):
             update_sigma_reparam(model, SigmaReparam.initial_iterations)
 
         return configure_model_precision(model, model_dtype, device=map_location)
-
-
-def saved_radial_config(config, state):
-    """Restore the selector and spectral cutoff of a pre-SPB state dictionary."""
-    radial = config.get("radial_basis", {})
-    if radial.get("radial_basis") != "physical_basis":
-        return config
-    radial = {**radial, "radial_basis": "spb"}
-    if radial.get("num_radial_basis") is None and radial.get("max_eigenvalue") is None:
-        from tace.models.physical_basis import space_spectrum
-
-        # Historical default thresholds differed. Use the actual number of
-        # Fourier rows in the saved model instead of today's default.
-        key = next(
-            k
-            for k in state
-            if k.endswith(".representation.radial_basis.radial_fn.coefficients")
-        )
-        coefficients = state[key]
-        n = coefficients.shape[0] if coefficients.ndim == 2 else coefficients.shape[-1]
-        spectrum = space_spectrum().E_ln[: config["lmax"] + 1].flatten()
-        spectrum.partition(n - 1)
-        radial["max_eigenvalue"] = float(spectrum[n - 1])
-    return {**config, "radial_basis": radial}
 
 
 def _dominant_floating_dtype(values) -> torch.dtype:
@@ -699,7 +675,7 @@ def load_tace(
         plan = model.get("finetune")
         with torch_default_dtype(target_dtype):
             model = create_model(
-                model_config=saved_radial_config(model["cfg"], state_dict),
+                model_config=model["cfg"],
                 statistics=model["statistics"],
                 target_property=model["target_property"],
                 embedding_property=model["embedding_property"],

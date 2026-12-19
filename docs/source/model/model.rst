@@ -25,16 +25,15 @@ Ignoring residual connections, a layer computes
 The initial state encodes the element. A scalar :doc:`readout` maps the
 resulting node features to atomic energies. The model can add
 :doc:`short-range nuclear repulsion <short_range>` and
-either :doc:`long-range electrostatics <les>` or learned multipole transport.
+either :doc:`long-range electrostatics <les>` or :ref:`latent long-range interactions <llr>`.
 
 ``tace.models.SphericalTACE`` works in spherical space by default. To work in
 Cartesian space, set ``model.config._target_`` to ``tace.models.CartesianTACE``.
 For trained weights, see :doc:`/guide/conversion`.
 
-For ``.pt`` parameter-dictionary models, saved
-configuration names using ``e3nnTACE``, ``cartTACE``, ``_e3nn`` or ``_cart``
-are resolved during loading. This compatibility does not cover serialized
-model objects; new code uses the names above.
+TACE keeps only declared keys in ``model.config``, including nested options.
+Missing options use their defaults. Invalid values and conflicting settings
+still raise errors.
 
 .. toctree::
    :maxdepth: 1
@@ -50,21 +49,24 @@ model objects; new code uses the names above.
    short_range
    les
 
-Learned multipole transport
----------------------------
+.. _learned-multipole-transport:
+.. _llr:
 
-Use ``model.config.long_range.nemora`` for a learned long-range interaction
-after one or more products. This branch follows the learned operators in
-`NEMORA <https://arxiv.org/abs/2610.10776>`_. It uses the same positions,
-cell and boundary flags as the short-range model. No charge labels or
-additional graph cache are required.
+Latent long-range interactions (LLR)
+------------------------------------
+
+Set ``model.config.long_range.llr.enable`` to ``true`` to apply
+``LatentLongRange`` after one or more products. The module uses equivariant
+multipole transport for Coulomb and dispersion kernels, separately or
+together. It uses the same positions, cell and boundary flags as the
+short-range model. No charge labels or additional graph cache are required.
 
 .. code-block:: yaml
 
    model:
      config:
        long_range:
-         nemora:
+         llr:
            enable: true
            powers: [1]
            layers: [0]
@@ -78,7 +80,8 @@ Each entry in ``layers`` selects a zero-based product index.
 including an explicit ``atomic_basis.num_hidden_channel``. A null ``Lmax``
 uses the model's node degree. The initial element embedding contributes to
 scalar channels. ``linear_down`` maps the gated response back to the product
-representation. A scalar readout of the update also contributes to the energy.
+representation. The scalar readouts are summed into ``llr_energy``, the
+per-atom contribution to the total energy.
 
 ``powers`` is a nonempty list of distinct positive inverse powers.
 Use ``[1]`` for the default Coulomb kernel, ``[6]`` for a dispersion
@@ -97,7 +100,8 @@ clusters. The reverse transfer swaps the rows and negates the edge vector.
 
 All five transfers use spherical O(3) Clebsch–Gordan tensor products
 (CGTP) independently of the short-range interaction. This block requires
-``SphericalTACE``. Following NEMORA Eq. (6), for a dimensionless
+``SphericalTACE``. Following `NEMORA <https://arxiv.org/abs/2610.10776>`_
+Eq. (6), for a dimensionless
 displacement :math:`u`, write :math:`b=(1+\lVert u\rVert^2)^{-1/2}`.
 The filters use the zero-trace factors of ``o3.RegularMultipoleBasis``
 and ``o3.IrregularMultipoleBasis``. With the regular solid harmonic
@@ -167,8 +171,8 @@ From ``examples/train/benchmark/3BPA``, with the training structures in
 
 .. code-block:: console
 
-   $ tace-train -cn o3_nemora.yaml
-   $ tace-train -cn o3_nemora.yaml 'model.config.long_range.nemora.powers=[1,6,8]'
+   $ tace-train -cn o3_llr.yaml
+   $ tace-train -cn o3_llr.yaml 'model.config.long_range.llr.powers=[1,6,8]'
 
 Training batches carry integer support indices, image shifts and reciprocal
 indices. Positions, cells, weights and phases stay in the derivative graph.

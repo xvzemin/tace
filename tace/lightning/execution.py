@@ -517,7 +517,7 @@ class ExecutionCallback(Callback):
         logging.debug("Training plan: %s", report)
         if report.schedule == "regional" and candidate is source:
             readout = getattr(source, "readout_fn", None)
-            if hasattr(getattr(readout, "representation", None), "nemora"):
+            if hasattr(getattr(readout, "representation", None), "llr"):
                 # The native EQX blocks already include all multipole transfers.
                 # Capture the training loss without replacing their parameters.
                 return False

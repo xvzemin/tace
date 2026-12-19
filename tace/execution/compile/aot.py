@@ -16,6 +16,7 @@ from uuid import uuid4
 import torch
 
 from tace.dataset.element import TorchElement
+from tace.execution.registry import REGISTRATION_MODULES
 from tace.models.hessian import prepare_direct_hessian_inputs
 
 from .compile import inductor_options, trace_to_fx
@@ -149,7 +150,7 @@ class AOTICompiledTensorModel(torch.nn.Module):
                 data = pad_short_range_graph(data, n, g)
                 real_sizes = n, g
         if multipoles:
-            from tace.dataset.multipole_graph import multipole_graph
+            from tace.models.multipole import multipole_graph
 
             data.update(multipole_graph(data, self.cutoff))
         for key, shape, dtype in self.fixed_inputs:
@@ -324,8 +325,8 @@ def export_graph(model, output_path, sample_data, *, fixed_shapes, flat_model_ty
     else:
         sample_data = {key: value for key, value in sample_data.items()}
     ensure_sample_inputs(sample_data, input_keys, compile_model)
-    if hasattr(getattr(compile_model.readout_fn, "representation", None), "nemora"):
-        from tace.dataset.multipole_graph import FMM_INPUTS, multipole_graph
+    if hasattr(getattr(compile_model.readout_fn, "representation", None), "llr"):
+        from tace.models.multipole import FMM_INPUTS, multipole_graph
 
         sample_data.update(multipole_graph(sample_data, compile_model.get_cutoff()))
         input_keys += FMM_INPUTS
@@ -942,15 +943,11 @@ def custom_ops_libs_from_model(model: torch.nn.Module) -> Set[str]:
                 if isinstance(node.target, torch._ops.OpOverload):
                     if node.target.namespace == "lunatp":
                         libs.add("tace.models.backends.lunaequivariance")
-                    elif node.target.namespace == "eqx":
-                        libs.add("equivariantx")
                     elif (
-                        node.target.namespace == "tace_fused"
+                        node.target.namespace in REGISTRATION_MODULES
                         or node.target.namespace.startswith("eqx_")
                     ):
-                        from tace.execution.registry import registration_module
-
-                        libs.add(registration_module(node.target))
+                        libs.add(REGISTRATION_MODULES[node.target.namespace])
     return libs
 
 

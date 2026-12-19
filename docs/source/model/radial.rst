@@ -18,35 +18,7 @@ the radial network:
          num_radial_basis: 8
          apply_cutoff: false
 
-Interaction cutoff
-------------------
-
-Set ``atomic_basis.cutoff`` to a list of ``[radius, lmax]`` pairs for
-``cgtp``, ``co3`` or ``o2_cgtp``. Each radius in Å is the upper endpoint
-of an interval. The first interval starts at zero. Radii must increase
-strictly and end at ``model.config.cutoff``. The degrees must decrease
-strictly from ``model.config.lmax`` and stay at least 1. Degrees may be
-skipped. The default ``null`` uses the model cutoff for every degree.
-
-.. code-block:: yaml
-
-   model:
-     config:
-       cutoff: 10.0
-       lmax: 6
-       radial_basis:
-         apply_cutoff: false
-       atomic_basis:
-         type: cgtp
-         cutoff: [[4.0, 6], [4.5, 5], [5.0, 4], [5.5, 3], [6.0, 2], [10.0, 1]]
-
-All layers share one neighbor list and radial basis at 10 Å. Each edge
-harmonic uses the configured envelope at the last radius that includes
-its degree. For example, degree 6 vanishes at 4 Å and degrees 0 and 1
-vanish at 10 Å. The node degree ``Lmax`` is unchanged.
-Multiple intervals require ``radial_basis.apply_cutoff: false``.
-With ``scatter_norm: cutoff``, each degree uses its own envelope in the
-normalization. The learned density uses the global cutoff.
+All edge harmonics use the same cutoff radius, ``model.config.cutoff``.
 
 .. _radial-mlp:
 

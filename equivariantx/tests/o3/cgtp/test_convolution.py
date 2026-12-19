@@ -1115,6 +1115,39 @@ def test_o3_weight_adjoint_reuses_angular_contractions(double_precision):
         assert all((v, 1, 0) in values for v in range(path[4]))
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_convolution_with_reused_index_storage(double_precision):
+    from equivariantx.ops.common.o3 import contraction
+
+    tp = o3.TensorProduct(
+        "32x0e",
+        "0e",
+        "32x0e",
+        [(0, 0, 0, "uvu", True)],
+        internal_weights=False,
+        shared_weights=False,
+    ).cuda()
+    conv = eqx.o3.O3TensorProductConv(tp, backend="cuda")
+    target = torch.arange(4096, device="cuda")
+    source = torch.zeros_like(target)
+    x = torch.ones(1, 32, device="cuda")
+    operands = [
+        x,
+        x.expand(4096, 32),
+        x.new_empty(0, 32),
+        x.new_ones(4096, 1),
+        x.expand(4096, 32),
+    ]
+    program = "(((0,1,2,3,4),False,((4,0),)),)"
+    for count in (4096, 2):
+        # A compiled producer can rewrite the storage without a version bump.
+        torch.from_dlpack(target).remainder_(count)
+        actual = contraction(conv.kernel_metadata, program, source, target, operands)[0]
+        expected = x.new_zeros(4096, 32)
+        expected[:count] = 4096 // count
+        torch.testing.assert_close(actual, expected)
+
+
 def test_o3_mixed_node_adjoint_destination(double_precision):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is unavailable")

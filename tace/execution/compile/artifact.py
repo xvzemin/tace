@@ -41,7 +41,11 @@ def digest(path):
 def source_fingerprint(packages):
     files = {}
     for package in packages:
-        root = Path(importlib.util.find_spec(package).submodule_search_locations[0])
+        spec = importlib.util.find_spec(package)
+        if spec.submodule_search_locations is None:
+            files[package] = digest(spec.origin)
+            continue
+        root = Path(spec.submodule_search_locations[0])
         for path in sorted(root.rglob("*")):
             if {"tests", "build", "docs"}.intersection(path.relative_to(root).parts):
                 continue
@@ -871,14 +875,10 @@ class JointArtifactCache:
     def wrap(self, runner, output_schema, constants=()):
         """Guard calls while preserving None gradients and output order."""
         none_mask = output_schema["none_mask"]
-        expected = (
-            1 + len(self.contract["trainable"]) + len(self.contract["prediction_keys"])
-        )
-        if (
-            len(none_mask) != expected
-            or none_mask[0]
-            or any(none_mask[1 + len(self.contract["trainable"]) :])
-        ):
+        trainable = self.contract["trainable"]
+        start = 1 + len(trainable) if trainable else 0
+        expected = start + len(self.contract["prediction_keys"])
+        if len(none_mask) != expected or none_mask[0] or any(none_mask[start:]):
             raise ValueError("Persistent Joint saved output schema is invalid")
 
         def run(*values):

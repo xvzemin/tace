@@ -299,55 +299,10 @@ def test_magnetic_mlp_configuration(mlp_type):
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
 
 
-@pytest.mark.parametrize("mlp_type", ["mlp_v1", "mlp_v2"])
-def test_universal_invariant_mlp_configuration(mlp_type):
-    from tace.models.spherical.ue import UniversalInvariantEmbedding
-
-    module = UniversalInvariantEmbedding(
-        4,
-        {"energy": {}, "fidelity_idx": {"num_embeddings": 2}},
-        bias=True,
-        mlp_type=mlp_type,
-    ).to(DEVICE)
-    assert type(module.uie["energy"]) is MLP[mlp_type]
-    assert type(module.project) is MLP[mlp_type]
-    assert isinstance(module.uie["fidelity_idx"], torch.nn.Embedding)
-    energy = torch.randn(2, device=DEVICE, requires_grad=True)
-    batch = torch.tensor([0, 0, 1], device=DEVICE)
-    fidelity = torch.tensor([0, 1], device=DEVICE)
-    actual = module({"batch": batch, "energy": energy, "fidelity_idx": fidelity})
-    expected = module.act(
-        module.project(
-            torch.cat(
-                (
-                    module.uie["energy"](energy[batch].unsqueeze(-1)),
-                    module.uie["fidelity_idx"](fidelity[batch]),
-                ),
-                dim=-1,
-            )
-        )
-    ).unsqueeze(1)
-    assert actual.shape == (3, 1, 4)
-    torch.testing.assert_close(actual, expected)
-    gradients = torch.autograd.grad(
-        actual.square().sum(), (energy, *module.parameters())
-    )
-    assert all(torch.isfinite(gradient).all() for gradient in gradients)
-
-
-@pytest.mark.parametrize(
-    "options,match",
-    [
-        ({"mlp_type": "mlp_v2"}, "model.config.mlp_type"),
-        ({"mlp_norm": "unknown"}, "mlp_norm"),
-        ({"mlp_norm": "none"}, "mlp_norm"),
-        ({"multi_cutoff": [2.0, 6.0]}, "multi_cutoff"),
-        ({"multi_cutoff": None}, "multi_cutoff"),
-    ],
-)
-def test_radial_mlp_configuration_errors(options, match):
-    with pytest.raises(ValueError, match=match):
-        check_model_config({"radial_basis": options})
+@pytest.mark.parametrize("mlp_norm", ["unknown", "none"])
+def test_radial_mlp_configuration_errors(mlp_norm):
+    with pytest.raises(ValueError, match="mlp_norm"):
+        check_model_config({"radial_basis": {"mlp_norm": mlp_norm}})
 
 
 @pytest.mark.parametrize("mlp_type", ["unknown", "mlp", "v1", "v2", None])
@@ -368,8 +323,6 @@ def test_nlh_conflicts():
     for name, preset in (("nlh", "lammps"), ("zbl", "dpa4.5")):
         with pytest.raises(ValueError, match=f"short_range.{name}.type"):
             check_model_config({"short_range": {name: {"type": preset}}})
-    with pytest.raises(ValueError, match="zbl.screening"):
-        check_model_config({"short_range": {"zbl": {"screening": []}}})
 
 
 def test_model_config_defaults():
@@ -1168,87 +1121,6 @@ def isolated_and_connected_atoms():
     )
 
 
-@pytest.mark.parametrize(
-    "schedule",
-    [
-        [],
-        [[2, 2], [4, 1]],
-        [[2, 3], [4, 0]],
-        [[2, 3], [5, 1]],
-        [[0, 3], [4, 1]],
-        [[2, 3], [2, 1]],
-        [[2, 3], [3, 1], [4, 2]],
-        [[2, 3], [4, 1.5]],
-        [[float("nan"), 3], [4, 1]],
-        [2, 4],
-    ],
-)
-def test_invalid_interaction_cutoff(schedule):
-    with pytest.raises(ValueError, match="atomic_basis.cutoff"):
-        check_model_config(
-            dict(
-                cutoff=4.0,
-                lmax=3,
-                atomic_basis={"cutoff": schedule},
-                radial_basis={"apply_cutoff": False},
-            )
-        )
-
-
-@pytest.mark.parametrize("interaction", ["cgtp", "co3", "o2_cgtp"])
-def test_interaction_cutoff_force_training(
-    small_model, isolated_and_connected_atoms, monkeypatch, interaction
-):
-    results = []
-    for enabled in ("0", "1"):
-        monkeypatch.setenv("TACE_USE_EQX", enabled)
-        model = small_model(
-            "cutoff",
-            interaction,
-            lmax=3,
-            atomic_basis={"cutoff": [[2.5, 3], [4, 1]]},
-            edge_update={"type": "identity"},
-        ).train()
-        rep = model.readout_fn.representation
-        assert rep.degree_cutoffs.tolist() == [4, 4, 2.5, 2.5]
-        if enabled == "0":
-            state = model.state_dict()
-        else:
-            model.load_state_dict(state, strict=True)
-        out = model({k: v.clone() for k, v in isolated_and_connected_atoms.items()})
-        gradient = torch.autograd.grad(
-            out["forces"].square().sum(),
-            next(rep.interactions[0].edge_info.parameters()),
-        )[0]
-        results.append((out["energy"], out["forces"], gradient))
-    torch.testing.assert_close(results[1], results[0], rtol=2e-8, atol=2e-10)
-
-
-def test_interaction_cutoff_boundary(
-    small_model, isolated_and_connected_atoms, monkeypatch
-):
-    monkeypatch.setenv("TACE_USE_EQX", "1")
-    model = small_model(
-        "identity", lmax=2, atomic_basis={"cutoff": [[2.5, 2], [4, 1]]}
-    ).train()
-    rep = model.readout_fn.representation
-    data = isolated_and_connected_atoms
-    data["positions"][1] = data["positions"].new_tensor([2.5, 0, 0])
-    data["edge_index"] = data["edge_index"][:, :2]
-    data["edge_shifts"] = data["edge_shifts"][:2]
-
-    def endpoint(layer, args, kwargs):
-        amplitudes = kwargs["message_cutoff"]
-        torch.testing.assert_close(amplitudes[:, :2], args[7].expand(-1, 2))
-        assert amplitudes[:, 2].count_nonzero() == 0
-        assert amplitudes[0, 1] > 0
-
-    handle = rep.interactions[0].register_forward_pre_hook(endpoint, with_kwargs=True)
-    y = model(data)
-    handle.remove()
-    assert torch.isfinite(y["forces"]).all()
-
-
 @pytest.mark.parametrize("interaction", ["cgtp", "uv_o2"])
 def test_cutoff_scatter_norm_force_training(
     small_model, isolated_and_connected_atoms, monkeypatch, interaction
@@ -1668,28 +1540,28 @@ def test_element2_projects_nodes_before_gather(
         torch.testing.assert_close(actual, expected, rtol=1e-10, atol=1e-10)
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "num_chanel",
-        "atomic_basis.num_hiden_channel",
-        "atomic_basis.edge_ace_hidden",
-        "atomic_basis.use_asymmetric_contraction",
-        "product_basis.num_gates_channel",
-        "node_update.magnetic_type",
-        "short_range.two_body_energy",
-        "readout_emlp.two_body_energy",
-        "readout_emlp.three_body_energy",
-        "special.direct_hessian.cutof",
-        "universal_embedding.initial_noncollinear_magmoms",
-    ],
-)
-def test_unknown_model_option_reports_path(path):
-    option = None
-    for key in reversed(path.split(".")):
-        option = {key: option}
-    with pytest.raises(ValueError, match=f"model.config.{path}"):
-        check_model_config(option)
+def test_model_config_keeps_declared_options_and_element_maps():
+    stats = {"atomic_numbers": [1], "avg_num_neighbors": 2.0, "atomic_energy": {1: 0.0}}
+    config = {
+        "statistics": [stats],
+        "obsolete": True,
+        "atomic_basis": {"num_hidden_channel": 16, "obsolete": True},
+        "node_update": {"obsolete": True},
+        "fidelity": [{"magnetic_scale": {1: 2.0}, "obsolete": True}],
+        "long_range": {
+            "les": {"les_arguments": {"remove_mean": False, "obsolete": True}}
+        },
+    }
+    checked = check_model_config(config)
+    assert "obsolete" not in checked
+    assert checked["node_update"] == {}
+    assert checked["atomic_basis"]["num_hidden_channel"] == [16, 16]
+    assert "obsolete" not in checked["atomic_basis"]
+    assert "obsolete" not in checked["fidelity"][0]
+    assert checked["magnetic_scale"] == [{1: 2.0}]
+    les = checked["long_range"]["les"]["les_arguments"]
+    assert not les["remove_mean"] and "obsolete" not in les
+    assert config["node_update"] == {"obsolete": True}
 
 
 @pytest.mark.parametrize("section", ["atomic_basis", "product_basis"])
@@ -1865,6 +1737,35 @@ def test_sigma_reparam_product_branches_and_readouts(
             gate.sigma_reparam.blocks[0].gamma.mul_(2)
         torch.testing.assert_close(up(x), factors, atol=0, rtol=0)
         torch.testing.assert_close(gate(x), 2 * scalars, atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_sigma_step_replay_and_weight_swap():
+    from unittest.mock import Mock
+
+    from tace.models.linear import torchLinear
+    from tace.models.sigma_reparam import (
+        enable_sigma_reparam,
+        spectral_step,
+        update_sigma_reparam,
+    )
+    from tace.utils.optimizer.hybrid_muon import ShardedMuon
+
+    model = enable_sigma_reparam(torchLinear(9, 16).cuda())
+    reference = deepcopy(model)
+    optimizer = Mock(spec=ShardedMuon)
+    with torch.no_grad():
+        for step in range(6):
+            if step == 3:
+                model.weight = torch.nn.Parameter(model.weight.clone())
+            model.weight.normal_()
+            reference.weight.copy_(model.weight)
+            spectral_step(model, optimizer)
+            update_sigma_reparam(reference)
+            torch.testing.assert_close(model.sigma_reparam.u, reference.sigma_reparam.u)
+            torch.testing.assert_close(model.sigma_reparam.v, reference.sigma_reparam.v)
+            if step in (1, 2, 4, 5):
+                assert optimizer._spectral_step[1] is not None
 
 
 def test_sigma_reparam_optimizer_and_ema():

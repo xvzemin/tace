@@ -731,7 +731,7 @@ class OnlineTrainingLoss:
         "quadratic": ((160, 8192, 16), 6),
         "rotary": ((144, 6400, 16), 12),
         "regional_cgtp": ((256, 4096, 8), 6),
-        "nemora": ((1024, 65536, 32), 8),
+        "llr": ((1024, 65536, 32), 8),
     }
 
     @classmethod
@@ -740,7 +740,7 @@ class OnlineTrainingLoss:
 
         return (
             release_schedule(model, task="training_buckets")[0] is not None
-            or hasattr(getattr(model.readout_fn, "representation", None), "nemora")
+            or hasattr(getattr(model.readout_fn, "representation", None), "llr")
             or cgtp_recipe(model, scheduled=False) == "efs"
         )
 
@@ -752,8 +752,8 @@ class OnlineTrainingLoss:
             return release_schedule(model, task="training_buckets")[0]
         if not _regional_bucket_model(model):
             return None
-        if hasattr(model.readout_fn.representation, "nemora"):
-            return "nemora"
+        if hasattr(model.readout_fn.representation, "llr"):
+            return "llr"
         if torch.get_float32_matmul_precision() == "highest" and cgtp_recipe(
             model, scheduled=True
         ):
@@ -818,7 +818,7 @@ class OnlineTrainingLoss:
             limits,
             wide_edges=wide_edges,
             full_batches_only=full_batches_only,
-            edge_margin=0.08 if family == "nemora" else 0,
+            edge_margin=0.08 if family == "llr" else 0,
         )
         self.fast_limits = (
             (512, 32768, 32)
@@ -849,7 +849,7 @@ class OnlineTrainingLoss:
         self.workspaces.clear()
 
     def supports_validation_reuse(self):
-        return self.family == "nemora" or (
+        return self.family == "llr" or (
             self.family == "regional_cgtp" and "stress" in self.signature[0]
         )
 

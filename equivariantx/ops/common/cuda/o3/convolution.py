@@ -8,7 +8,6 @@ import torch
 from .....utils.metadata import parse_metadata
 from .....utils.outputs import o3_outputs
 from ..radial import project
-from ..reduction import prepare_graph
 from ..runtime import SOURCE_SIZE_LIMIT, kernels, runtime
 from .codegen import convolution_source, fused_source
 from .projection import try_projection
@@ -289,8 +288,10 @@ def contract_direct(
         else (1 if pair_index.ndim == 1 else pair_index.shape[0]),
         input_order,
     )
+    # Inductor can overwrite a temporary index without changing its version.
+    # Share the permutation across phases of this call only.
     orders = {
-        owner: prepare_graph(source, target, owner)
+        owner: torch.argsort(source if owner == 0 else target, stable=True)
         for owner in {
             owner
             for phase in phases

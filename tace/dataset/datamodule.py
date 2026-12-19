@@ -620,7 +620,6 @@ class GraphDataModule(LightningDataModule):
             keyspec=keyspec,
             target_property=target_property,
             embedding_property=embedding_property,
-            universal_embedding=model.get("universal_embedding"),
             neighborlist_backend=data.get("neighborlist_backend", "matscipy"),
         )
         self.graph_config = {
@@ -912,10 +911,9 @@ class GraphDataModule(LightningDataModule):
     def prepare_multipoles(self, loader, *, training):
         """Build discrete multipole tables in loader workers before device transfer."""
         long_range = self.cfg["model"]["config"].get("long_range") or {}
-        if long_range.get("nemora", {}).get("enable"):
+        if long_range.get("llr", {}).get("enable"):
+            from tace.models.multipole import MultipoleCollater
             from tace.utils.env import get_tace_use_dens
-
-            from .multipole_graph import MultipoleCollater
 
             if not training or get_tace_use_dens() != "1":
                 loader.collate_fn = MultipoleCollater(

@@ -5,6 +5,6 @@ defaults:
 model:
   config:
     long_range:
-      nemora:
+      llr:
         enable: true
         powers: [1]

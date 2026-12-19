@@ -303,6 +303,20 @@ def test_batched_matrix_plan_lifetime_and_precision(tf32_precision):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_dynamic_node_gradient_skips_tuning(monkeypatch, tf32_precision):
+    from tace.execution.fusion.cgtp import lt_matrix
+
+    monkeypatch.setenv("EQX_XL_LT_RADIAL", "1")
+    monkeypatch.setattr(
+        lt_matrix, "calibrate", lambda *_: pytest.fail("unexpected tuning")
+    )
+    left = torch.randn(4096, 2560, device="cuda").T
+    right = torch.randn(4096, 256, device="cuda")
+    assert lt_matrix.eligible(left, right)
+    torch.testing.assert_close(lt_matrix.selected_mm(left, right), left @ right)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize(
     "m,n,k", [(128, 5376, 8192), (2560, 256, 6720), (2560, 256, 9408)]
 )
@@ -608,7 +622,7 @@ def test_padding_with_zero_cell_preserves_force_loss_gradients(
         ("current_glu", "directed"),
         ("current_glu", "empty"),
         ("current_radial_norm", "directed"),
-        ("current_nemora", "directed"),
+        ("current_llr", "directed"),
         ("current_radial_norm", "pairs"),
         ("current_radial_norm", "empty"),
         ("merge_scaled_add", "directed"),
@@ -705,7 +719,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             "current_glu",
             "current_zbl",
             "current_radial_norm",
-            "current_nemora",
+            "current_llr",
             "wide_readout",
             "wide_residual",
         ):
@@ -751,7 +765,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             "current_glu",
             "current_zbl",
             "current_radial_norm",
-            "current_nemora",
+            "current_llr",
         ) or recipe.startswith("merge_"):
             config.update(num_layers=2, num_channel=16, sigma_reparam=True)
             config["atomic_basis"]["num_hidden_channel"] = 8
@@ -759,10 +773,8 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             config["readout_emlp"]["hidden"] = [32]
             config["layer_norm"].update(pre_norm_type=None, final_norm_type=None)
             config["long_range"]["les"] = {"enable": False}
-        if recipe == "current_nemora":
-            config["long_range"]["nemora"].update(
-                enable=True, layers=[0], num_channel=4
-            )
+        if recipe == "current_llr":
+            config["long_range"]["llr"].update(enable=True, layers=[0], num_channel=4)
         if recipe == "current_glu":
             config["readout_emlp"]["type"] = "glu"
         if recipe == "current_radial_norm":
@@ -845,7 +857,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         assert hasattr(representation, "final_norm") == (
             config["layer_norm"]["final_norm_type"] is not None
         )
-        if recipe == "current_nemora":
+        if recipe == "current_llr":
             from tace.execution.planner import release_schedule
 
             assert release_schedule(source, task="joint_training")[0] == "cgtp"
@@ -855,7 +867,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             "current_sigma",
             "current_glu",
             "current_zbl",
-            "current_nemora",
+            "current_llr",
         )
         if check_sigma:
             from tace.models.sigma_reparam import update_sigma_reparam
@@ -937,7 +949,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
         results = []
         for model in (source, candidate):
             batch = {name: value.clone() for name, value in data.items()}
-            padded = model is candidate and recipe != "current_nemora"
+            padded = model is candidate and recipe != "current_llr"
             if padded:
                 if topology == "pairs":
                     batch = reciprocal_plan(batch)
@@ -1001,7 +1013,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                 batch[f"{name}_weight"] = batch["positions"].new_ones(2)
             optimizer = torch.optim.SGD(source.parameters(), lr=1e-4)
             for step in range(2):
-                if step and recipe == "current_nemora":
+                if step and recipe == "current_llr":
                     batch["positions"] = batch["positions"].detach() * 3.0
                     batch["lattice"] = batch["lattice"].detach() * 0.8
                 optimizer.zero_grad(set_to_none=True)
@@ -1028,7 +1040,7 @@ def test_conversion_checkpoint_and_mixed_derivatives(
                         )
                 optimizer.step()
                 update_sigma_reparam(source)
-            if recipe == "current_nemora":
+            if recipe == "current_llr":
                 assert len(compiled.adapter._compiled_cache) == 1
     finally:
         torch.set_default_dtype(previous)

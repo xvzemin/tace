@@ -431,7 +431,6 @@ model:
     atomic_basis:
       # Magnetic UV-O2 uses uv_o2_mag. Interaction choices can change the model architecture.
       type: cgtp # str or per-layer list: cgtp, o2_cgtp, so2, uv_o2, uu_o2, uv_o2_mag
-      cutoff: null # [radius in Å, edge lmax] pairs, ending at the model cutoff
       num_hidden_channel: null # convolution width per irrep; null uses num_channel
       bias: true
       l1l2: null # [null, <=], restriction for each layer
@@ -485,7 +484,7 @@ model:
         trainable: false # true: learn the screening-length exponent and prefactor
 
     long_range:
-      nemora:
+      llr:
         enable: false
         powers: [1] # inverse powers: [1] Coulomb, [6] dispersion, [1, 6, 8] combined
         layers: [0] # zero-based product indices
@@ -510,15 +509,6 @@ model:
           use_charge_conservation: false # per-structure total_charge; absent means zero
           # Used only if the input does not provide PBC flags.
           is_periodic: null
-
-    universal_embedding:
-      electric_field:
-        enable: false
-        normalizer: 1.0 # (float)
-
-      magnetic_field:
-        enable: false
-        normalizer: 1.0 # (float)
 
     special:
       covalent_radii:

@@ -10,7 +10,6 @@ from copy import deepcopy
 from numbers import Real
 from typing import Any
 
-from ...dataset.quantity import PROPERTIES
 from ..layer_norm import NORMALIZATIONS
 from ..merge import MERGES
 from ..mlp import MLP
@@ -70,7 +69,6 @@ DEFAULT_MODEL_CONFIG = {
     },
     "atomic_basis": {
         "type": "cgtp",
-        "cutoff": None,
         "l1l2": None,
         "scatter_norm": "avg_num_neighbors",
         "nonlinear": "gate",
@@ -135,7 +133,7 @@ DEFAULT_MODEL_CONFIG = {
         },
     },
     "long_range": {
-        "nemora": {
+        "llr": {
             "enable": False,
             "powers": [1],
             "num_channel": None,
@@ -165,16 +163,6 @@ DEFAULT_MODEL_CONFIG = {
             },
         },
     },
-    "universal_embedding": {
-        "electric_field": {
-            "enable": False,
-            "normalizer": 1.0,
-        },
-        "magnetic_field": {
-            "enable": False,
-            "normalizer": 1.0,
-        },
-    },
     "special": {
         "covalent_radii": {"type": "ase", "scale": 1.0},
         "direct_hessian": {
@@ -195,11 +183,10 @@ DEFAULT_MODEL_CONFIG = {
 MODEL_CONFIG_FIELDS = {
     **DEFAULT_MODEL_CONFIG,
     "_target_": None,
-    "wrapper": {"_target_": None},
+    "wrapper": {"_target_": "tace.models.TensorModel"},
     "compile_backend": None,
     "cutoff": None,
     "atomic_numbers": None,
-    "atomic_energies": None,
     "statistics": None,
 }
 
@@ -208,58 +195,24 @@ def recursive_update(
     cfg: Mapping[str, Any],
     *,
     default: dict[str, Any] = DEFAULT_MODEL_CONFIG,
+    fill_defaults: bool = True,
 ) -> dict[str, Any]:
-    """Merge nested model defaults with user overrides, retaining extra keys."""
-    result = {**default, **cfg}
-    for key, value in default.items():
-        if key not in cfg:
-            result[key] = deepcopy(value)
-        elif isinstance(value, dict) and isinstance(cfg[key], Mapping):
-            result[key] = recursive_update(cfg[key], default=value)
-        elif key == "fidelity" and isinstance(cfg[key], list):
-            result[key] = [recursive_update(entry, default=value) for entry in cfg[key]]
-    return result
-
-
-def check_model_options(
-    cfg, fields=MODEL_CONFIG_FIELDS, path="model.config", *, drop_unknown=False
-):
-    """Check model option names or remove obsolete keys from a saved configuration."""
-    for key in tuple(cfg):
-        name = f"{path}.{key}"
+    """Keep declared options and optionally fill in missing model defaults."""
+    fields = MODEL_CONFIG_FIELDS if default is DEFAULT_MODEL_CONFIG else default
+    result = deepcopy(default) if fill_defaults else {}
+    for key, value in cfg.items():
         if key not in fields:
-            if drop_unknown:
-                del cfg[key]
-                continue
-            raise ValueError(f"Unknown model option: {name}.")
-        if not isinstance(fields[key], dict) or (
-            not drop_unknown and name == "model.config.long_range.les.les_arguments"
-        ):
             continue
-        value = cfg[key]
-        if name == "model.config.fidelity" and isinstance(value, list):
-            for index, entry in enumerate(value):
-                check_model_options(
-                    entry, fields[key], f"{name}[{index}]", drop_unknown=drop_unknown
-                )
-        elif isinstance(value, Mapping):
-            check_model_options(value, fields[key], name, drop_unknown=drop_unknown)
-
-
-def get_invariant_property(ue: dict) -> list[str]:
-    invariant_property = []
-    for p, v in ue.items():
-        if v["enable"] and PROPERTIES[p]["rank"] == 0:
-            invariant_property.append(p)
-    return invariant_property
-
-
-def get_equivariant_property(ue: dict) -> list[str]:
-    equivariant_property = []
-    for p, v in ue.items():
-        if v["enable"] and PROPERTIES[p]["rank"] > 0:
-            equivariant_property.append(p)
-    return equivariant_property
+        field = fields[key]
+        if isinstance(field, dict) and isinstance(value, Mapping):
+            value = recursive_update(value, default=field, fill_defaults=fill_defaults)
+        elif key == "fidelity" and isinstance(value, list):
+            value = [
+                recursive_update(entry, default=field, fill_defaults=fill_defaults)
+                for entry in value
+            ]
+        result[key] = value
+    return result
 
 
 def resolve_layer_options(
@@ -315,41 +268,6 @@ def resolve_layer_options(
     return atomic, product
 
 
-def check_interaction_cutoff(schedule, cutoff, lmax):
-    """Validate increasing radial endpoints and decreasing edge degrees."""
-    if not isinstance(schedule, (tuple, list)) or not schedule:
-        raise ValueError(
-            "atomic_basis.cutoff must be a nonempty list of [radius, lmax] pairs."
-        )
-    previous_radius, previous_degree = 0.0, None
-    for i, entry in enumerate(schedule):
-        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
-            raise ValueError(f"atomic_basis.cutoff[{i}] must be [radius, lmax].")
-        radius, degree = entry
-        if (
-            isinstance(radius, bool)
-            or not isinstance(radius, Real)
-            or not math.isfinite(radius)
-            or radius <= previous_radius
-        ):
-            raise ValueError(
-                "atomic_basis.cutoff radii must be finite, positive and strictly increasing."
-            )
-        if type(degree) is not int or degree < 1:
-            raise ValueError("atomic_basis.cutoff degrees must be integers >= 1.")
-        if i == 0 and degree != lmax:
-            raise ValueError(
-                "The first atomic_basis.cutoff degree must equal model.config.lmax."
-            )
-        if previous_degree is not None and degree >= previous_degree:
-            raise ValueError("atomic_basis.cutoff degrees must be strictly decreasing.")
-        previous_radius, previous_degree = radius, degree
-    if previous_radius != cutoff:
-        raise ValueError(
-            "The last atomic_basis.cutoff radius must equal model.config.cutoff."
-        )
-
-
 def check_multipole_powers(powers):
     if (
         not isinstance(powers, (list, tuple))
@@ -361,7 +279,7 @@ def check_multipole_powers(powers):
         or len(set(powers)) != len(powers)
     ):
         raise ValueError(
-            "long_range.nemora.powers requires a nonempty list of distinct "
+            "long_range.llr.powers requires a nonempty list of distinct "
             "finite positive inverse powers."
         )
 
@@ -371,30 +289,16 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
     cfg = recursive_update(cfg)
     radial = cfg["radial_basis"]
     product_basis = cfg["product_basis"]
-    if "mlp_type" in radial:
-        raise ValueError("Set model.config.mlp_type instead of radial_basis.mlp_type.")
-    if "multi_cutoff" in radial:
-        raise ValueError(
-            "Unsupported option radial_basis.multi_cutoff. Set model.config.cutoff instead."
-        )
-    if "jn_max_eigenvalue" in radial:
-        raise ValueError(
-            "Set radial_basis.max_eigenvalue instead of jn_max_eigenvalue."
-        )
-    for name in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
-        if name in product_basis:
-            raise ValueError(f"product_basis.{name} is not configurable.")
-    check_model_options(cfg)
-    nemora = cfg["long_range"]["nemora"]
-    if not isinstance(nemora, Mapping) or not isinstance(nemora["enable"], bool):
-        raise ValueError("long_range.nemora.enable must be a boolean.")
-    if nemora["enable"]:
-        check_multipole_powers(nemora["powers"])
+    llr = cfg["long_range"]["llr"]
+    if not isinstance(llr, Mapping) or not isinstance(llr["enable"], bool):
+        raise ValueError("long_range.llr.enable must be a boolean.")
+    if llr["enable"]:
+        check_multipole_powers(llr["powers"])
         if cfg["long_range"]["les"]["enable"]:
-            raise ValueError("Select either long_range.nemora or long_range.les.")
+            raise ValueError("Select either long_range.llr or long_range.les.")
         if "energy" not in cfg["target_property"]:
-            raise ValueError("NEMORA requires energy in target_property.")
-        layers = nemora["layers"]
+            raise ValueError("LLR requires energy in target_property.")
+        layers = llr["layers"]
         if (
             not isinstance(layers, list)
             or not layers
@@ -402,18 +306,18 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
             or len(set(layers)) != len(layers)
         ):
             raise ValueError(
-                "long_range.nemora.layers requires unique zero-based product indices."
+                "long_range.llr.layers requires unique zero-based product indices."
             )
         for name, minimum in (
             ("num_channel", 1),
             ("Lmax", 0),
             ("correlation", 1),
         ):
-            if name in ("num_channel", "Lmax") and nemora[name] is None:
+            if name in ("num_channel", "Lmax") and llr[name] is None:
                 continue
-            if type(nemora[name]) is not int or nemora[name] < minimum:
+            if type(llr[name]) is not int or llr[name] < minimum:
                 raise ValueError(
-                    f"long_range.nemora.{name} must be an integer >= {minimum}."
+                    f"long_range.llr.{name} must be an integer >= {minimum}."
                 )
     radii = cfg["special"]["covalent_radii"]
     if not isinstance(radii, Mapping):
@@ -471,8 +375,6 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         atomic_basis, product_basis, cfg["num_layers"]
     )
     cfg["atomic_basis"], cfg["product_basis"] = atomic_basis, product_basis
-    if atomic_basis["cutoff"] is not None:
-        check_interaction_cutoff(atomic_basis["cutoff"], cfg["cutoff"], cfg["lmax"])
     if radial["mlp_norm"] not in (None, "identity", "layer_norm", "rms_norm"):
         raise ValueError(
             "radial_basis.mlp_norm must be null, 'identity', 'layer_norm' or 'rms_norm'."
@@ -487,10 +389,6 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
             ("uv_o2" in atomic_basis["type"], "atomic_basis.type='uv_o2'"),
             (element_paths, f"edge_embedding.type='{embedding}'"),
             (atomic_basis["scatter_norm"] == "cutoff", "scatter_norm='cutoff'"),
-            (
-                atomic_basis["cutoff"] is not None and len(atomic_basis["cutoff"]) > 1,
-                "atomic_basis.cutoff",
-            ),
         ):
             if enabled:
                 raise ValueError(f"{option} requires radial_basis.apply_cutoff=false.")
@@ -559,10 +457,6 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         if "energy" in cfg["target_property"]
         else None
     )
-
-    universal_embedding = cfg["universal_embedding"]
-    cfg["invariant_property"] = get_invariant_property(universal_embedding)
-    cfg["equivariant_property"] = get_equivariant_property(universal_embedding)
 
     components = product_basis["return_components"]
     if components is not None:

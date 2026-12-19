@@ -183,7 +183,6 @@ class RadialTangentRepresentation(FrozenRows, _OAMLRepresentation):
             descriptors.append(x)
         return {
             "descriptors": descriptors,
-            "uie_feats": None,
             "noise_mask_tensor": None,
             "dens_batch_mask_tensor": None,
             "magnetic_radial_basis": None,

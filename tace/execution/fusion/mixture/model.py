@@ -196,7 +196,6 @@ class SevenRepresentation(NodeRepresentation):
             descriptors.append(x)
         return dict(
             descriptors=descriptors,
-            uie_feats=None,
             noise_mask_tensor=None,
             dens_batch_mask_tensor=None,
             magnetic_radial_basis=None,
@@ -214,8 +213,6 @@ def validate_representation(rep):
         and type(rep.edge_embedding).__name__ == "NonLinearEdgeEmbedding"
         and not rep.use_dens
         and not rep.use_magnetic_interaction
-        and not hasattr(rep, "uie_embedding")
-        and rep.uee_embeddings is None
         and not hasattr(rep, "final_norm")
         and not rep.radial_basis.apply_cutoff
         and rep.attenuation is None

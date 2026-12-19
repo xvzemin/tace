@@ -225,7 +225,6 @@ class RRARepresentation(FrozenRows, NodeRepresentation):
             descriptors.append(x)
         return dict(
             descriptors=descriptors,
-            uie_feats=None,
             noise_mask_tensor=None,
             dens_batch_mask_tensor=None,
             magnetic_radial_basis=None,

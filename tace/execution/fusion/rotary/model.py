@@ -338,8 +338,6 @@ def validate_rra(model):
         and not any(has_adapter(module) for module in rep.modules())
         and not rep.use_dens
         and not rep.use_magnetic_interaction
-        and not hasattr(rep, "uie_embedding")
-        and rep.uee_embeddings is None
         and rep.o2_angular_basis.lmax == rep.o2_angular_basis.mmax == 4
         and not model.readout_fn.use_alllayer
         and all(

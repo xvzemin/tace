@@ -130,7 +130,7 @@ class CapturedTrainingModule(LightningWrapperModel):
         data = dict(batch.items())
         nodes = data["positions"].shape[0]
         cutoff = self.canonical_model.readout_fn.model_config["cutoff"]
-        if not hasattr(self.model.readout_fn.representation, "nemora"):
+        if not hasattr(self.model.readout_fn.representation, "llr"):
             data = pad_batch(data, 64, 1024, cutoff=cutoff)
         predictions, value = self.captured_training(data)
         loss = value.detach()

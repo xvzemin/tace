@@ -5,18 +5,20 @@
 """CUDA device checks and lazy registration of compiled TACE operations."""
 
 REGISTRATION_MODULES = {
-    "tace_fused": "fusion.kernels.tece",
-    "eqx_tace_product": "fusion.kernels.bilinear",
-    "eqx_oam_l": "fusion.quadratic.radial",
-    "eqx_oam_l_geometry": "fusion.quadratic.angular",
-    "eqx_oam_l_product": "fusion.quadratic.product",
-    "eqx_oam_l_conv": "fusion.quadratic.convolution",
-    "eqx_oam_l_tangent": "fusion.quadratic.tangent",
-    "eqx_oam_l_rows": "fusion.quadratic.radial_rows",
-    "eqx_oam_l_element": "fusion.quadratic.element_grouped",
-    "eqx_tace_7m": "fusion.kernels.oam_7m",
-    "eqx_tece_rra": "fusion.rotary.force",
-    "eqx_oam_xl": "fusion.kernels.oam_xl",
+    "eqx": "equivariantx",
+    "tace_multipole": "tace.models.multipole",
+    "tace_fused": "tace.execution.fusion.kernels.tece",
+    "eqx_tace_product": "tace.execution.fusion.kernels.bilinear",
+    "eqx_oam_l": "tace.execution.fusion.quadratic.radial",
+    "eqx_oam_l_geometry": "tace.execution.fusion.quadratic.angular",
+    "eqx_oam_l_product": "tace.execution.fusion.quadratic.product",
+    "eqx_oam_l_conv": "tace.execution.fusion.quadratic.convolution",
+    "eqx_oam_l_tangent": "tace.execution.fusion.quadratic.tangent",
+    "eqx_oam_l_rows": "tace.execution.fusion.quadratic.radial_rows",
+    "eqx_oam_l_element": "tace.execution.fusion.quadratic.element_grouped",
+    "eqx_tace_7m": "tace.execution.fusion.kernels.oam_7m",
+    "eqx_tece_rra": "tace.execution.fusion.rotary.force",
+    "eqx_oam_xl": "tace.execution.fusion.kernels.oam_xl",
 }
 
 
@@ -38,8 +40,3 @@ def require_cuda(device=None):
             "This execution plan requires an NVIDIA CUDA device for execution. "
             "For CPU execution use EquivariantX or ordinary TACE."
         )
-
-
-def registration_module(operator):
-    """Return the module that registers an exported TACE operator."""
-    return f"{__package__}.{REGISTRATION_MODULES[operator.namespace]}"

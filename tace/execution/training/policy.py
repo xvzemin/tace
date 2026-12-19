@@ -176,7 +176,7 @@ def training_mode(cfg, model):
         logging.debug("Preserving the configured Lightning strategy: %s", strategy)
         return "native"
     if native_kernels and hasattr(
-        getattr(model.readout_fn, "representation", None), "nemora"
+        getattr(model.readout_fn, "representation", None), "llr"
     ):
         return "regional"
     if compile_supported(cfg, model):

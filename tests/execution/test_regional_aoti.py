@@ -233,6 +233,7 @@ def test_foreign_aoti_export_registers_only_referenced_namespaces(
     package = tmp_path / "model.pt2"
     operators = (
         "tace_fused::tece_interaction",
+        "tace_multipole::contract",
         "eqx_oam_l_conv::affine",
         "eqx_tace_product::bilinear_ace",
         "aten::mm",
@@ -258,6 +259,7 @@ def test_foreign_aoti_export_registers_only_referenced_namespaces(
             "eqx_oam_l_conv",
             "eqx_tace_product",
             "tace_fused",
+            "tace_multipole",
         ]
     if not torch.cuda.is_available():
         with pytest.raises(RuntimeError, match="requires an NVIDIA CUDA device"):
@@ -269,6 +271,7 @@ def test_foreign_aoti_export_registers_only_referenced_namespaces(
         "tace.execution.fusion.quadratic.convolution",
         "tace.execution.fusion.kernels.bilinear",
         "tace.execution.fusion.kernels.tece",
+        "tace.models.multipole",
     ]
 
 

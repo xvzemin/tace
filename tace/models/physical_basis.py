@@ -138,25 +138,9 @@ class SpacePhysicalBasis(torch.nn.Module):
         self.spline_table = torch.from_numpy(table).to(self.coefficients)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-        key = prefix + "coefficients"
-        table = state_dict.get(key)
-        legacy_spline = (
-            table is not None
-            and table.ndim == 3
-            and table.shape[1:] == (4, sum(self.widths))
-            and prefix + "frequencies" not in state_dict
-        )
-        if legacy_spline:
-            # Early spline checkpoints stored cubic polynomials, not Fourier rows.
-            state_dict[key] = self.coefficients
-            state_dict[prefix + "frequencies"] = self.frequencies
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
         if self.use_interpolation:
-            if legacy_spline:
-                self.spline_table = table.to(self.coefficients)
-                self.step = 10.0 / table.shape[0]
-            else:
-                self.build_spline()
+            self.build_spline()
 
     def forward(
         self,

@@ -80,6 +80,37 @@ def update_sigma_reparam(model, iterations=1):
 
 
 @torch.no_grad()
+def spectral_step(model, optimizer):
+    """Replay fixed-shape power iterations after the sharded optimizer update."""
+    from tace.utils.optimizer.hybrid_muon import ShardedMuon
+
+    if not isinstance(optimizer, ShardedMuon) or hasattr(model, "finetune_config"):
+        return update_sigma_reparam(model)
+    device = next(model.parameters()).device
+    if device.type != "cuda" or torch.cuda.is_current_stream_capturing():
+        return update_sigma_reparam(model)
+    # A parameter or buffer storage swap invalidates the captured pointers.
+    signature = tuple(
+        (t.data_ptr(), t.dtype, t.shape, t.stride())
+        for tensors in (model.parameters(), model.buffers())
+        for t in tensors
+    )
+    previous, graph = getattr(optimizer, "_spectral_step", (None, None))
+    if previous != signature:
+        optimizer._spectral_step = (signature, None)
+        return update_sigma_reparam(model)
+    if graph is None:
+        graph = torch.cuda.CUDAGraph()
+        with (
+            torch.cuda.device(device),
+            torch.cuda.graph(graph, capture_error_mode="thread_local"),
+        ):
+            update_sigma_reparam(model)
+        optimizer._spectral_step = (signature, graph)
+    graph.replay()
+
+
+@torch.no_grad()
 def fold_sigma_reparam(model):
     """Fold spectral scales into ordinary weights for inference, in place."""
     from tace.lightning.finetune import merge_finetune

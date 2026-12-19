@@ -302,8 +302,6 @@ def _regional_bucket_model(model):
         model.training
         and type(rep) is NodeRepresentation
         and not rep.use_dens
-        and not hasattr(rep, "uie_embedding")
-        and rep.uee_embeddings is None
         # ScaleShift counts atoms/receiver edges by graph (including legacy
         # isolated-atom behavior). ZBL and NLH scatter only to the receiver.
         and set(host._modules) - {"scale_shift", "zbl", "nlh"}
@@ -1008,7 +1006,7 @@ def _directed_edge_layout(model):
 
 def pack_multipole_graph(batch, packed, template=None, *, cutoff):
     """Pad support and spectral tables without adding sources to the real graphs."""
-    from tace.dataset.multipole_graph import FMM_INPUTS, multipole_graph
+    from tace.models.multipole import FMM_INPUTS, multipole_graph
 
     tree = batch if "fmm_node_shifts" in batch else multipole_graph(batch, cutoff)
     for key in FMM_INPUTS:
@@ -1049,7 +1047,7 @@ def pack_efs_training_batch(
     labels and their weights are ignored. Feed the result to PaddedEFSLoss only.
     """
     fields = set(batch.keys())
-    multipoles = hasattr(getattr(model.readout_fn, "representation", None), "nemora")
+    multipoles = hasattr(getattr(model.readout_fn, "representation", None), "llr")
     if multipoles:
         fields = {key for key in fields if not key.startswith("fmm_")}
     if _global_stress:
@@ -1125,7 +1123,7 @@ def pack_efs_training_batch(
     )
     slots = packed["ptr"].numel() - 1
     if multipoles:
-        cutoff = next(iter(model.readout_fn.representation.nemora.values())).cutoff
+        cutoff = model.readout_fn.representation.llr.cutoff
         pack_multipole_graph(batch, packed, _template, cutoff=cutoff)
     if max_graphs is not None:
         # Empty slots belong in the geometry ptr, but must not divide per-atom

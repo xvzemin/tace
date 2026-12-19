@@ -14,7 +14,6 @@ from equivariantx.nn import indexed_rows
 from equivariantx.o3 import SphericalHarmonics, harmonic_irreps, spherical_harmonics
 from equivariantx.utils import EdgePairs
 
-from ...dataset.quantity import PROPERTIES
 from ...utils.env import (
     acceleration_enabled,
     eqx_backend,
@@ -36,7 +35,6 @@ from .edge import (
     ElementEdgeEmbedding,
 )
 from .edge_inter import EDGE_INTERACTION
-from .fused import interaction_shells
 from .inter import (
     INTERACTION,
     O2CgtpInteraction,
@@ -51,12 +49,9 @@ from .prod import PRODUCT, FullyConnectedSymmetricContraction, PathProduct
 from .residual import get_resnet_layer
 from .scatter_norm import CutoffScatterNorm
 from .tece_oam_rra import BilinearACE, BilinearMoEACE, UvSO2Interaction
-from .ue import UniversalEquivariantEmbedding, UniversalInvariantEmbedding
 
 
 class NodeRepresentation(torch.nn.Module):
-    float64_buffers = ("degree_cutoffs",)
-
     def __init__(
         self,
         num_layers: int,
@@ -77,9 +72,6 @@ class NodeRepresentation(torch.nn.Module):
         atomic_basis: Dict,
         resnet: Dict,
         product_basis: Dict,
-        invariant_property: List[str],
-        equivariant_property: List[str],
-        universal_embedding: Dict,
         layer_norm: Dict,
         dropout: Dict,
         parity: bool | None,
@@ -99,8 +91,6 @@ class NodeRepresentation(torch.nn.Module):
         self.num_elements = len(atomic_numbers)
         self.num_channel = num_channel
         self.num_layers = num_layers
-        self.invariant_property = list(invariant_property)
-        self.equivariant_property = list(equivariant_property)
         self.register_buffer(
             "atomic_numbers", torch.tensor(atomic_numbers, dtype=torch.int64)
         )
@@ -159,35 +149,6 @@ class NodeRepresentation(torch.nn.Module):
                 "Shared product weights require the TECE-OAM-RRA-1.0 architecture."
             )
         equivalent_cgtp = (O3CgtpInteraction, O2CgtpInteraction, O3IctdInteraction)
-        schedule = atomic_basis["cutoff"]
-        if schedule is not None and any(
-            cls not in equivalent_cgtp for cls in interaction_classes
-        ):
-            raise ValueError(
-                "atomic_basis.cutoff requires cgtp, co3 or o2_cgtp interactions."
-            )
-        if schedule is not None and len(schedule) > 1:
-            self.shell_caps = tuple(cap for _, cap in schedule)
-            if self.use_luna:
-                self.register_buffer(
-                    "harmonic_degrees",
-                    torch.tensor(
-                        [l for l in range(lmax + 1) for _ in range(2 * l + 1)]
-                    ),
-                    persistent=False,
-                )
-            # Each degree ends at the last interval that still includes it.
-            self.register_buffer(
-                "degree_cutoffs",
-                torch.tensor(
-                    [
-                        max(r for r, cap in schedule if cap >= degree)
-                        for degree in range(lmax + 1)
-                    ],
-                    dtype=torch.float64,
-                ),
-                persistent=False,
-            )
         self.attenuation = attenuation
         if self.attenuation is not None:
             for layer, cls in enumerate(interaction_classes):
@@ -258,31 +219,16 @@ class NodeRepresentation(torch.nn.Module):
             issubclass(interaction_cls, O3MagneticWigner6jInteraction)
             for interaction_cls in interaction_classes
         )
-        uses_magnetic_interaction = (
+        self.use_magnetic_interaction = (
             uses_o2_magnetic_interaction or self.use_magnetic_wigner6j
         )
         if self.use_magnetic_wigner6j and not angular_basis["use_spin_orbit_coupling"]:
             raise ValueError("w6j_mag requires use_spin_orbit_coupling=True.")
-        uses_time_odd_property = any(
-            PROPERTIES[name].get("time_reversal", 1) == -1
-            for name in self.invariant_property + self.equivariant_property
-        )
         self.use_time_reversal = (
-            supports_time_reversal()
+            self.use_magnetic_interaction
             and not uses_so2_interaction
-            and (uses_magnetic_interaction or uses_time_odd_property)
+            and supports_time_reversal()
         )
-        if self.use_time_reversal:
-            time_odd_scalars = [
-                name
-                for name in self.invariant_property
-                if PROPERTIES[name].get("time_reversal", 1) == -1
-            ]
-            self.invariant_property = [
-                name for name in self.invariant_property if name not in time_odd_scalars
-            ]
-            self.equivariant_property.extend(time_odd_scalars)
-        self.use_magnetic_interaction = uses_magnetic_interaction
         self.use_magnetic_edge_attrs = uses_o2_magnetic_interaction
         self.magnetic_node_irreps_out = None
         self.magnetic_edge_irreps_out = None
@@ -359,19 +305,6 @@ class NodeRepresentation(torch.nn.Module):
         else:
             self.edge_embedding = embed(num_radial_basis=num_radial_basis, **options)
 
-        # === universal embedding ===
-        if len(self.invariant_property) > 0:
-            self.uie_embedding = UniversalInvariantEmbedding(
-                num_channel,
-                {
-                    k: v
-                    for k, v in universal_embedding.items()
-                    if k in self.invariant_property
-                },
-                bias=False,
-                mlp_type=mlp_type,
-            )
-
         # === Edge Update ===
         self.edge_updates = torch.nn.ModuleList(
             [
@@ -426,10 +359,6 @@ class NodeRepresentation(torch.nn.Module):
         }
 
         self.interactions = torch.nn.ModuleList()
-        if len(self.equivariant_property) > 0:
-            self.uee_embeddings = torch.nn.ModuleList()
-        else:
-            self.uee_embeddings = None
         self.products = torch.nn.ModuleList()
 
         for layer in range(num_layers):
@@ -449,43 +378,6 @@ class NodeRepresentation(torch.nn.Module):
                     else self.products[layer - 1].irreps_out,
                 )
             )
-            inter_irreps_out = self.interactions[layer].irreps_out
-            if hasattr(self, "degree_cutoffs") and not self.use_luna:
-                inter = self.interactions[layer]
-                if (
-                    type(inter) is O3CgtpInteraction
-                    and widths is None
-                    and not isinstance(self.edge_embedding, ElementEdgeEmbedding)
-                ):
-                    inter.rejector.prepare_shells(schedule)
-                inter.register_buffer(
-                    "path_degrees",
-                    torch.tensor(
-                        [path[1] for path in inter.rejector.instructions],
-                        dtype=torch.long,
-                    ),
-                    persistent=False,
-                )
-
-            # === UEE ===
-            if self.uee_embeddings is not None:
-                self.uee_embeddings.append(
-                    UniversalEquivariantEmbedding(
-                        irreps_in=inter_irreps_out,
-                        num_channel=num_channel,
-                        num_elements=len(atomic_numbers),
-                        config={
-                            k: v
-                            for k, v in universal_embedding.items()
-                            if k in self.equivariant_property
-                        },
-                        time_reversal=self.use_time_reversal,
-                        parity=parity,
-                    ),
-                )
-                prod_irreps_in = self.uee_embeddings[layer].irreps_out
-            else:
-                prod_irreps_in = inter_irreps_out
 
             # === Product ===
             product_cls = PRODUCT[product_basis["type"][layer]]
@@ -517,7 +409,7 @@ class NodeRepresentation(torch.nn.Module):
                     bias=product_basis["bias"],
                     stochastic_depth=dropout["stochastic_depth"],
                     parity=parity,
-                    irreps_in=prod_irreps_in,
+                    irreps_in=self.interactions[layer].irreps_out,
                     agnostic=product_basis["agnostic"],
                     use_time_reversal=self.use_time_reversal,
                     **product_options,
@@ -657,22 +549,14 @@ class NodeRepresentation(torch.nn.Module):
             else pairs.expand(pair_cutoff)
         )
         message_cutoff = None
-        if hasattr(self, "degree_cutoffs"):
-            message_cutoff = self.radial_basis.cutoff_fn(
-                radial_length, self.degree_cutoffs.to(radial_length)
-            )
-            if pairs is not None:
-                message_cutoff = pairs.expand(message_cutoff)
         if self.use_cutoff_scatter_norm:
             message_cutoff = CutoffScatterNorm.edge_weights(
-                edge_cutoff if message_cutoff is None else message_cutoff,
+                edge_cutoff,
                 data["edge_index"][1],
                 graph.lmp_natoms[0]
                 if graph.lmp_data is not None
                 else node_type.size(0),
-            )
-        if message_cutoff is not None:
-            message_cutoff = message_cutoff.to(self.model_dtype)
+            ).to(self.model_dtype)
 
         # === angular basis ===
         edge_wigner, edge_wigner_inv = self._spatial_frames(data, graph)
@@ -758,11 +642,6 @@ class NodeRepresentation(torch.nn.Module):
         # === node initialize ===
         node_feats = self.node_embedding(node_type)
         initial_feats = node_feats
-        if hasattr(self, "uie_embedding"):
-            uie_feats = self.uie_embedding(data)
-            node_feats = node_feats + uie_feats
-        else:
-            uie_feats = None
 
         edge_feats = self.edge_embedding(
             node_feats,
@@ -803,43 +682,19 @@ class NodeRepresentation(torch.nn.Module):
             )
 
         # === representation Learning ===
-        shells = None
-        if hasattr(self, "degree_cutoffs") and any(
-            hasattr(inter.rejector, "outer_shells") and inter.use_eqx
-            for inter in self.interactions
-        ):
-            shells = interaction_shells(
-                radial_length,
-                self.degree_cutoffs,
-                self.shell_caps,
-                data["edge_index"],
-                edge_attrs,
-                message_cutoff,
-                pairs,
-            )
         if self.use_luna:
             conv = self.interactions[0].rejector.fused_tp
             scale = edge_cutoff if message_cutoff is None else message_cutoff
             if scale is not None:
-                if hasattr(self, "degree_cutoffs"):
-                    scale = scale.index_select(1, self.harmonic_degrees)
                 edge_attrs = edge_attrs * scale
             luna_graph = conv.prepare_graph(
                 data["edge_index"], node_type.size(0), edge_attrs, pairs
             )
         prev_feats = []
         extra = {}
-        if hasattr(self, "nemora"):
-            from ..multipole_tree import multipole_tree
-
-            tree = multipole_tree(
-                data["positions"],
-                data["batch"],
-                graph.lattice,
-                data.get("pbc"),
-                next(iter(self.nemora.values())).cutoff,
-                data,
-            )
+        llr = getattr(self, "llr", None)
+        if llr is not None:
+            tree = llr.tree(data, graph.lattice)
         for idx, (edge_update, inter, prod) in enumerate(
             zip(self.edge_updates, self.interactions, self.products)
         ):
@@ -857,8 +712,6 @@ class NodeRepresentation(torch.nn.Module):
             interaction_inputs = {}
             if self.use_luna:
                 interaction_inputs["luna_graph"] = luna_graph
-            if shells and hasattr(inter.rejector, "outer_shells"):
-                interaction_inputs["shells"] = shells
             if pairs is not None:
                 interaction_inputs["edge_pairs"] = pairs
             if isinstance(inter, O3MagneticWigner6jInteraction):
@@ -892,8 +745,6 @@ class NodeRepresentation(torch.nn.Module):
             )
             if graph.lmp and idx == 0:
                 local_node_type = node_type_local
-            if self.uee_embeddings is not None:
-                node_feats = self.uee_embeddings[idx](node_feats, local_node_type, data)
             if forces_embedding is not None and idx == 0:
                 node_feats = node_feats + forces_embedding
             node_feats = prod(
@@ -902,11 +753,8 @@ class NodeRepresentation(torch.nn.Module):
                 sc,
                 data["batch"],
             )
-            if hasattr(self, "nemora") and str(idx) in self.nemora:
-                update, energy = self.nemora[str(idx)](node_feats, tree, initial_feats)
-                node_feats = node_feats + update
-                selected = energy[graph.num_atoms_arange, graph.node_fidelity].double()
-                extra["nemora_energy"] = extra.get("nemora_energy", 0) + selected
+            if llr is not None:
+                node_feats = llr(idx, node_feats, tree, initial_feats, graph, extra)
             if idx == self.num_layers - 1 and hasattr(self, "final_norm"):
                 node_feats = self.final_norm(node_feats)
             prev_feats.append(node_feats)
@@ -914,8 +762,6 @@ class NodeRepresentation(torch.nn.Module):
         return {
             "descriptors": prev_feats,
             **extra,
-            # "edge_descriptors": edge_descriptors,
-            "uie_feats": uie_feats,
             "noise_mask_tensor": noise_mask_tensor,
             "dens_batch_mask_tensor": dens_batch_mask_tensor,
             "magnetic_radial_basis": magnetic_radial_basis,

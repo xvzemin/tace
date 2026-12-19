@@ -568,8 +568,6 @@ def interaction_rule(
     """Return an in-place transform for a *copy* of an eligible host layer."""
     if type(module) not in _SPHERICAL_TYPES:
         return None, "requires an ordinary spherical O3CgtpInteraction"
-    if hasattr(module, "path_degrees"):
-        return None, "preserve degree-dependent interaction cutoffs"
     shared_radial = (
         shared_radial
         and backend == "cuda"

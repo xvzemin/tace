@@ -13,6 +13,7 @@ from tace.dataset.quantity import (
     PROPERTIES,
     ComputeFlag,
     hessian_pair_indices,
+    interaction_inputs,
     shape_fn_for_hessian,
 )
 from tace.utils.precision import DATA_DTYPE, apply_model_precision
@@ -107,12 +108,12 @@ class TensorModel(torch.nn.Module):
             )
         if (
             not self.lmp
-            and hasattr(getattr(self.readout_fn, "representation", None), "nemora")
+            and hasattr(getattr(self.readout_fn, "representation", None), "llr")
             and "fmm_node_shifts" not in data
         ):
-            from tace.dataset.multipole_graph import multipole_graph
+            from tace.models.multipole import multipole_graph
 
-            cutoff = next(iter(self.readout_fn.representation.nemora.values())).cutoff
+            cutoff = self.readout_fn.representation.llr.cutoff
             data.update(multipole_graph(data, cutoff))
         if self.uses_reciprocal_weights():
             if not torch.compiler.is_compiling():
@@ -139,22 +140,6 @@ class TensorModel(torch.nn.Module):
                 or self.flags.compute_atomic_stresses
             )
         )
-
-    def denorm(
-        self, out: Dict[str, Union[torch.Tensor, None]]
-    ) -> Dict[str, Union[torch.Tensor, None]]:
-        """
-        We always return:
-        -  normalized value in train
-        -  unnormalized value in val/test
-        """
-        if self.training:
-            return out
-        for k, v in self.readout_fn.normalizers.items():
-            out[k] = v.denorm(out[k])
-        if out["e_base_graph"] is not None:
-            out["energy"] = out["energy"] + out["e_base_graph"]
-        return out
 
     def first_derivative_fn(
         self, data: Dict[str, Tensor], graph: Graph, results: Dict[str, Tensor]
@@ -472,13 +457,7 @@ class TensorModel(torch.nn.Module):
         atomic_basis = getattr(self.readout_fn, "model_config", {}).get(
             "atomic_basis", {}
         )
-        atomic_basis_type = atomic_basis.get("type")
-        if isinstance(atomic_basis_type, str):
-            atomic_basis_type = [atomic_basis_type]
-        if atomic_basis_type is not None and any(
-            interaction == "uv_o2_mag" for interaction in atomic_basis_type
-        ):
-            embedding_property.add("initial_noncollinear_magmoms")
+        embedding_property.update(interaction_inputs(atomic_basis))
         return list(embedding_property)
 
     def get_target_property(self) -> list[str]:
@@ -487,13 +466,13 @@ class TensorModel(torch.nn.Module):
     def _set_target_property(self) -> None:
 
         target_property = self.get_target_property()
-        if hasattr(getattr(self.readout_fn, "representation", None), "nemora") and {
+        if hasattr(getattr(self.readout_fn, "representation", None), "llr") and {
             "edge_forces",
             "atomic_virials",
             "atomic_stresses",
         }.intersection(target_property):
             raise ValueError(
-                "NEMORA cannot decompose global derivatives over short-range edges."
+                "LLR cannot decompose global derivatives over short-range edges."
             )
 
         self.flags = ComputeFlag()
@@ -519,11 +498,9 @@ class TensorModel(torch.nn.Module):
         self._set_target_property()
 
     def _set_lammps_mliap(self, enable: bool = False) -> None:
-        if enable and hasattr(
-            getattr(self.readout_fn, "representation", None), "nemora"
-        ):
+        if enable and hasattr(getattr(self.readout_fn, "representation", None), "llr"):
             raise ValueError(
-                "NEMORA requires the global positions and cell, not ML-IAP ghost edges."
+                "LLR requires the global positions and cell, not ML-IAP ghost edges."
             )
         self.lmp = enable
 

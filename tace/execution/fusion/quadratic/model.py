@@ -270,7 +270,6 @@ class _OAMLRepresentation(NodeRepresentation):
 
         return {
             "descriptors": descriptors,
-            "uie_feats": None,
             "noise_mask_tensor": None,
             "dens_batch_mask_tensor": None,
             "magnetic_radial_basis": None,
@@ -308,8 +307,6 @@ def _validate(rep):
     require(
         not rep.use_dens
         and not rep.use_magnetic_interaction
-        and not hasattr(rep, "uie_embedding")
-        and rep.uee_embeddings is None
         and not hasattr(rep, "final_norm"),
         "extra embeddings/normalization",
     )

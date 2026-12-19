@@ -29,7 +29,7 @@ from tace.dataset.statistics import (
 )
 from tace.lightning.finetune import resolve_finetune
 from tace.lightning.lit_model import finetune, load_tace
-from tace.lightning.torch_model import create_model
+from tace.lightning.torch_model import create_model, resolve_model_class
 from tace.lightning.trainer import check_training_entry, train
 from tace.utils.cfg import deep_convert, save_full_cfg, training_cli
 from tace.utils.env import set_env, set_global_seed
@@ -77,6 +77,12 @@ def initialize(cfg):
     logging.debug("Data preparation device: %s", cfg["misc"]["device"])
     set_global_seed(cfg)
     set_precision(cfg)
+    config = cfg["model"]["config"]
+    _, is_tace_model = resolve_model_class(config)
+    if is_tace_model:
+        from tace.models.spherical.default import recursive_update
+
+        cfg["model"]["config"] = recursive_update(config, fill_defaults=False)
     save_full_cfg(cfg)
     return cfg
 

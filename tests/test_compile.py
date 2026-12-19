@@ -5,7 +5,6 @@ import sys
 import zipfile
 from copy import deepcopy
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Union
 from unittest.mock import Mock
 
 import pytest
@@ -1098,6 +1097,13 @@ def test_joint_artifact_contract(tmp_path, monkeypatch, caplog):
     assert cache.validate_inputs(values) == {"nodes": 4}
     unseen = (torch.randn(6, 3), torch.randn(6), values[2])
     assert cache.validate_inputs(unseen) == {"nodes": 6}
+    validation = JointArtifactCache(
+        tmp_path, dict(contract, trainable=[], prediction_keys=["energy"])
+    )
+    predict = validation.wrap(lambda x, *_: (x.sum(),), {"none_mask": [False]})
+    torch.testing.assert_close(predict(*unseen)[0], unseen[0].sum())
+    with pytest.raises(ValueError, match="output schema"):
+        validation.wrap(predict, {"none_mask": [False, False]})
     for bad in (
         (unseen[0], values[1], values[2]),
         (values[0].double(), values[1], values[2]),
@@ -1254,22 +1260,36 @@ def test_compile_avoids_size_dependent_reduction_fusion(
 
 
 @pytest.mark.parametrize(
-    "backend", [None, "eqx", "openequivariance", "cuequivariance", "lunaequivariance"]
+    "backend",
+    [
+        None,
+        "eqx",
+        "multipole",
+        "openequivariance",
+        "cuequivariance",
+        "lunaequivariance",
+    ],
 )
 def test_aoti_dependencies(tmp_path, monkeypatch, backend):
     model = torch.nn.Linear(2, 2)
     expected_libs = set()
-    if backend == "eqx":
-        import equivariantx as eqx  # noqa: F401
+    if backend in ("eqx", "multipole"):
+        if backend == "eqx":
+            import equivariantx  # noqa: F401
 
+            operator = torch.ops.eqx.gather_sum.default
+            expected_libs = {"equivariantx"}
+        else:
+            import tace.models.multipole  # noqa: F401
+
+            operator = torch.ops.tace_multipole.contract.default
+            expected_libs = {"tace.models.multipole"}
         graph = torch.fx.Graph()
-        operator = torch.ops.eqx.gather_sum.default
         inputs = tuple(
             graph.placeholder(arg.name) for arg in operator._schema.arguments
         )
         graph.output(graph.call_function(operator, inputs))
         model = torch.fx.GraphModule(torch.nn.Module(), graph)
-        expected_libs = {"equivariantx"}
     elif backend is not None:
         model = type(
             "Convolution",
@@ -1857,19 +1877,10 @@ def test_model_input_properties_include_required_embeddings():
                 "noncollinear_magnetic_forces",
             ]
         },
-        "model": {
-            "config": {
-                "universal_embedding": {
-                    "electric_field": {"enable": True},
-                    "magnetic_field": {"enable": False},
-                },
-                "atomic_basis": {"type": "cgtp"},
-            }
-        },
+        "model": {"config": {"atomic_basis": {"type": "cgtp"}}},
     }
 
     assert get_embedding_property(cfg) == [
-        "electric_field",
         "total_charge",
         "initial_collinear_magmoms",
         "initial_noncollinear_magmoms",
@@ -2021,22 +2032,14 @@ def test_compile_direct_hessian(dtype, interaction_type):
 
 
 class _MagneticEmbeddingReadout(torch.nn.Module):
-    def __init__(
-        self,
-        embedding_property: list[str],
-        atomic_basis_type: Union[str, None],
-    ) -> None:
+    def __init__(self, atomic_basis_type: str) -> None:
         super().__init__()
         self.scale = torch.nn.Parameter(torch.tensor(1.0), requires_grad=False)
         self.register_buffer("cutoff", torch.tensor(4.0))
         self.register_buffer("atomic_numbers", torch.tensor([1], dtype=torch.int64))
         self.target_property = ["energy", "forces"]
-        self.embedding_property = embedding_property
-        self.model_config = (
-            {"atomic_basis": {"type": atomic_basis_type}}
-            if atomic_basis_type is not None
-            else {}
-        )
+        self.embedding_property = []
+        self.model_config = {"atomic_basis": {"type": atomic_basis_type}}
         self.max_neighbors = None
 
     def forward(self, data, graph):
@@ -2241,24 +2244,9 @@ def test_trace_to_fx_removes_full_dynamic_slice_scatter():
     torch.testing.assert_close(traced(x, value), _slice_update(x, value))
 
 
-@pytest.mark.parametrize(
-    ("embedding_property", "atomic_basis_type"),
-    [
-        pytest.param([], "uv_o2_mag", id="o2-magnetic"),
-        pytest.param(
-            ["initial_noncollinear_magmoms"],
-            "cgtp",
-            id="universal-embedding",
-        ),
-    ],
-)
-def test_aoti_keeps_magnetic_embedding_without_magnetic_force_target(
-    embedding_property,
-    atomic_basis_type,
-):
-    model = CompileTensorModel(
-        _MagneticEmbeddingReadout(embedding_property, atomic_basis_type)
-    ).eval()
+@pytest.mark.parametrize("atomic_basis_type", ["uv_o2_mag", "w6j_mag"])
+def test_aoti_keeps_magnetic_embedding_without_magnetic_force_target(atomic_basis_type):
+    model = CompileTensorModel(_MagneticEmbeddingReadout(atomic_basis_type)).eval()
     sample = _magnetic_embedding_sample()
 
     assert "initial_noncollinear_magmoms" in get_need_property(

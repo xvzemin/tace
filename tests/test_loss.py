@@ -907,8 +907,6 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
 
 
 def test_optimizer_weight_decay_parameter_roles():
-    from e3nn import o3
-
     from tace.lightning.optimizer import (
         NO_WEIGHT_DECAY_NAMES,
         get_optimizer_param_groups,
@@ -925,10 +923,6 @@ def test_optimizer_weight_decay_parameter_roles():
         ScalarReadOut,
         TensorReadOut,
     )
-    from tace.models.spherical.ue import (
-        UniversalEquivariantEmbedding,
-        UniversalInvariantEmbedding,
-    )
 
     model = torch.nn.Module()
     # Names do not make continuous feature maps into lookups or output heads.
@@ -936,16 +930,6 @@ def test_optimizer_weight_decay_parameter_roles():
         model.add_module(name, torch.nn.Linear(3, 4))
     model.initial = ElementEmbedding(3, 4, bias=True)
     model.endpoints = Element2EdgeUpdate(0, 1, 3, 4, 4, 4, bias=True)
-    model.invariant = UniversalInvariantEmbedding(
-        4, {"energy": {}, "fidelity_idx": {"num_embeddings": 3}}, bias=True
-    )
-    model.equivariant = UniversalEquivariantEmbedding(
-        o3.Irreps("4x0e"),
-        4,
-        3,
-        {"electric_field": {"normalizer": 1.0}},
-        time_reversal=False,
-    )
     model.lookup = torch.nn.Embedding(3, 4)
     output_maps = []
     for cls in (

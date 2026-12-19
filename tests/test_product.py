@@ -2141,15 +2141,8 @@ def test_time_reversal_wigner6j_rejects_scatter_acceleration(
 
 
 def test_tece_expert_policy():
-    from tace.models.spherical.default import DEFAULT_MODEL_CONFIG, check_model_config
     from tace.models.spherical.inter import INTERACTION
 
-    for key in ("num_expert", "num_channel_per_expert", "use_shared_expert"):
-        assert key not in DEFAULT_MODEL_CONFIG["product_basis"]
-        with pytest.raises(
-            ValueError, match=f"product_basis.{key} is not configurable"
-        ):
-            check_model_config({"product_basis": {key: getattr(BilinearMoEACE, key)}})
     for geometric in ("cgtp", "o2_cgtp", "co3"):
         layers = [INTERACTION[geometric], INTERACTION["attn"]] * 4
         assert BilinearMoEACE.matches_stack(layers, 64, 4, 4)

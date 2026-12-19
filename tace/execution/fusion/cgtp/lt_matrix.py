@@ -443,8 +443,12 @@ def selected_mm(left, right):
     require_tensors((left, right))
     if os.environ.get("EQX_XL_LT_RADIAL", "1") != "1" or not eligible(left, right):
         return torch.mm(left, right)
-    stream = torch.cuda.current_stream(left.device)
     retained = CAPTURE_CONSTANTS.get()
+    # Unbucketed node counts change every step. Only tune the node gradient
+    # when a persistent graph owns the plan and its workspace.
+    if retained is None and left.shape[0] == 2560:
+        return torch.mm(left, right)
+    stream = torch.cuda.current_stream(left.device)
     plans = PLANS if retained is None else retained
     # Separate workspaces for independent streams; repeated calls on a stream
     # are ordered. Including stream avoids concurrent scratchpad reuse.

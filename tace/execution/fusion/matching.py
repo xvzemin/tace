@@ -227,8 +227,6 @@ def require_native_messages(rep, *, installed=()):
     """Whole schedules inline message/radial execution; reject opaque boundaries."""
     from tace.models.mlp import BATCH_MLP, MLP
 
-    if hasattr(rep, "degree_cutoffs"):
-        raise ValueError("This fused schedule requires a single interaction cutoff.")
     equivalents = dict(installed)
     radial_types = (*MLP.values(), *BATCH_MLP.values())
     for i, layer in enumerate(rep.interactions):

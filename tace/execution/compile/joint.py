@@ -124,7 +124,8 @@ class TrainingLoss(torch.nn.Module):
                 self.model(*(data[key] for key in self.model.input_keys)),
             )
         )
-        return self.loss_fn(predictions, data), tuple(predictions.values())
+        loss = None if self.loss_fn is None else self.loss_fn(predictions, data)
+        return loss, tuple(predictions.values())
 
 
 @dataclass(frozen=True)
@@ -146,8 +147,8 @@ class JointTraining:
     ----------
     model : CompileTensorModel
         Training model. Node and edge counts may vary between calls.
-    loss_fn : NormalLoss or UncertaintyLoss
-        Property losses, including label weights.
+    loss_fn : NormalLoss, UncertaintyLoss or None
+        Property losses, or None to compile validation outputs only.
     data : dict
         Prepared graph and labels. Structure count is static per program.
     """
@@ -170,7 +171,7 @@ class JointTraining:
             TensorSpec,
         )
 
-        if not _trace_only and not _cacheable_loss(loss_fn):
+        if loss_fn is not None and not _trace_only and not _cacheable_loss(loss_fn):
             raise ValueError(
                 "Compiled joint training requires unchanged built-in loss functions"
             )
@@ -194,7 +195,9 @@ class JointTraining:
         )
         n = len(self.keys)
         trainable = tuple(
-            i for i, p in enumerate(self.module.parameters()) if p.requires_grad
+            i
+            for i, p in enumerate(self.module.parameters())
+            if loss_fn is not None and p.requires_grad
         )
         self.trainable = trainable
 
@@ -205,6 +208,8 @@ class JointTraining:
                 args=args[:n],
                 tie_weights=False,
             )
+            if loss is None:
+                return tuple(p.detach() for p in predictions)
             gradients = torch.autograd.grad(
                 loss, tuple(args[n + i] for i in trainable), allow_unused=True
             )
@@ -340,6 +345,16 @@ class JointTraining:
             if backend == "inductor" and not _trace_only
             else None
         )
+        if (
+            compile_options is not None
+            and loss_fn is not None
+            and "fmm_m2l_inverse" in data
+            and not model.shape_padding
+        ):
+            # Fuse path-wise radial derivatives across the two edge/channel axes.
+            for key, value in (("max_fusion_size", 32), ("triton.max_tiles", 2)):
+                if key in compile_options:
+                    compile_options[key] = value
         runtime_values = tuple(
             data[key].detach().contiguous() for key in self.keys
         ) + tuple(value.detach() for value in state)
@@ -472,6 +487,8 @@ class JointTraining:
         inputs.extend([value.detach() for value in state])
         with torch.no_grad():
             values = self.run(*inputs)
+        if not self.trainable:
+            return dict(zip(self.module.model.output_keys, values, strict=True))
         split = 1 + len(self.trainable)
         loss, gradients, predictions = values[0], values[1:split], values[split:]
         parameters = [state[i] for i in self.trainable]

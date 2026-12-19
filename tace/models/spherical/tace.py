@@ -10,7 +10,7 @@ from e3nn import o3
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from equivariantx.o3 import harmonic_irreps
-from tace.dataset.quantity import PROPERTIES
+from tace.dataset.quantity import PROPERTIES, interaction_inputs
 from tace.utils.torch_scatter import scatter_sum
 
 from ..blocks import AtomicEnergy, ScaleShift
@@ -19,7 +19,7 @@ from ..short_range import Attenuation, NLHBasis, ZBLBasis
 from ..time_reversal import with_natural_parity
 from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_virials
 from .basis_change import DirectPolarizability, DirectVirials
-from .default import check_model_config
+from .default import check_model_config, recursive_update
 from .les import TACELES, required_les_irreps
 from .paths import to_possible_tp_irreps
 from .prod import resolve_product_type
@@ -68,7 +68,6 @@ class SphericalTACE(torch.nn.Module):
         scale_shift: Dict,
         short_range: Dict,
         long_range: Dict,
-        universal_embedding: Dict,
         angular_basis: Dict = {},
         node_update: Dict = {},
         special: Dict = {},
@@ -96,7 +95,7 @@ class SphericalTACE(torch.nn.Module):
             if k not in ("self", "kwargs") and not k.startswith("_")
         }
         cfg.update(kwargs)
-        self.model_config = cfg
+        self.model_config = recursive_update(cfg, fill_defaults=False)
         self.model_config["_target_"] = "tace.models.SphericalTACE"
         cfg = check_model_config(cfg)
         super().__init__()
@@ -110,9 +109,6 @@ class SphericalTACE(torch.nn.Module):
         self.num_layers = cfg["num_layers"]
         self.statistics = cfg["statistics"]
         self.special = cfg["special"]
-        self.embedding_property = (
-            cfg["invariant_property"] + cfg["equivariant_property"]
-        )
         self.register_buffer("cutoff", torch.tensor(cfg["cutoff"], dtype=torch.float64))
         self.register_buffer(
             "atomic_numbers", torch.tensor(cfg["atomic_numbers"], dtype=torch.int64)
@@ -126,9 +122,9 @@ class SphericalTACE(torch.nn.Module):
 
         # === Will be used in __init__ ===
         target_irreps = get_target_irreps(self.target_property, parity=cfg["parity"])
-        nemora = cfg["long_range"]["nemora"]
-        degree = cfg["Lmax"] if nemora["Lmax"] is None else nemora["Lmax"]
-        if nemora["enable"] and self.num_layers - 1 in nemora["layers"]:
+        llr = cfg["long_range"]["llr"]
+        degree = cfg["Lmax"] if llr["Lmax"] is None else llr["Lmax"]
+        if llr["enable"] and self.num_layers - 1 in llr["layers"]:
             degrees = min(degree, cfg["Lmax"])
             target_irreps.extend(str(ir) for _, ir in harmonic_irreps(degrees))
         les_cfg = cfg["long_range"]["les"]
@@ -144,12 +140,8 @@ class SphericalTACE(torch.nn.Module):
         if cfg["parity"] is False:
             self.target_irreps = with_natural_parity(self.target_irreps)
         path_irreps = self.target_irreps
-        path_properties = cfg["embedding_property"] + self.embedding_property
-        if any(
-            name in ("uv_o2_mag", "w6j_mag") for name in cfg["atomic_basis"]["type"]
-        ):
-            path_properties.append("initial_noncollinear_magmoms")
-        for name in path_properties:
+        self.embedding_property = interaction_inputs(cfg["atomic_basis"])
+        for name in cfg["embedding_property"] + self.embedding_property:
             path_irreps += o3.Irreps(PROPERTIES[name]["irreps"])
         self.path_irreps = o3.Irreps({ir for _, ir in path_irreps}).sort().irreps
 
@@ -183,36 +175,18 @@ class SphericalTACE(torch.nn.Module):
             product_basis=cfg["product_basis"],
             target_irreps=self.target_irreps,
             path_irreps=self.path_irreps,
-            invariant_property=cfg["invariant_property"],
-            equivariant_property=cfg["equivariant_property"],
-            universal_embedding=cfg["universal_embedding"],
             resnet=cfg["resnet"],
             layer_norm=cfg["layer_norm"],
             dropout=cfg["dropout"],
             parity=cfg["parity"],
         )
         self.use_time_reversal = self.representation.use_time_reversal
-        if nemora["enable"]:
-            from .nemora import NeuralMultipole
+        if llr["enable"]:
+            from ..multipole import MultipoleLayers
 
-            self.representation.nemora = torch.nn.ModuleDict(
-                {
-                    str(layer): NeuralMultipole(
-                        self.representation.irreps_outs[layer],
-                        cfg["cutoff"],
-                        nemora["num_channel"]
-                        or self.representation.interactions[layer].num_hidden_channel,
-                        degree,
-                        nemora["correlation"],
-                        self.num_fidelities,
-                        embedding_channels=cfg["num_channel"],
-                        powers=nemora["powers"],
-                    )
-                    for layer in nemora["layers"]
-                }
+            self.representation.llr = MultipoleLayers(
+                self.representation, llr, cfg["cutoff"], degree, self.num_fidelities
             )
-        if self.representation.use_magnetic_interaction:
-            self.embedding_property.append("initial_noncollinear_magmoms")
 
         if "direct_hessian" in self.target_property:
             irreps_in = self.representation.irreps_outs[-1]
@@ -400,13 +374,6 @@ class SphericalTACE(torch.nn.Module):
                 irreps_out="1o", **for_tensor_readout
             )
 
-        # self.normalizers = torch.nn.ModuleDict()
-        # for p in self.target_property:
-        #     self.normalizers[p] = Normalizer(
-        #         cfg['normalizer'][p].get('mean', 0.0),
-        #         cfg['normalizer'][p].get('rmsd', 1.0),
-        #     )
-
         from tace.utils.precision import configure_model_precision
 
         configure_model_precision(self, torch.get_default_dtype())
@@ -509,8 +476,8 @@ class SphericalTACE(torch.nn.Module):
                         node_type=graph.node_type,
                     )[num_atoms_arange, node_fidelity]
                 )
-            if "nemora_energy" in from_representation:
-                e_node = e_node + from_representation["nemora_energy"]
+            if "llr_energy" in from_representation:
+                e_node = e_node + from_representation["llr_energy"]
             e_graph = sum_node_energy(e_node, batch, num_graphs)
             e_node = e_base_node + e_node
             E = e_base_graph + e_graph
@@ -747,7 +714,6 @@ class SphericalTACE(torch.nn.Module):
         return {
             "energy": E,
             "node_energy": e_node,  # not include les
-            # "e_base_graph": e_base_graph,
             "direct_dipole": D,
             "direct_polarizability": ALPHA,
             "direct_forces": D_F,

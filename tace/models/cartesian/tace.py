@@ -29,8 +29,8 @@ class CartesianTACE(SphericalTACE):
     def __init__(self, **kwargs):
         if select_acceleration("eqx", "luna", kernel="conv") == "luna":
             raise ValueError("TACE_USE_LUNA requires spherical cgtp interactions.")
-        if kwargs.get("long_range", {}).get("nemora", {}).get("enable", False):
-            raise ValueError("NEMORA requires spherical O(3) CGTP transport.")
+        if kwargs.get("long_range", {}).get("llr", {}).get("enable", False):
+            raise ValueError("LLR requires spherical O(3) CGTP transport.")
         kwargs = deepcopy(kwargs)
         # Equivalent CGTP algorithms share paths; native storage uses ICTD.
         atomic = kwargs.get("atomic_basis", {})

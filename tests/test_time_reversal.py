@@ -25,7 +25,6 @@ from tace.models.spherical.nonlinear import get_nonlinear_layer
 from tace.models.spherical.paths import generate_paths
 from tace.models.spherical.readout import TensorReadOut
 from tace.models.spherical.tace import SphericalTACE
-from tace.models.spherical.ue import UniversalEquivariantEmbedding
 from tace.models.time_reversal import (
     spherical_harmonics_irreps,
     supports_time_reversal,
@@ -62,12 +61,6 @@ def _model_config() -> dict:
     config["readout_emlp"]["hidden"] = [2]
     config["readout_emlp"]["use_one_body_magmoms"] = False
     config["scale_shift"]["enable"] = False
-    return config
-
-
-def _time_reversal_model_config() -> dict:
-    config = _model_config()
-    config["universal_embedding"]["magnetic_field"]["enable"] = True
     return config
 
 
@@ -334,55 +327,6 @@ def test_readout_uses_selected_spatial_parity():
     assert complete_readout.irreps_out[0].ir.p == 1
 
 
-def test_universal_embedding_uses_property_time_reversal_metadata():
-    embedding = UniversalEquivariantEmbedding(
-        irreps_in=o3.Irreps("2x0e"),
-        num_channel=2,
-        num_elements=2,
-        config={"magnetic_field": {"normalizer": 1.0}},
-        time_reversal=True,
-    )
-    input_irrep = embedding.uee["magnetic_field"].irreps_in[0].ir
-    assert getattr(input_irrep, "t", 1) == (-1 if supports_time_reversal() else 1)
-
-    legacy_embedding = UniversalEquivariantEmbedding(
-        irreps_in=o3.Irreps("2x0e"),
-        num_channel=2,
-        num_elements=2,
-        config={"magnetic_field": {"normalizer": 1.0}},
-        time_reversal=False,
-    )
-    legacy_irrep = legacy_embedding.uee["magnetic_field"].irreps_in[0].ir
-    assert getattr(legacy_irrep, "t", 1) == 1
-
-
-@pytest.mark.skipif(
-    not supports_time_reversal(),
-    reason="the installed e3nn does not represent time-reversal parity",
-)
-def test_magnetic_field_uses_time_odd_equivariant_embedding():
-    config = _model_config()
-    config["parity"] = False
-    config["universal_embedding"]["magnetic_field"]["enable"] = True
-    model = SphericalTACE(**config)
-    representation = model.representation
-
-    assert representation.invariant_property == []
-    assert representation.equivariant_property == ["magnetic_field"]
-    ir = representation.uee_embeddings[0].uee["magnetic_field"].irreps_in[0].ir
-    assert ir.l == 1 and ir.p == -1 and ir.t == -1
-
-    config["parity"] = True
-    full_o3_model = SphericalTACE(**config)
-    full_o3_ir = (
-        full_o3_model.representation.uee_embeddings[0]
-        .uee["magnetic_field"]
-        .irreps_in[0]
-        .ir
-    )
-    assert full_o3_ir.l == 1 and full_o3_ir.p == 1 and full_o3_ir.t == -1
-
-
 def test_parity_selects_natural_or_complete_magnetic_paths():
     config = _model_config()
     config["parity"] = False
@@ -501,6 +445,7 @@ def test_o2_magnetic_interactions_keep_complete_soc_irreps():
     config["product_basis"].update(type="cgtp", correlation=2)
     model = SphericalTACE(**config)
 
+    assert model.representation.use_time_reversal
     for interaction in model.representation.interactions:
         output_lmax = (
             interaction.Lmax if interaction.correlation == 1 else interaction.lmax
@@ -538,7 +483,10 @@ def test_o2_magnetic_interactions_keep_complete_soc_irreps():
 def test_time_reversal_model_uses_default_eqx(monkeypatch):
     for name in ("TACE_USE_CUE", "TACE_USE_OEQ", "TACE_USE_EQX"):
         monkeypatch.delenv(name, raising=False)
-    config = _time_reversal_model_config()
+    config = _model_config()
+    config["atomic_basis"]["type"] = "w6j_mag"
+    config["angular_basis"]["magnetic_Lmax"] = 1
+    config["fidelity"][0]["magnetic_scale"] = 2.0
     config["product_basis"]["correlation"] = 3
     model = SphericalTACE(**config)
     representation = model.representation
@@ -557,18 +505,17 @@ def test_time_reversal_model_uses_default_eqx(monkeypatch):
     not supports_time_reversal(),
     reason="the installed e3nn does not represent time-reversal parity",
 )
-@pytest.mark.parametrize("time_reversal", [False, True])
-def test_o2_model_selects_time_reversal(monkeypatch, time_reversal):
+def test_o2_model_without_time_reversal(monkeypatch):
     for name in ("TACE_USE_CUE", "TACE_USE_OEQ", "TACE_USE_EQX"):
         monkeypatch.delenv(name, raising=False)
-    config = _time_reversal_model_config() if time_reversal else _model_config()
+    config = _model_config()
     config["mmax"] = 1
     config["atomic_basis"]["type"] = ["uv_o2"]
-    config["atomic_basis"]["edge_nonlinear"] = ["silu"]
+    config["radial_basis"]["apply_cutoff"] = False
     model = SphericalTACE(**config)
 
     assert model.representation.use_o2
-    assert model.representation.use_time_reversal is time_reversal
+    assert not model.representation.use_time_reversal
     assert all(
         ir.t == 1
         for _, ir in model.representation.interactions[0].rejector.local_irreps_out

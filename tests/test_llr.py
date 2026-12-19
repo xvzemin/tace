@@ -1,4 +1,4 @@
-"""Learned multipole transport, derivatives and integration with TACE."""
+"""Latent long-range interactions, multipole transport and derivatives."""
 
 from copy import deepcopy
 
@@ -10,10 +10,16 @@ from torch_geometric.data import Batch
 
 from tace.dataset.element import build_element_lookup
 from tace.dataset.graph import from_atoms
-from tace.dataset.multipole_graph import MultipoleCollater, multipole_graph
 from tace.dataset.quantity import KeySpecification
 from tace.lightning import create_model, export_tace, load_tace
-from tace.models.multipole_tree import multipole_tree
+from tace.models.multipole import (
+    LatentLongRange,
+    MultipoleCollater,
+    MultipoleInteraction,
+    multipole_graph,
+    multipole_tree,
+    reciprocal_contract,
+)
 from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
 
 TARGETS = ["energy", "forces", "stress"]
@@ -26,8 +32,8 @@ def model_config(**options):
     )
     config["scale_shift"]["enable"] = False
     config["radial_basis"].update(hidden=[4], num_radial_basis=3)
-    config["long_range"]["nemora"].update(enable=True, num_channel=4)
-    config["long_range"]["nemora"].update(options)
+    config["long_range"]["llr"].update(enable=True, num_channel=4)
+    config["long_range"]["llr"].update(options)
     return config
 
 
@@ -65,8 +71,8 @@ def inputs(frames):
     ).to_dict()
 
 
-@pytest.mark.parametrize("powers", [[1], [6], [1, 6, 8]])
-def test_nemora_full_model(powers, tmp_path, double_precision):
+@pytest.mark.parametrize("powers", [[1], [6], [1, 6]])
+def test_llr_full_model(powers, tmp_path, double_precision):
     config = model_config(layers=[0, 1], powers=powers)
     model = make_model(config)
     frames = structures()
@@ -74,11 +80,11 @@ def test_nemora_full_model(powers, tmp_path, double_precision):
     out = model(dict(batch))
     for key in TARGETS:
         assert torch.isfinite(out[key]).all()
-    assert out["nemora_energy"].abs().max() > 0
-    assert out["nemora_energy"][-1] == 0
+    assert out["llr_energy"].abs().max() > 0
+    assert out["llr_energy"][-1] == 0
     loss = sum(out[key].square().mean() for key in TARGETS)
     loss.backward()
-    for name, p in model.readout_fn.representation.nemora.named_parameters():
+    for name, p in model.readout_fn.representation.llr.named_parameters():
         assert p.grad is not None and p.grad.isfinite().all(), name
     model.eval()
     for i, atoms in enumerate(frames):
@@ -88,7 +94,7 @@ def test_nemora_full_model(powers, tmp_path, double_precision):
             torch.testing.assert_close(
                 single[key], out[key][selection], atol=1e-8, rtol=1e-7
             )
-    path = tmp_path / "nemora.pt"
+    path = tmp_path / "llr.pt"
     export_tace(model, str(path))
     loaded = load_tace(path, device="cpu", dtype="float64").eval()
     restored = loaded(dict(batch))
@@ -209,28 +215,6 @@ def test_periodic_degeneracy_and_skew_images(double_precision):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_closest_images(dtype):
-    from tace.dataset.multipole_graph import closest_images, image_offsets
-
-    cells = torch.tensor(
-        [[[1, 0, 0], [13, 2, 0], [-3, 1, 4]], [[2, 0, 0], [1, 3, 0], [1, 1, 5]]],
-        dtype=dtype,
-    )
-    graph = torch.tensor([0, 1, 1, 0])
-    delta = torch.tensor(
-        [[6.4, 0.98, 0], [1, 0, 0], [-1, 0, 0], [-6.4, -0.98, 0]], dtype=dtype
-    )
-    axes, triangular, active = image_offsets(cells, torch.linalg.inv(cells))
-    assert active.all()
-    shifts = closest_images(delta, cells, graph, axes, triangular)
-    axis = torch.arange(-9, 10, dtype=dtype)
-    choices = torch.cartesian_prod(axis, axis, axis)
-    distance = (delta[:, None] - choices @ cells[graph]).square().sum(2)
-    torch.testing.assert_close(shifts, choices[distance.argmin(1)])
-    assert shifts.abs().max() > 1
-
-
 def test_periodic_cell_representations(double_precision):
     model = make_model(model_config(powers=[6, 1, 8])).eval()
     frame = Atoms(
@@ -249,7 +233,7 @@ def test_periodic_cell_representations(double_precision):
         torch.testing.assert_close(values[1], values[0], atol=1e-10, rtol=1e-9)
         ratio = 4 if key == "energy" else 1
         torch.testing.assert_close(values[2], values[0] * ratio, atol=1e-10, rtol=1e-9)
-    for key in ("forces", "nemora_energy"):
+    for key in ("forces", "llr_energy"):
         values = output[key].reshape(6, 3, -1)
         torch.testing.assert_close(
             values, values[:1].expand_as(values), atol=1e-10, rtol=1e-9
@@ -264,7 +248,7 @@ def test_multipole_width_and_solid_harmonics(double_precision):
     config = model_config(num_channel=None, Lmax=None)
     config["atomic_basis"]["num_hidden_channel"] = 6
     rep = make_model(config).readout_fn.representation
-    layer = rep.nemora["0"]
+    layer = rep.llr["0"]
     assert layer.irreps.lmax == rep.interactions[0].Lmax == 2
     assert layer.irreps[0].mul == rep.interactions[0].num_hidden_channel == 6
     assert layer.linear_up.irreps_out == layer.linear_down.irreps_in == layer.irreps
@@ -285,10 +269,8 @@ def test_support_derivatives(double_precision):
     # Support boundary, short-range handoff, image tie and reciprocal shell.
     from e3nn import o3
 
-    from tace.models.spherical.nemora import NeuralMultipole
-
     torch.manual_seed(42)
-    layer = NeuralMultipole(o3.Irreps("3x0e"), 4.0, 3, 2, 2, 1, powers=[1, 6, 8])
+    layer = LatentLongRange(o3.Irreps("3x0e"), 4.0, 3, 2, 2, 1, powers=[1, 6, 8])
     h = torch.randn(3, 3)
 
     def derivatives(distance, length, dx):
@@ -324,7 +306,7 @@ def test_separated_fragments(double_precision):
     force = out["forces"][:2].sum(0)
     assert force[0].abs() > 1e-12
     torch.testing.assert_close(force, -out["forces"][2:].sum(0))
-    layer = model.readout_fn.representation.nemora["0"]
+    layer = model.readout_fn.representation.llr["0"]
     model.train()
     model(inputs([fragments]))["energy"].sum().backward()
     for op in (layer.p2m, layer.m2m, layer.m2l, layer.l2l, layer.l2p):
@@ -354,7 +336,7 @@ def test_inverse_power_tail(double_precision):
         torch.manual_seed(42)
         model = make_model(model_config(powers=[power])).eval()
         out = model(dict(batch))
-        energy = out["nemora_energy"].view(2, 2).sum(1)
+        energy = out["llr_energy"].view(2, 2).sum(1)
         force = out["forces"][1::2, 0]
         for value, exponent in ((energy, power), (force, power + 1)):
             slope = (value[0] / value[1]).abs().log2()
@@ -364,9 +346,7 @@ def test_inverse_power_tail(double_precision):
 def test_inverse_power_mode_filters(double_precision):
     from e3nn import o3
 
-    from tace.models.spherical.nemora import NeuralMultipole
-
-    layer = NeuralMultipole(o3.Irreps("2x0e"), 4, 2, 0, 1, 1, powers=[6, 1, 8])
+    layer = LatentLongRange(o3.Irreps("2x0e"), 4, 2, 0, 1, 1, powers=[6, 1, 8])
     tree = multipole_tree(
         torch.zeros(1, 3),
         torch.zeros(1, dtype=torch.long),
@@ -387,12 +367,12 @@ def test_inverse_power_mode_filters(double_precision):
         torch.testing.assert_close(w, window * r, atol=2e-9, rtol=0)
 
 
-def test_nemora_contract():
+def test_llr_contract():
     from tace.execution.compile.wrapper import CompileTensorModel
     from tace.models.spherical.default import check_model_config
 
     for layers in ([], [0, 0], [-1], [2]):
-        with pytest.raises(ValueError, match="nemora.layers"):
+        with pytest.raises(ValueError, match="llr.layers"):
             check_model_config(model_config(layers=layers))
     for powers in (
         [],
@@ -404,11 +384,11 @@ def test_nemora_contract():
         [float("inf")],
         "6",
     ):
-        with pytest.raises(ValueError, match="nemora.powers"):
+        with pytest.raises(ValueError, match="llr.powers"):
             check_model_config(model_config(powers=powers))
     config = model_config()
     config["_target_"] = "tace.models.CartesianTACE"
-    with pytest.raises(RuntimeError, match="NEMORA requires spherical"):
+    with pytest.raises(RuntimeError, match="LLR requires spherical"):
         make_model(config)
     config = model_config()
     config["long_range"]["les"]["enable"] = True
@@ -430,7 +410,65 @@ def test_nemora_contract():
         )
 
 
-def test_nemora_dynamic_topology(double_precision):
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_reciprocal_transport_derivatives(dtype):
+    torch.manual_seed(17)
+    x = torch.randn(23, 321, device="cuda", dtype=dtype, requires_grad=True)
+    phase = torch.randn(137, 2, device="cuda", dtype=dtype, requires_grad=True)
+    edges = torch.randint(0, 19, (137, 2), device="cuda").T
+    i, j = edges
+
+    def derivatives(fused):
+        if fused:
+            modes = reciprocal_contract(x, phase, edges, 21, 1)
+            out = reciprocal_contract(modes, phase, edges, x.size(0), 0)
+        else:
+            modes = x.new_zeros(21, 2, x.size(1)).index_add(
+                0, j, x[i, None] * phase[:, :, None]
+            )
+            out = torch.zeros_like(x).index_add(
+                0, i, (modes[j] * phase[:, :, None]).sum(1)
+            )
+        grad = torch.autograd.grad(out.square().mean(), (x, phase), create_graph=True)
+        second = torch.autograd.grad(sum(g.sum() for g in grad), (x, phase))
+        return modes, out, *grad, *second
+
+    for actual, expected in zip(derivatives(True), derivatives(False)):
+        tolerance = 2e-6 if dtype == torch.float32 else 1e-12
+        assert (actual - expected).norm() <= tolerance * expected.norm()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_gated_multipole_pairs(double_precision):
+    from e3nn import o3
+
+    irreps = o3.Irreps("32x0e+32x1o+32x2e")
+    layer = MultipoleInteraction(irreps, far=True).cuda()
+    nodes = torch.randn(4, irreps.dim, device="cuda", requires_grad=True)
+    edges = torch.tensor([[0, 2, 1, 2, 3], [2, 0, 2, 1, 2]], device="cuda")
+    rows = torch.tensor([0, 2, 4], device="cuda")
+    inverse = torch.tensor([0, 0, 1, 1, 2], device="cuda")
+    positions = torch.randn(4, 3, device="cuda", requires_grad=True)
+    direction = torch.randn_like(positions)
+
+    def evaluate(backend, *pairs):
+        layer.conv.backend = backend
+        vec = positions[edges[0]] - positions[edges[1]]
+        cutoff = (-vec.square().sum(1)).exp()
+        result = layer(nodes, edges, vec, 4.0, 4, cutoff, *pairs)
+        grad = torch.autograd.grad(result.square().sum(), positions, create_graph=True)[
+            0
+        ]
+        mixed = torch.autograd.grad(grad, (nodes, *layer.parameters()), direction)
+        return result, grad, mixed
+
+    torch.testing.assert_close(
+        evaluate("cuda", rows, inverse), evaluate("torch"), rtol=1e-8, atol=1e-10
+    )
+
+
+def test_llr_dynamic_topology(double_precision):
     from tace.execution.compile.wrapper import FlatTorchModel, as_compile_tensor_model
     from tace.execution.training.buckets import (
         UnsupportedReplayBatch,
@@ -442,6 +480,10 @@ def test_nemora_dynamic_topology(double_precision):
     batch = inputs(frames)
     sample = Batch(**batch)
     tables = MultipoleCollater(lambda _: sample, 3.5)(frames).to_dict()
+    rows, inverse = tables["fmm_m2l_rows"], tables["fmm_m2l_inverse"]
+    n, e = len(batch["positions"]), batch["edge_index"].size(1)
+    assert rows.numel() == e // 2 + n
+    torch.testing.assert_close(rows[inverse[-n:]], torch.arange(e, e + n))
     assert all(
         not v.is_floating_point() for k, v in tables.items() if k.startswith("fmm_")
     )

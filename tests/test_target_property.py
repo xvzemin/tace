@@ -2012,30 +2012,6 @@ def small_system(double_precision):
     return config, {key: value.to(device) for key, value in data.items()}
 
 
-def test_embedding_parity_paths(small_system):
-    from tace.models.adapter import TensorModel
-    from tace.models.spherical.tace import SphericalTACE
-
-    config, data = small_system
-    assert DEFAULT_MODEL_CONFIG["parity"] is None
-    config["parity"] = None
-    config["target_property"] = ["energy"]
-    config["universal_embedding"]["magnetic_field"]["enable"] = True
-    data["magnetic_field"] = data["positions"].new_tensor([[0.2, 0.1, -0.1]])
-    model = TensorModel(SphericalTACE(**config)).to(data["positions"].device)
-    core = model.readout_fn
-    assert {(ir.l, ir.p) for _, ir in core.target_irreps} == {(0, 1)}
-    assert {(ir.l, ir.p) for _, ir in core.representation.irreps_outs[-1]} == {(0, 1)}
-    intermediate = core.representation.products[0].irreps_out
-    assert (1, 1) in {(ir.l, ir.p) for _, ir in intermediate}
-    assert {(ir.l, ir.p) for _, ir in intermediate if ir.p != (-1) ** ir.l} == {(1, 1)}
-    output = model(data)
-    assert torch.isfinite(output["energy"]).all()
-    output["energy"].sum().backward()
-    gradients = [p.grad for p in model.parameters() if p.grad is not None]
-    assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
-
-
 @pytest.mark.parametrize(
     "denoising,all_layers", [(False, False), (False, True), (True, False)]
 )

@@ -98,7 +98,7 @@ class O3CgtpInteraction(Interaction):
                 radial = torch.cat((radial, torch.ones_like(radial[:, :1])), dim=-1)
         return radial, projection, radial_network
 
-    def _conv_weights(self, edge_feats, element, edge_pairs=None):
+    def _conv_weights(self, edge_feats, element, edge_pairs=None, cutoff=None):
         weights = self.conv_network(edge_feats)
         if element is not None:
             table, endpoints = element
@@ -108,19 +108,9 @@ class O3CgtpInteraction(Interaction):
             a, b = table if isinstance(table, tuple) else (table, table)
             offset = a[endpoints[0]] + b[endpoints[1]]
             weights = torch.add(weights, offset.to(weights), alpha=0.5)
-        return weights if edge_pairs is None else edge_pairs.expand(weights)
-
-    def _weighted_paths(self, edge_feats, element, edge_pairs, cutoff):
-        weights = self._conv_weights(edge_feats, element, edge_pairs)
-        if cutoff is None:
-            return weights
-        if hasattr(self, "path_degrees"):
-            factors = cutoff.index_select(1, self.path_degrees)
-            return (
-                weights.unflatten(-1, (-1, self.num_hidden_channel))
-                * factors.unsqueeze(-1)
-            ).flatten(1)
-        return weights * cutoff
+        if edge_pairs is not None:
+            weights = edge_pairs.expand(weights)
+        return weights if cutoff is None else weights * cutoff
 
     @property
     def conv_network(self):
@@ -267,7 +257,6 @@ class O3CgtpInteraction(Interaction):
         graph: Union[Graph, None] = None,
         element=None,
         edge_pairs=None,
-        shells=None,
         luna_graph=None,
     ) -> torch.Tensor:
         # ML-IAP gathers from owned and ghost atoms, but pair_i only indexes
@@ -304,15 +293,10 @@ class O3CgtpInteraction(Interaction):
             radial, projection, radial_network = self._radial_projection(
                 edge_feats, element, edge_pairs
             )
-            if shells is not None:
-                return self.rejector.forward_shells(
-                    node_feats, radial, projection, radial_network, shells, **receiver
-                )
             # Mixed-precision geometry already produced the spherical harmonics
             # before the interaction. The native vector kernel requires like dtypes.
             reuse_attrs = (
                 isinstance(self.rejector, O3TensorProductConv)
-                and not hasattr(self, "path_degrees")
                 and edge_attrs is not None
                 and edge_attrs.shape[-1] == self.rejector.eqx_tp.edge_dim
                 and graph is not None
@@ -334,9 +318,7 @@ class O3CgtpInteraction(Interaction):
                 else edge_pairs,
                 **receiver,
             )
-        conv_weights = self._weighted_paths(
-            edge_feats, element, edge_pairs, edge_cutoff
-        )
+        conv_weights = self._conv_weights(edge_feats, element, edge_pairs, edge_cutoff)
         return self.rejector(
             node_feats, edge_attrs, conv_weights, edge_index, **receiver
         )
@@ -361,7 +343,6 @@ class O3CgtpInteraction(Interaction):
         message_cutoff: torch.Tensor | None = None,
         element: tuple[torch.Tensor, torch.Tensor | None] | None = None,
         edge_pairs=None,
-        shells=None,
         luna_graph=None,
     ):
 
@@ -430,8 +411,6 @@ class O3CgtpInteraction(Interaction):
         message_inputs = {}
         if luna_graph is not None:
             message_inputs["luna_graph"] = luna_graph
-        if shells is not None:
-            message_inputs["shells"] = shells
         if magnetic_node_attrs is not None:
             message_inputs["magnetic_node_attrs"] = magnetic_node_attrs
         if element is not None:
@@ -576,9 +555,7 @@ class O2CgtpInteraction(O3CgtpInteraction):
                 if element is not None and isinstance(element[0], tuple)
                 else edge_pairs,
             )
-        conv_weights = self._weighted_paths(
-            edge_feats, element, edge_pairs, edge_cutoff
-        )
+        conv_weights = self._conv_weights(edge_feats, element, edge_pairs, edge_cutoff)
         return self.rejector(
             node_feats, conv_weights, edge_index, edge_wigner, edge_wigner_inv, graph
         )

@@ -884,6 +884,16 @@ def get_target_property(cfg: Dict) -> List[str]:
     return loss_property
 
 
+def interaction_inputs(atomic_basis: Dict) -> List[str]:
+    """Return the node properties required by the interaction layers."""
+    types = atomic_basis.get("type", ())
+    if isinstance(types, str):
+        types = [types]
+    if any(name in ("uv_o2_mag", "w6j_mag") for name in types):
+        return ["initial_noncollinear_magmoms"]
+    return []
+
+
 def get_embedding_property(cfg: Dict) -> List[str]:
     embedding_property = []
     les = cfg["model"]["config"].get("long_range", {}).get("les", {})
@@ -891,9 +901,6 @@ def get_embedding_property(cfg: Dict) -> List[str]:
         "use_charge_conservation", False
     ):
         embedding_property.append("total_charge")
-    for p, v in cfg["model"]["config"].get("universal_embedding", {}).items():
-        if v["enable"]:
-            embedding_property.append(p)
     for target in get_need_property(get_target_property(cfg), training=True):
         required = (
             PROPERTIES[target]["must_be_with"]
@@ -906,14 +913,9 @@ def get_embedding_property(cfg: Dict) -> List[str]:
                 and p not in embedding_property
             ):
                 embedding_property.append(p)
-    atomic_basis_type = cfg["model"]["config"].get("atomic_basis", {}).get("type")
-    if isinstance(atomic_basis_type, str):
-        atomic_basis_type = [atomic_basis_type]
-    if atomic_basis_type is not None and any(
-        interaction in ("uv_o2_mag", "o2_mag") for interaction in atomic_basis_type
-    ):
-        if "initial_noncollinear_magmoms" not in embedding_property:
-            embedding_property.append("initial_noncollinear_magmoms")
+    for name in interaction_inputs(cfg["model"]["config"].get("atomic_basis", {})):
+        if name not in embedding_property:
+            embedding_property.append(name)
     return embedding_property
 
 

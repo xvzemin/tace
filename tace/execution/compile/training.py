@@ -48,11 +48,11 @@ def export(exported, output, *, inductor_configs=None):
         for node in module.graph.nodes
         if isinstance(node.target, torch._ops.OpOverload)
         and (
-            node.target.namespace in {"tace_fused", "eqx"}
+            node.target.namespace in REGISTRATION_MODULES
             or node.target.namespace.startswith("eqx_")
         )
     }
-    unknown = namespaces.difference({"eqx"}, REGISTRATION_MODULES)
+    unknown = namespaces.difference(REGISTRATION_MODULES)
     if unknown:
         raise ValueError(
             f"Unknown operator namespaces in TACE execution export: {sorted(unknown)}"
@@ -81,7 +81,7 @@ def _package_namespaces(archive):
             with archive.open(name) as stream:
                 for extern in json.load(stream)["nodes"]:
                     namespace = extern["node"]["target"].partition("::")[0]
-                    if namespace in {"tace_fused", "eqx"} or namespace.startswith(
+                    if namespace in REGISTRATION_MODULES or namespace.startswith(
                         "eqx_"
                     ):
                         namespaces.add(namespace)
@@ -95,15 +95,11 @@ def _load_runner(path, device_index, *, single_threaded=False):
     with zipfile.ZipFile(path) as archive:
         namespaces = _package_namespaces(archive)
     for namespace in namespaces:
-        if namespace == "eqx":
-            import_module("equivariantx")
-        else:
-            module = REGISTRATION_MODULES.get(namespace)
-            if module is None:
-                raise ValueError(
-                    f"Unknown operator namespace {namespace!r} in the TACE execution package."
-                )
-            import_module(f"tace.execution.{module}")
+        if namespace not in REGISTRATION_MODULES:
+            raise ValueError(
+                f"Unknown operator namespace {namespace!r} in the TACE execution package."
+            )
+        import_module(REGISTRATION_MODULES[namespace])
     options = {"run_single_threaded": True} if single_threaded else {}
     runner = aoti_load_package(str(path), device_index=device_index, **options)
     require_cuda(runner.get_metadata()["AOTI_DEVICE_KEY"])

@@ -54,6 +54,7 @@ class LinearMap(LinearWeights, torch.nn.Module):
     """Apply each irrep matrix directly, without concatenating all weights."""
 
     normalize_weight = False
+    factor_widths = ()
 
     def scalar_matrix(self):
         """Return the normalized matrix of a single scalar coupling."""
@@ -66,6 +67,8 @@ class LinearMap(LinearWeights, torch.nn.Module):
     def forward(self, inputs, weight=None):
         from tace.models.linear import linear_weights
 
+        from .layout_adjoint import ColumnSlices
+
         if weight is not None:
             raise ValueError("CGTP owns its linear weights")
         matrices = linear_weights(self)
@@ -73,8 +76,6 @@ class LinearMap(LinearWeights, torch.nn.Module):
         input_slices = self.irreps_in.slices()
         input_blocks = None
         if os.environ.get("EQX_XL_LAYOUT_ADJOINTS", "1") == "1":
-            from .layout_adjoint import ColumnSlices
-
             input_blocks = ColumnSlices.apply(
                 inputs, tuple(c * ir.dim for c, ir in self.irreps_in)
             )
@@ -98,7 +99,9 @@ class LinearMap(LinearWeights, torch.nn.Module):
             else:
                 value = torch.matmul(block, matrix) * instruction.path_weight
             pieces[instruction.i_out].append(
-                value.transpose(1, 2).reshape(inputs.shape[0], co * ir.dim)
+                value
+                if self.factor_widths
+                else value.transpose(1, 2).reshape(inputs.shape[0], co * ir.dim)
             )
         outputs = []
         bias_offset = 0
@@ -109,10 +112,19 @@ class LinearMap(LinearWeights, torch.nn.Module):
                     value = value + term
             else:
                 value = inputs.new_zeros((inputs.shape[0], co * ir.dim))
+                if self.factor_widths:
+                    value = value.reshape(-1, ir.dim, co)
             if ir.is_scalar() and self.bias is not None:
                 value = value + self.bias[bias_offset : bias_offset + co]
                 bias_offset += co
             outputs.append(value)
+        if self.factor_widths:
+            blocks = [
+                ColumnSlices.apply(value, self.factor_widths) for value in outputs
+            ]
+            return tuple(torch.cat(parts, dim=1).flatten(1) for parts in zip(*blocks))
+        if len(outputs) == 1:
+            return outputs[0]
         return torch.cat(outputs, dim=-1)
 
 
@@ -300,11 +312,14 @@ class NodeProduct(torch.nn.Module):
         if getattr(self, "layout_adjoints", False):
             from .layout_adjoint import ColumnSlices, Permutation
 
-            projected = Permutation.apply(
-                projected, self.factor_index, self.factor_inverse_index
-            )
-            widths = (self.factor_dim,) * self.num_inputs
-            factor_blocks = ColumnSlices.apply(projected, widths)
+            if self.linear_up.factor_widths:
+                factor_blocks = projected
+            else:
+                projected = Permutation.apply(
+                    projected, self.factor_index, self.factor_inverse_index
+                )
+                widths = (self.factor_dim,) * self.num_inputs
+                factor_blocks = ColumnSlices.apply(projected, widths)
         else:
             projected = projected.index_select(-1, self.factor_index)
             factors = projected.reshape(
@@ -428,18 +443,10 @@ class Representation(torch.nn.Module):
             and os.environ.get("EQX_XL_COMPRESSED_RADIAL", "1") == "1"
         )
         extra = {}
-        if hasattr(self, "nemora"):
-            from tace.models.multipole_tree import multipole_tree
-
+        llr = getattr(self, "llr", None)
+        if llr is not None:
             initial_feats = nodes
-            tree = multipole_tree(
-                data["positions"],
-                data["batch"],
-                graph.lattice,
-                data.get("pbc"),
-                next(iter(self.nemora.values())).cutoff,
-                data,
-            )
+            tree = llr.tree(data, graph.lattice)
         descriptors, element_offsets = [], {}
         for index, (inter, product) in enumerate(zip(self.interactions, self.products)):
             residual_bb = inter.resnetBB(nodes) if hasattr(inter, "resnetBB") else None
@@ -482,18 +489,14 @@ class Representation(torch.nn.Module):
                 message = inter.norm2(message)
             shortcut = residual_bb if residual_bb is not None else residual_ab
             nodes = product(message, node_type, shortcut, data["batch"])
-            if hasattr(self, "nemora") and str(index) in self.nemora:
-                update, energy = self.nemora[str(index)](nodes, tree, initial_feats)
-                nodes = nodes + update
-                selected = energy[graph.num_atoms_arange, graph.node_fidelity].double()
-                extra["nemora_energy"] = extra.get("nemora_energy", 0) + selected
+            if llr is not None:
+                nodes = llr(index, nodes, tree, initial_feats, graph, extra)
             if index == self.num_layers - 1 and hasattr(self, "final_norm"):
                 nodes = self.final_norm(nodes)
             descriptors.append(nodes)
         return dict(
             descriptors=descriptors,
             **extra,
-            uie_feats=None,
             noise_mask_tensor=None,
             dens_batch_mask_tensor=None,
             magnetic_radial_basis=None,
@@ -513,11 +516,6 @@ def validate(source):
     representation = source.readout_fn.representation
     if representation.use_dens or representation.use_magnetic_interaction:
         raise ValueError("Denoising and magnetic paths are outside the CGTP contract")
-    if (
-        hasattr(representation, "uie_embedding")
-        or representation.uee_embeddings is not None
-    ):
-        raise ValueError("External-field embeddings are outside the CGTP contract")
     from tace.models.spherical.edge import (
         ElementEdgeEmbedding,
         IdentityEdgeEmbedding,
@@ -682,7 +680,7 @@ class CgtpTrainingModel(torch.nn.Module):
             for buffer in module.buffers()
         )
         readout = copy.deepcopy(model.readout_fn, memo)
-        if not hasattr(readout.representation, "nemora"):
+        if not hasattr(readout.representation, "llr"):
             enable_padded_readout(readout)
         readout.oam_xl_gradient_schedule = "fused"
         persistent = set(model.readout_fn.state_dict())
@@ -793,9 +791,16 @@ class CgtpTrainingModel(torch.nn.Module):
                     index.sort().values, torch.arange(index.numel(), device=device)
                 ):
                     raise ValueError("Product factors must form a complete permutation")
-                product.register_buffer(
-                    "factor_inverse_index", index.argsort(), persistent=False
-                )
+                # Split adjacent channels in the GEMM output before packing irreps.
+                if list(product.linear_up.irreps_out) == [
+                    (width * product.num_inputs, ir)
+                    for _, ir in product.coefs[0].irreps_in
+                ] and all(mul == width for mul, _ in product.coefs[0].irreps_in):
+                    product.linear_up.factor_widths = (width,) * product.num_inputs
+                else:
+                    product.register_buffer(
+                        "factor_inverse_index", index.argsort(), persistent=False
+                    )
                 product.gate_partition_widths = tuple(
                     stop - start for start, stop in product.gate_slices
                 )

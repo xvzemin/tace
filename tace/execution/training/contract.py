@@ -199,7 +199,7 @@ def _graph_contract(trace):
         topology.update(json_bytes((epoch, row)))
         topology.update(b"\n")
     custom = namespaces.difference({"aten", "prims"})
-    if custom.difference({"eqx"}, REGISTRATION_MODULES):
+    if custom.difference(REGISTRATION_MODULES):
         raise ValueError(f"unsupported custom operator namespaces: {sorted(custom)}")
 
     return topology.hexdigest(), constants, custom
@@ -281,7 +281,9 @@ def _training_host_contract(model, objective, trace):
     # though its name remains in this frontend trace. Match the installed op
     # sources, not unrelated serving code, benchmarks or documentation.
     packages = ("equivariantx",) if custom else ()
-    if custom.intersection(REGISTRATION_MODULES):
+    if "tace_multipole" in custom:
+        packages += (REGISTRATION_MODULES["tace_multipole"],)
+    if custom - {"eqx", "tace_multipole"}:
         packages += ("tace.execution.fusion.kernels", "tace.execution.fusion")
     return {
         "graph": topology,
