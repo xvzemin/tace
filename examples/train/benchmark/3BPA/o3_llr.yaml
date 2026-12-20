@@ -1,0 +1,10 @@
+defaults:
+  - o3
+  - _self_
+
+model:
+  config:
+    long_range:
+      llr:
+        enable: true
+        powers: [1]

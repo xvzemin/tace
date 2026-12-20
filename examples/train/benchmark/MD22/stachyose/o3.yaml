@@ -1,0 +1,9 @@
+defaults:
+  - ../base@_global_
+  - _self_
+
+misc:
+  project_name: MD22-stachyose
+
+dataset:
+  train_file: ${oc.env:HOME}/dataset/MD22/xyz/md22_stachyose.xyz

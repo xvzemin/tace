@@ -3,30 +3,18 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from typing import Callable, Dict, List, Optional
+from typing import Dict, List, Optional
 
 import torch
 
 from .common import (
     apply_element_weights,
+    hessian_loss,
     num_atoms_per_graph,
     polarization_error_per_atom,
     tensor_loss,
 )
-
-LOSS_FN: Dict[str, Callable] = {}
-
-
-def register_loss(func: Callable = None, *, key: str = None):
-    def decorator(f: Callable):
-        k = key if key is not None else f.__name__
-        LOSS_FN[k] = f
-        return f
-
-    if func is None:
-        return decorator
-    else:
-        return decorator(func)
+from .registry import register_loss
 
 
 @register_loss
@@ -112,6 +100,11 @@ def mse_direct_forces(
     ][batch].unsqueeze(-1)
     total_weight = apply_element_weights(total_weight, label, element_weights)
     return torch.mean(torch.square(pred[key] - label[key]) * total_weight)
+
+
+@register_loss
+def mse_direct_hessian(pred, label, reduction="structure"):
+    return hessian_loss(pred, label, "direct_hessian", "mse", reduction)
 
 
 @register_loss

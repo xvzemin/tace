@@ -1,0 +1,9 @@
+hydra:
+  run:
+    dir: outputs/o3_les
+
+model:
+  config:
+    long_range:
+      les:
+        enable: true

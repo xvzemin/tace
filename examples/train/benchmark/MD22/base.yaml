@@ -1,0 +1,49 @@
+# Shared two-layer CGTP model for one complete MD22 trajectory.
+defaults:
+  - ../../TACE/tace@_global_
+  - _self_
+
+hydra:
+  job:
+    chdir: true
+  run:
+    dir: outputs/o3
+
+trainer:
+  max_epochs: 100
+  limit_val_batches: 0
+
+dataset:
+  train_file: ???
+  no_valid_set: true
+  storage_mode: clmdb
+  shard_dirs: [../graphCache]
+
+callbacks:
+  checkpoint_epoch:
+    monitor: ${synth_metric.monitor_metric_name}
+    save_top_k: 3
+
+synth_metric: "${oc.create:{monitor_metric_name: train/forces_rmse}}"
+
+scheduler: >-
+  ${oc.create:{_target_: torch.optim.lr_scheduler.CosineAnnealingLR,
+  T_max: ${trainer.max_epochs}, eta_min: 1e-6}}
+
+loss:
+  loss_property: [energy, forces]
+  loss_function_name: [mse_energy_per_atom, mse_forces]
+  loss_property_weights: [1.0, 10.0]
+  loss_function_kwargs: [{}, {}]
+
+model:
+  config:
+    num_layers: 2
+    product_basis:
+      correlation: 3
+    long_range:
+      llr:
+        correlation: ${model.config.product_basis.correlation}
+    fidelity:
+      - name: PBE+MBD
+        atomic_energy: null

@@ -1,15 +1,11 @@
-# import tomli
-# import importlib.resources
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
-# def get_version():
-#     with importlib.resources.open_text("tace", "pyproject.toml") as f:
-#         pyproject = tomli.load(f)
-#     return pyproject["project"]["version"]
+__version__ = "0.2.5"
 
-# __version__ = get_version()
-
-__version__ = "0.2.4"
-
+from .execution import optimize as optimize
 from .utils.env import set_tf32
 
 set_tf32()

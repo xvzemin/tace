@@ -1,0 +1,9 @@
+defaults:
+  - ../base@_global_
+  - _self_
+
+misc:
+  project_name: MD22-Ac-Ala3-NHMe
+
+dataset:
+  train_file: ${oc.env:HOME}/dataset/MD22/xyz/md22_Ac-Ala3-NHMe.xyz

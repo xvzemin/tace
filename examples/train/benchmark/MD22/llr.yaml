@@ -1,0 +1,9 @@
+hydra:
+  run:
+    dir: outputs/o3_llr
+
+model:
+  config:
+    long_range:
+      llr:
+        enable: true
