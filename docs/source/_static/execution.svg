@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 635" role="img" aria-labelledby="title desc">
+  <title id="title">Automatic execution in TACE</title>
+  <desc id="desc">Training selects a plan for loss and gradients. Validation uses a separate prediction pass. Python, ASE, TorchSim and NVIDIA ALCHEMI Toolkit use weights or an exported inference package. LAMMPS requires its own loader.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#637996"/>
+    </marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; font-size: 16px; fill: #213550; text-anchor: middle }
+      .heading { font-weight: bold; font-size: 17px }
+      .mode { font-family: "DejaVu Sans Mono", monospace; font-weight: bold; fill: #164b91; font-size: 18px }
+      .note { font-size: 15px; fill: #445b75 }
+      .box { fill: white; stroke: #c4d3e6; stroke-width: 1.5 }
+      .line { stroke: #637996; stroke-width: 2; fill: none; marker-end: url(#arrow) }
+    </style>
+  </defs>
+  <rect width="940" height="635" rx="18" fill="#f2f6fb"/>
+  <rect x="330" y="18" width="280" height="46" rx="10" fill="#19385f"/>
+  <text x="470" y="48" class="mode" style="fill:white">TACE_EXECUTION=auto</text>
+  <path class="line" d="M470 64V80H166V101"/>
+  <path class="line" d="M470 64V101"/>
+  <path class="line" d="M470 80H774V101"/>
+  <text class="heading" x="166" y="126">CUDA training</text>
+  <text class="heading" x="470" y="126">Validation during fit</text>
+  <text class="heading" x="774" y="126">LAMMPS export</text>
+  <text class="note" x="166" y="151">First supported plan</text>
+  <text class="note" x="470" y="151">Separate prediction pass</text>
+  <text class="note" x="774" y="151">First supported package</text>
+  <rect class="box" x="22" y="170" width="288" height="64" rx="10"/>
+  <text class="mode" x="166" y="196">fused</text>
+  <text x="166" y="219">Whole-model CUDA plan</text>
+  <path class="line" d="M166 234V255"/>
+  <rect class="box" x="22" y="260" width="288" height="64" rx="10"/>
+  <text class="mode" x="166" y="286">compile</text>
+  <text x="166" y="309">PyTorch training graph</text>
+  <path class="line" d="M166 324V345"/>
+  <rect class="box" x="22" y="350" width="288" height="64" rx="10"/>
+  <text class="mode" x="166" y="376">regional / eager</text>
+  <text x="166" y="399">Fuse eligible blocks, if any</text>
+  <rect class="box" x="326" y="170" width="288" height="64" rx="10"/>
+  <path class="line" d="M310 202H325"/>
+  <text class="mode" x="470" y="196">model adapter</text>
+  <text x="470" y="219">No training graph replay</text>
+  <rect class="box" x="326" y="260" width="288" height="64" rx="10"/>
+  <path class="line" d="M310 292H325"/>
+  <text class="mode" x="470" y="286">compile</text>
+  <text x="470" y="309">PyTorch prediction graph</text>
+  <rect class="box" x="326" y="350" width="288" height="64" rx="10"/>
+  <path class="line" d="M310 382H325"/>
+  <text class="mode" x="470" y="376">regional / eager</text>
+  <text x="470" y="399">Same forward operators</text>
+  <rect class="box" x="630" y="170" width="288" height="64" rx="10"/>
+  <text class="mode" x="774" y="196">optimized-throughput</text>
+  <text x="774" y="219">FP32 CUDA · single rank</text>
+  <path class="line" d="M774 234V255"/>
+  <rect class="box" x="630" y="260" width="288" height="64" rx="10"/>
+  <text class="mode" x="774" y="286">aoti</text>
+  <text x="774" y="309">General ML-IAP package</text>
+  <text class="note" x="774" y="359">For multiple ranks, specify</text>
+  <text class="mode" x="774" y="385">--backend aoti</text>
+  <text class="note" x="318" y="442">CPU training and validation use eager by default.</text>
+  <path d="M22 461H918" stroke="#c4d3e6" stroke-width="1.5"/>
+  <text class="heading" x="470" y="493">Inference · Python, ASE, TorchSim, NVIDIA ALCHEMI Toolkit</text>
+  <rect class="box" x="22" y="514" width="436" height="96" rx="10"/>
+  <text class="mode" x="240" y="542">weights (.pt / .ckpt)</text>
+  <text x="240" y="570">Eager model with selected operators</text>
+  <text class="note" x="240" y="592">No model compilation by default</text>
+  <rect class="box" x="482" y="514" width="436" height="96" rx="10"/>
+  <text class="mode" x="700" y="542">exported graph (.pt2)</text>
+  <text x="700" y="570">Run the packaged prediction graph</text>
+  <text class="note" x="700" y="592">tace-export-eval --backend aoti</text>
+</svg>

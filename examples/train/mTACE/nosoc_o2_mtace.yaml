@@ -1,0 +1,28 @@
+# Share the magnetic training setup and override the CrN data and non-SOC settings.
+defaults:
+  - soc_o2_mtace@_global_
+  - _self_
+
+dataset:
+  sources:
+    default:
+      train: ${oc.env:HOME}/dataset/CrN/collinear_CrN_train.xyz
+      valid: ${oc.env:HOME}/dataset/CrN/collinear_CrN_val.xyz
+      valid_ratio: null
+  train_dataloader:
+    global_batch: 4
+  valid_dataloader:
+    global_batch: 4
+  shard_dirs:
+    - ${oc.env:HOME}/dataset/CrN/graphCache
+
+model:
+  config:
+    fidelity:
+      - name: PBE
+        atomic_energy: null
+        magnetic_scale:
+          7: 0.3
+          24: 3.5
+    angular_basis:
+      use_spin_orbit_coupling: false

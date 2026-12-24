@@ -3,98 +3,180 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from typing import Union
+import sys
+from pathlib import Path
 
 import numpy as np
 import torch
 from ase import units
-from ase.calculators.calculator import (
-    Calculator,
-    PropertyNotImplementedError,
-    all_changes,
-)
+from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.mixing import SumCalculator
-from torch_geometric.loader import DataLoader
+from torch.nn.modules import module as module_hooks
 
-from tace.dataset.graph import from_atoms
+from tace import load_tace
+from tace.dataset.graph import GraphBatch, GraphData, from_record
+from tace.dataset.io.records import record_from_atoms
+from tace.dataset.neighbour_list import DEFAULT_NL_BACKEND, VerletNeighborList
 from tace.dataset.quantity import (
-    KEYS,
-    PROPERTY,
+    PROPERTIES,
+    STATE_FIELDS,
     KeySpecification,
-    update_keyspec_from_kwargs,
 )
-from tace.lightning import load_tace
-from tace.utils._global import DEVICE
-from tace.utils.env import enable_acceleration
+from tace.models.adapter import TensorModel
+from tace.utils.env import enable_acceleration, resolve_device
+
+
+def _same_value(previous, current, tol: float) -> bool:
+    if previous is None or current is None:
+        return previous is current
+    previous = np.asarray(previous)
+    current = np.asarray(current)
+    if previous.shape != current.shape:
+        return False
+    if np.issubdtype(previous.dtype, np.number) and np.issubdtype(
+        current.dtype, np.number
+    ):
+        return bool(np.allclose(previous, current, atol=tol, rtol=0.0))
+    return bool(np.array_equal(previous, current))
+
+
+def _single_model_input(model, graph, device):
+    """Stage one stock graph without building reconstruction metadata."""
+    # The two native entry points both consume dict(data.items()). Looking
+    # up the loaded AOTI type avoids importing the compiler for eager users.
+    aoti = sys.modules.get("tace.execution.compile.aot")
+    adaptive = sys.modules.get("tace.execution.inference.adaptive")
+    if (
+        type(graph) is GraphData
+        and type(model)
+        in (
+            TensorModel,
+            getattr(aoti, "AOTICompiledTensorModel", None),
+            getattr(adaptive, "AdaptiveInference", None),
+        )
+        and device.type in ("cpu", "cuda")
+        and not {"forward", "prepare_property_data"}.intersection(vars(model))
+        and model._compiled_call_impl is None
+        and not (
+            model._forward_hooks
+            or model._forward_pre_hooks
+            or model._backward_hooks
+            or model._backward_pre_hooks
+            or module_hooks._global_forward_hooks
+            or module_hooks._global_forward_pre_hooks
+            or module_hooks._global_backward_hooks
+            or module_hooks._global_backward_pre_hooks
+        )
+    ):
+        fields = dict(graph.items())
+        n = fields.get("num_nodes")
+        if type(n) is int and all(
+            k == "num_nodes"
+            or (
+                type(t) is torch.Tensor
+                and t.layout == torch.strided
+                and not t.is_nested
+                and "batch" not in PROPERTIES.get(k, {})
+            )
+            for k, t in fields.items()
+        ):
+            for k, t in fields.items():
+                if k != "num_nodes":
+                    # Singleton batching adds a leading dimension to scalars
+                    # and creates independent, contiguous storage even on CPU.
+                    fields[k] = (t[None] if t.ndim == 0 else t).to(
+                        device=device,
+                        non_blocking=True,
+                        copy=True,
+                        memory_format=torch.contiguous_format,
+                    )
+            fields["batch"] = torch.zeros(n, dtype=torch.long, device=device)
+            fields["ptr"] = torch.tensor([0, n], dtype=torch.long).to(
+                device, non_blocking=True
+            )
+            return fields
+    # Custom models and hooks can inspect num_graphs or call to_graphs().
+    return GraphBatch.from_graphs([graph]).to(device)
+
+
+def _host_results(outputs, properties):
+    """Copy the calculator's requested tensors to CPU before exposing them to ASE."""
+    values = {key: outputs[key].detach() for key in properties}
+    if len(values) > 1:
+        device = next(iter(values.values())).device
+        if device.type == "cuda" and all(t.device == device for t in values.values()):
+            last = max(values, key=lambda key: values[key].numel())
+            for key, t in values.items():
+                if key != last:
+                    # Only scalar/small tensor copies may allocate pinned host memory.
+                    values[key] = t.to("cpu", non_blocking=t.numel() <= 9)
+            # This blocking copy fences earlier transfers on the same CUDA stream.
+            values[last] = values[last].cpu()
+            return values
+    return {key: t.cpu() for key, t in values.items()}
 
 
 class TACEAseCalc(Calculator):
-    """
-    Initialize a TACEAseCalc. We support the most fundamental potential energy surface property and multi-fidelity,
-    multi-head, etc. For some advanced features, you need to store the attributes that need to be embedded in atoms.info,
-    atoms.arrays or add a funciton by yourself. If you only need to predict, you can directly use the `tace-eval`
-    command. It will output the predicted files, and if you add the `--test` option, it will also output the errors.
+    """Evaluate a TACE model on ASE atoms.
 
     Parameters
     ----------
     model : str, pathlib.Path or torch.nn.Module
-        Model file, registered foundation model name, or loaded model instance.
-        Files may end in .pt, .pth, .ckpt, or .pt2.
-    dtype : str, optional
-        Model dtype for computations, e.g., float32 or float64.
-    device : str, optional
-        The device to run computations on, e.g., cpu or cuda.
-        If None, the device is automatically inferred.
+        Foundation model name, model file, or loaded model.
+    dtype : str or torch.dtype, optional
+        Model precision.
+    matmul : {"ieee", "tf32"}, optional
+        FP32 matrix multiplication precision.
+    device : str or torch.device, optional
+        Execution device. Defaults to CUDA when available, otherwise CPU.
     fidelity_idx : int, optional
-        Specify which fidelity fidelity_idx to use.
-    target_property: list(str), optional
-        Extra caculate hessian, atomic_virials, Conservative polarizability, etc,
-        If you want to use this parameter, you must provide all the required physical quantities.
-    neighborlist_backend: str
-        Support backend in one of [ase, matscipy, vesin, alchemiops],
-        recommend matscipy.
-    enable_oeq : bool, optional
-        Whether to enable OpenEquivariance acceleration.
-    enable_cue : bool, optional
-        Whether to enable CuEquivariance acceleration.
-    enable_eqt : bool, optional
-        Whether to enable EquiTriton acceleration.
-    enable_compile : bool, optional
-        Whether to enable the torch.compile model path.
-    enable_eqx : bool, optional
-        Whether to enable fused O(2) or O(3) EQX CGTP convolutions.
+        Model fidelity index.
+    target_property : list of str, optional
+        Model outputs to evaluate. Defaults to the model's target properties.
+    neighborlist_backend : str, optional
+        Neighbor-list backend. Defaults to "alchemiops".
+    neighbor_skin : float, optional
+        Extra radius in angstroms for reusing neighbors across MD steps.
+        Zero rebuilds the neighbor list on every call. Per-edge properties
+        always use the original neighbor ordering.
+    enable_oeq, enable_cue, enable_eqx, enable_luna : bool, optional
+        Enable the corresponding acceleration backend when loading the model.
+    execution : {"auto", "eager", "compile", "fused"}, optional
+        Override TACE_EXECUTION for this model. Automatic inference is eager.
+    conv_weights : str, pathlib.Path or dict, optional
+        Frozen radial evaluator: ``"spline"``, ``"sample"``, or its YAML settings.
+        Omit for native weights or an already prepared model.
     **kwargs
-        Additional keyword arguments passed to the ASE Calculator base class.
+        Arguments to the ASE calculator.
     """
 
     def __init__(
         self,
-        model: str,
+        model: str | Path | torch.nn.Module,
         *,
-        dtype: Union[str, None] = None,
-        device: Union[str, None] = None,
-        fidelity_idx: Union[int, None] = None,
-        target_property: Union[list[str], None] = None,
-        neighborlist_backend: str = "matscipy",
+        dtype: str | torch.dtype | None = None,
+        matmul: str | None = None,
+        device: str | torch.device | None = None,
+        fidelity_idx: int | None = None,
+        target_property: list[str] | None = None,
+        neighborlist_backend: str = DEFAULT_NL_BACKEND,
+        neighbor_skin: float = 0.0,
         enable_oeq: bool = False,
         enable_cue: bool = False,
-        enable_eqt: bool = False,
-        enable_compile: bool = False,
-        enable_eqx: bool = False,
+        enable_eqx: bool | None = None,
+        enable_luna: bool = False,
+        execution: str | None = None,
+        conv_weights: str | Path | dict | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
         enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
-            enable_eqt=enable_eqt,
-            enable_compile=enable_compile,
             enable_eqx=enable_eqx,
+            enable_luna=enable_luna,
         )
-        self.device = DEVICE[
-            device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        ]
-        # === init ===
+        self.device = resolve_device(device)
         model = load_tace(
             model,
             self.device,
@@ -102,21 +184,23 @@ class TACEAseCalc(Calculator):
             use_ema=True,
             target_property=target_property,
             dtype=dtype,
+            matmul=matmul,
+            execution="eager",
         )
-        model.eval()
-        for param in model.parameters():
-            param.requires_grad = False
+        model.eval().requires_grad_(False)
 
         self.dtype = model.get_model_dtype()
         self.target_property = model.get_target_property()
         self.embedding_property = model.get_embedding_property()
-        self.max_neighbors = model.get_max_neighbors()
         self.cutoff = model.get_cutoff()
         self.element = model.get_torch_element()
         self.neighborlist_backend = neighborlist_backend
+        self.neighbors = (
+            VerletNeighborList(neighbor_skin) if neighbor_skin != 0 else None
+        )
         self.implemented_properties = []
         for p in self.target_property:
-            ase_name = PROPERTY[p]["ase_name"]
+            ase_name = PROPERTIES[p]["ase_name"]
             save_name = ase_name if ase_name else p
             if save_name == "energy":
                 self.implemented_properties.extend(["energy", "free_energy"])
@@ -127,88 +211,113 @@ class TACEAseCalc(Calculator):
             model.reset_fidelity_idx(fidelity_idx)
         else:
             self.fidelity_idx = model.get_fidelity_idx()
+        if conv_weights is not None:
+            from tace.models.conv_weights import prepare_conv_weights
+
+            prepare_conv_weights(model, conv_weights)
+        from tace.execution.inference import prepare_inference
+
         self.keySpecification = KeySpecification()
-        update_keyspec_from_kwargs(self.keySpecification, KEYS)
-        self.model = model
+        self.model = prepare_inference(model, execution=execution)
+
+    def check_state(self, atoms, tol=1e-15):
+        changes = super().check_state(atoms, tol=tol)
+        if self.atoms is None:
+            return changes
+
+        for name in self.embedding_property:
+            atoms_key = self.keySpecification[name]
+            if name in STATE_FIELDS and name not in self.keySpecification:
+                for key in (name, name.removeprefix("total_")):
+                    if not _same_value(
+                        self.atoms.info.get(key), atoms.info.get(key), tol
+                    ):
+                        changes.append(key)
+                continue
+            storage = "arrays" if PROPERTIES[name]["scope"] == "per-atom" else "info"
+            previous = getattr(self.atoms, storage).get(atoms_key)
+            current = getattr(atoms, storage).get(atoms_key)
+            if atoms_key not in changes and not _same_value(previous, current, tol):
+                changes.append(atoms_key)
+        return changes
 
     def calculate(self, atoms=None, properties=None, system_changes=all_changes):
-        Calculator.calculate(self, atoms)
-        # stress_defined = bool(atoms.pbc.any()) and abs(np.linalg.det(atoms.cell)) > 0
-        # if not stress_defined and set(properties or ()) & {"stress", "stresses"}:
-        #     raise PropertyNotImplementedError(
-        #         "Stress requires a periodic direction and a non-singular cell."
-        #     )
-        atoms.info["fidelity_idx"] = self.fidelity_idx  # fidelity fidelity_idx
-        # === dataloader ===
-        data = [
-            from_atoms(
-                self.element,
-                atoms,
-                self.cutoff,
-                max_neighbors=self.max_neighbors,
-                target_property=self.target_property,
-                embedding_property=self.embedding_property,
-                keyspec=self.keySpecification,
-                training=False,
-                neighborlist_backend=self.neighborlist_backend,
-                dtype=self.dtype,
-            )
-        ]
-        dataloader = DataLoader(
-            dataset=data,
-            batch_size=1,
-            shuffle=False,
-            drop_last=False,
+        super().calculate(atoms, properties, system_changes)
+        record = record_from_atoms(self.atoms if atoms is None else atoms)
+        record.info["fidelity_idx"] = self.fidelity_idx
+        graph = from_record(
+            self.element,
+            record,
+            self.cutoff,
+            target_property=self.target_property,
+            embedding_property=self.embedding_property,
+            keyspec=self.keySpecification,
+            training=False,
+            neighborlist_backend=self.neighborlist_backend,
+            neighborhood=(
+                self.neighbors
+                if self.neighbors is not None
+                and not any(
+                    PROPERTIES[k]["scope"] == "per-edge"
+                    for k in (*self.target_property, *self.embedding_property)
+                )
+                else None
+            ),
         )
-
-        batch = next(iter(dataloader)).to(self.device)
-
-        # === forward ===
-        outs = self.model(batch)
-        # === update ===
+        batch = _single_model_input(self.model, graph, self.device)
+        with torch.enable_grad():
+            outs = self.model(batch)
         self.results = {}
+        values = _host_results(outs, self.target_property)
         for p in self.target_property:
-            # if not stress_defined and p in {
-            #     "stress",
-            #     "direct_stress",
-            #     "atomic_stresses",
-            # }:
-            #     continue
-            p_rank = PROPERTY[p]["rank"]
-            p_scope = PROPERTY[p]["scope"]
-            ase_name = PROPERTY[p]["ase_name"]
+            p_rank = PROPERTIES[p]["rank"]
+            p_scope = PROPERTIES[p]["scope"]
+            ase_name = PROPERTIES[p]["ase_name"]
             save_name = ase_name if ase_name else p
             if p_scope == "per-system":
                 if p_rank == 0:
                     if p == "energy":
-                        energy = outs[p].detach().cpu().item()
+                        energy = values[p].item()
                         self.results["energy"] = energy
                         self.results["free_energy"] = self.results["energy"]
                     else:
-                        self.results[save_name] = outs[p].detach().cpu().item()
+                        self.results[save_name] = values[p].item()
                 else:
-                    self.results[save_name] = outs[p].detach().cpu().numpy().squeeze(0)
-            elif p_scope == "per-atom":
-                self.results[save_name] = outs[p].detach().cpu().numpy()
-            elif p_scope == "per-edge":
-                self.results[save_name] = outs[p].detach().cpu().numpy()
+                    self.results[save_name] = values[p].numpy().squeeze(0)
+            elif p_scope in {"per-atom", "per-edge", "per-pair"}:
+                self.results[save_name] = values[p].numpy()
             else:
-                self.results[save_name] = outs[p].detach().cpu().numpy()
+                raise ValueError(f"Unsupported property scope: {p_scope}")
 
 
 def add_dispersion(
     base_calc: Calculator,
-    damping: str = "bj",  # choices: ["zero", "bj", "zerom", "bjm"]
+    damping: str = "bj",
     dispersion_xc: str = "pbe",
     dispersion_cutoff: float = 40.0 * units.Bohr,
     **kwargs,
 ) -> SumCalculator:
+    """Add a D3 energy and force correction to a calculator.
+
+    Parameters
+    ----------
+    base_calc : ase.calculators.calculator.Calculator
+        Calculator with ``device`` and ``dtype`` attributes.
+    damping : {"bj", "zero", "bjm", "zerom"}, optional
+        Damping function.
+    dispersion_xc : str, optional
+        Exchange-correlation functional for the D3 parameters.
+    dispersion_cutoff : float, optional
+        Pair cutoff in angstroms.
+    **kwargs
+        Additional arguments to TorchDFTD3Calculator.
+    """
     try:
         from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
-    except ImportError as e:
-        raise RuntimeError(
-            "Please install torch-dftd to use dispersion corrections (see https://github.com/pfnet-research/torch-dftd)"
-        ) from e
+    except ModuleNotFoundError as e:
+        if e.name != "torch_dftd":
+            raise
+        raise ImportError("Install D3 with `pip install tace[d3]`.") from e
 
     d3_calc = TorchDFTD3Calculator(
         dtype=base_calc.dtype,

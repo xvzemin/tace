@@ -1,15 +1,22 @@
-import eqx  # Initialize native operators and legacy e3nn constants first.
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
-from ._e3nn import e3nnTACE
+# Register the operators and load legacy e3nn constants before importing models.
+import equivariantx  # noqa: F401
+
 from .adapter import TensorModel
-from .compile import CompileTensorModel
+from .cartesian import CartesianTACE
+from .spherical import SphericalTACE
 
-# Compatibility export for configurations created before cartTACE was removed.
-cartTACE = None
 
-__all__ = [
-    "cartTACE",
-    "e3nnTACE",
-    "TensorModel",
-    "CompileTensorModel",
-]
+def __getattr__(name):
+    if name == "CompileTensorModel":
+        from tace.execution.compile import CompileTensorModel
+
+        return CompileTensorModel
+    raise AttributeError(name)
+
+
+__all__ = ["CartesianTACE", "SphericalTACE", "TensorModel", "CompileTensorModel"]

@@ -3,189 +3,442 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from copy import deepcopy
+from __future__ import annotations
+
+from copy import copy
 from typing import List, Optional
 
 import ase
 import numpy as np
 import torch
-from torch_geometric.data import Data
 
 from .element import TorchElement
-from .neighbour_list import get_neighborhood
+from .io.records import (
+    AtomicRecord,
+    record_from_atoms,
+    resolve_property,
+    validate_fidelity,
+)
+from .neighbour_list import DEFAULT_NL_BACKEND, get_neighborhood
 from .quantity import (
-    PROPERTY,
+    PROPERTIES,
+    STATE_FIELDS,
+    BatchRule,
     KeySpecification,
     get_need_property,
 )
 
-
-def to_tensor(data, dtype=None):
-    if data is None:
-        raise ValueError(f"{data} must not be None")
-    return torch.tensor(data, dtype=dtype or torch.get_default_dtype())
+DEFAULT_RULE = BatchRule()
+GRAPH_RULES = {"edge_index": BatchRule(1, "nodes")}
 
 
-def build_adjacency_matrix_from_edge(edge_src, edge_dst, num_atoms):
-    adjacency_matrix = torch.zeros((num_atoms, num_atoms), dtype=torch.int64)
-    for source, target in zip(edge_src, edge_dst):
-        adjacency_matrix[source, target] = 1
-    return adjacency_matrix.reshape(1, num_atoms, num_atoms)
+class GraphData(dict):
+    """Store one structure with attribute and key access.
+
+    Parameters
+    ----------
+    **fields
+        Node count ``num_nodes`` and tensors for the structure.
+    """
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __setattr__(self, name, value):
+        if name.startswith("_"):
+            super().__setattr__(name, value)
+        else:
+            self[name] = value
+
+    @property
+    def num_edges(self):
+        return self["edge_index"].size(1) if "edge_index" in self else 0
+
+    def apply(self, fn):
+        for key, value in self.items():
+            if torch.is_tensor(value):
+                self[key] = fn(value)
+        return self
+
+    def to(self, device, non_blocking=False):
+        return self.apply(lambda x: x.to(device=device, non_blocking=non_blocking))
+
+    def clone(self):
+        return copy(self).apply(torch.clone)
+
+
+class GraphBatch(GraphData):
+    """Pack structures into a disjoint graph with node assignments and offsets."""
+
+    @property
+    def num_graphs(self):
+        return self.ptr.numel() - 1
+
+    @classmethod
+    def from_graphs(cls, graphs, *, rules=None, exclude_keys=()):
+        """Concatenate graph fields and convert local indices to batch indices.
+
+        Parameters
+        ----------
+        graphs : sequence of mappings
+            Graphs with the same fields and explicit node counts.
+        rules : dict of str to BatchRule, optional
+            Per-field overrides for the rules in the property definitions.
+        exclude_keys : iterable of str, optional
+            Fields to omit.
+
+        Returns
+        -------
+        GraphBatch
+            A batch with ``ptr`` of shape (B + 1,) and ``batch`` of shape (N,).
+        """
+        if not graphs:
+            raise ValueError("Cannot batch an empty sequence of graphs.")
+        first = graphs[0]
+        skip = {"num_nodes", *exclude_keys}
+        keys = first.keys() - skip
+        if keys & {"batch", "ptr"} or any(g.keys() - skip != keys for g in graphs):
+            raise ValueError("Expected unbatched graphs with identical fields.")
+        counts = np.fromiter((g["num_nodes"] for g in graphs), dtype=np.int64)
+        ptr = np.concatenate(([0], counts.cumsum()))
+        device = next((v.device for v in first.values() if torch.is_tensor(v)), "cpu")
+        result = cls(
+            num_nodes=int(ptr[-1]),
+            ptr=torch.from_numpy(ptr).to(device),
+            batch=torch.from_numpy(
+                np.repeat(np.arange(len(graphs), dtype=np.int64), counts)
+            ).to(device),
+        )
+        result._sizes = {}
+        result._counts = counts.tolist()
+        offsets = {"nodes": ptr[:-1].tolist()}
+        rules = GRAPH_RULES if not rules else {**GRAPH_RULES, **rules}
+        for name in first:
+            if name in skip:
+                continue
+            values = [g[name] for g in graphs]
+            value = values[0]
+            if not torch.is_tensor(value):
+                result[name] = values
+                result._sizes[name] = (None, None, None)
+                continue
+            rule = rules.get(name) or PROPERTIES.get(name, {}).get(
+                "batch", DEFAULT_RULE
+            )
+            dim = rule.dim if value.ndim else None
+            shifts = None
+            if rule.offset is not None:
+                if rule.offset not in ("nodes", "edges") or value.dtype not in (
+                    torch.int32,
+                    torch.int64,
+                ):
+                    raise ValueError(
+                        f"Invalid index offset for {name}: {rule.offset!r}"
+                    )
+                if rule.offset == "edges" and "edges" not in offsets:
+                    offsets["edges"] = np.cumsum(
+                        [0] + [g["edge_index"].size(1) for g in graphs[:-1]]
+                    ).tolist()
+                shifts = offsets[rule.offset]
+                values = [v + shift if shift else v for v, shift in zip(values, shifts)]
+            if dim is None:
+                result[name] = torch.stack(values)
+                sizes = None
+            else:
+                result[name] = torch.cat(values, dim=dim)
+                sizes = [v.size(dim) for v in values]
+            result._sizes[name] = (dim, sizes, shifts)
+        return result
+
+    def to_graphs(self):
+        """Split the batch into structures with local indices."""
+        graphs = [GraphData(num_nodes=n) for n in self._counts]
+        for key, (dim, sizes, shifts) in self._sizes.items():
+            values = self[key] if dim is None else self[key].split(sizes, dim=dim)
+            for i, (graph, value) in enumerate(zip(graphs, values)):
+                graph[key] = value - shifts[i] if shifts is not None else value
+        return graphs
+
+
+def as_tensor(value, dtype):
+    # Read-only database views cannot safely back writable Torch tensors.
+    if isinstance(value, np.ndarray) and not value.flags.writeable:
+        value = value.copy()
+    return torch.as_tensor(value, dtype=dtype)
+
+
+def property_weight(record, name):
+    value = record.info.get(f"{name}_weight", record.data.get(f"{name}_weight", 1.0))
+    tensor = as_tensor(value, torch.float64)
+    if tensor.numel() != 1 or not torch.isfinite(tensor).all() or tensor.item() < 0:
+        raise ValueError(f"{name}_weight must be one finite, non-negative scalar")
+    return tensor.reshape(1)
+
+
+def shape_property(value, name, config, num_atoms, num_edges):
+    scope = config["scope"]
+    shape = config["shape"]["in_data"]
+    counts = {
+        "per-system": 1,
+        "per-atom": num_atoms,
+        "per-edge": num_edges,
+        "per-pair": num_atoms**2,
+    }
+    count = counts[scope]
+    if count is None:
+        raise ValueError("Reading per-edge properties requires num_edges.")
+    expected = (count,) + tuple(shape[1:])
+    # ASE Voigt ordering: xx, yy, zz, yz, xz, xy.
+    if name == "atomic_stresses" and tuple(value.shape) == (num_atoms, 6):
+        order = torch.tensor([[0, 5, 4], [5, 1, 3], [4, 3, 2]])
+        value = value[:, order]
+    elif config["shape"]["shape_fn"] is not None:
+        # Already normalized system tensors need no further Voigt conversion.
+        if (
+            name not in {"stress", "direct_stress", "virials", "direct_virials"}
+            or tuple(value.shape) != expected
+        ):
+            value = config["shape"]["shape_fn"](value, num_atoms=num_atoms)
+    if tuple(value.shape) == expected:
+        return value
+    if scope == "per-system" and tuple(value.shape) == tuple(shape[1:]):
+        return value.reshape(expected)
+    if scope in {"per-edge", "per-pair", "per-atom"}:
+        if value.ndim > 0 and value.shape[0] != count:
+            raise ValueError(
+                f"{scope} property requires {count} entries, got {value.shape[0]}."
+            )
+    raise ValueError(
+        f"{scope} property {name} has shape {tuple(value.shape)}; expected {expected}."
+    )
+
+
+def read_properties(
+    atoms: ase.Atoms | AtomicRecord,
+    keyspec: KeySpecification,
+    property_names: List[str],
+    periodic_cell: bool,
+    num_edges: Optional[int] = None,
+) -> dict[str, torch.Tensor]:
+    """Resolve labels across ASE namespaces and enforce scope, shape and weights."""
+    record = record_from_atoms(atoms)
+    data = {}
+    for name in property_names:
+        try:
+            config = PROPERTIES[name]
+            value = resolve_property(record, name, keyspec)
+            if not periodic_cell and name in {
+                "stress",
+                "direct_stress",
+                "atomic_stresses",
+            }:
+                value = None
+            present = value is not None
+            weight = property_weight(record, name)
+            if not present:
+                if config["scope"] == "per-edge" and num_edges is None:
+                    raise ValueError("Reading per-edge properties requires num_edges.")
+                value = config["default_value_fn"](
+                    len(record), config["type"], num_edges=num_edges
+                )
+                weight = torch.zeros(1, dtype=torch.float64)
+            if config["type"] == "float":
+                value = as_tensor(value, torch.float64)
+            elif config["type"] == "int":
+                if name == "fidelity_idx":
+                    value = validate_fidelity(value) if present else 0
+                value = as_tensor(value, torch.int64)
+            else:
+                raise TypeError(f"Unsupported property type: {config['type']}")
+            value = shape_property(value, name, config, len(record), num_edges)
+            if not torch.isfinite(value).all():
+                raise ValueError(f"{name} contains NaN or infinite values.")
+            if config["requires_periodic_cell"] and not periodic_cell:
+                if present and weight.item() > 0:
+                    raise ValueError(
+                        f"{name} labels require a periodic direction and a non-singular cell; use {name}_weight=0 to ignore them."
+                    )
+                value = torch.zeros_like(value)
+            data[name] = value
+            data[f"{name}_weight"] = weight
+        except (TypeError, ValueError, RuntimeError) as exc:
+            raise RuntimeError(f"Failed to read property {name}: {exc}") from exc
+    return data
+
+
+def record_geometry(record):
+    numbers = np.asarray(record.numbers)
+    if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or np.any(numbers <= 0):
+        raise ValueError(
+            "Atomic numbers must be a one-dimensional array of positive integers."
+        )
+    positions = np.asarray(record.positions, dtype=np.float64)
+    lattice = np.asarray(record.cell, dtype=np.float64)
+    pbc = np.asarray(record.pbc)
+    if positions.shape != (len(numbers), 3) or not np.isfinite(positions).all():
+        raise ValueError(
+            "Positions must have shape (num_atoms, 3) and contain finite values."
+        )
+    if lattice.shape != (3, 3) or not np.isfinite(lattice).all():
+        raise ValueError("The cell must have shape (3, 3) and contain finite values.")
+    if pbc.shape != (3,) or not np.isin(pbc, (False, True)).all():
+        raise ValueError("PBC must contain three boolean values.")
+    pbc = tuple(bool(value) for value in pbc)
+    volume = abs(np.linalg.det(lattice))
+    if all(pbc) and volume == 0:
+        raise ValueError("A fully periodic structure requires a non-singular cell.")
+    return numbers, positions, lattice, pbc, bool(any(pbc) and volume > 0)
+
+
+def from_record(
+    element: TorchElement,
+    record: AtomicRecord,
+    cutoff: float,
+    keyspec: KeySpecification,
+    target_property: List[str],
+    embedding_property: List[str],
+    training: bool = True,
+    neighborlist_backend: str = DEFAULT_NL_BACKEND,
+    *,
+    neighborhood=None,
+    **kwargs,
+):
+    """Build one graph with an optional neighbor builder or precomputed edges."""
+    if "dtype" in kwargs:
+        raise TypeError(
+            "Graph data always use float64; set the model dtype separately."
+        )
+    record = record_from_atoms(record)
+    geometry = record_geometry(record)
+    _, positions, lattice, pbc, _ = geometry
+    if neighborhood is None or callable(neighborhood):
+        builder = get_neighborhood if neighborhood is None else neighborhood
+        neighborhood = builder(
+            positions=positions,
+            cutoff=cutoff,
+            pbc=pbc,
+            lattice=lattice,
+            backend=neighborlist_backend,
+        )
+    properties = get_need_property(target_property, embedding_property, training)
+    return assemble_graph(record, geometry, neighborhood, keyspec, properties)
+
+
+def assemble_graph(record, geometry, neighborhood, keyspec, properties):
+    """Combine validated geometry, neighbors and labels into one graph."""
+    numbers, positions, _, _, periodic_cell = geometry
+    edge_index, edge_shifts, pbc, lattice = neighborhood
+    fidelity = resolve_property(record, "fidelity_idx", keyspec)
+    fidelity = 0 if fidelity is None else validate_fidelity(fidelity)
+    entropy = as_tensor(
+        record.info.get("entropy", record.data.get("entropy", 1.0)), torch.float64
+    )
+    if entropy.numel() != 1 or not torch.isfinite(entropy).all():
+        raise ValueError("entropy must be one finite scalar")
+    data = {
+        "entropy": entropy.reshape(()),
+        "atomic_numbers": as_tensor(numbers, torch.int64),
+        "lattice": as_tensor(lattice, torch.float64).reshape(1, 3, 3),
+        "pbc": torch.tensor([pbc], dtype=torch.bool),
+        "positions": as_tensor(positions, torch.float64),
+        "edge_index": as_tensor(edge_index, torch.int64),
+        "edge_shifts": as_tensor(edge_shifts, torch.int64),
+        "num_neighbors": torch.as_tensor(
+            np.bincount(np.asarray(edge_index)[0], minlength=len(record)),
+            dtype=torch.int64,
+        ),
+        "fidelity_idx": torch.tensor([fidelity], dtype=torch.int64),
+    }
+    data.update(
+        read_properties(
+            record,
+            keyspec,
+            list(dict.fromkeys((*properties, *STATE_FIELDS))),
+            periodic_cell,
+            num_edges=edge_index.shape[1],
+        )
+    )
+    return GraphData(num_nodes=len(record), **data)
 
 
 def from_atoms(
     element: TorchElement,
     atoms: ase.Atoms,
     cutoff: float,
-    max_neighbors: Optional[int],
     keyspec: KeySpecification,
     target_property: List[str],
     embedding_property: List[str],
     training: bool = True,
-    neighborlist_backend: str = "matscipy",
-    dtype: Optional[torch.dtype] = None,
+    neighborlist_backend: str = DEFAULT_NL_BACKEND,
     **kwargs,
 ):
-    dtype = dtype or torch.get_default_dtype()
-    # === The basic structure of chemical substances ===
-    atomic_numbers = atoms.get_atomic_numbers()
-    pbc = tuple(atoms.get_pbc())
-    lattice = np.array(atoms.get_cell())
-    if not np.isfinite(lattice).all():
-        raise ValueError("The cell must contain finite values.")
-    volume = abs(np.linalg.det(lattice))
-    if all(pbc) and volume == 0:
-        raise ValueError("A fully periodic structure requires a non-singular cell.")
-    stress_defined = any(pbc) and volume > 0
-    positions = atoms.get_positions()
-    edge_index, edge_shifts, pbc, lattice = get_neighborhood(
-        positions=positions,
-        cutoff=cutoff,
-        pbc=deepcopy(pbc),
-        lattice=deepcopy(lattice),
-        max_neighbors=max_neighbors,
-        backend=neighborlist_backend,
-    )
-    atomic_numbers = torch.tensor(atomic_numbers, dtype=torch.int64)
-    onehot = element.z2onehot(atomic_numbers).to(dtype=dtype)
-    num_atoms = len(atomic_numbers)
-
-    # === Physical property to predict ===
-    properties = {}
-    property_weights = {}
-
-    for name in list(keyspec.arrays_keys) + list(keyspec.info_keys):
-        property_weights[name] = atoms.info.get(f"{name}_weight", 1.0)
-
-    for name, atoms_key in keyspec.info_keys.items():
-        properties[name] = atoms.info.get(atoms_key, None)
-        if properties[name] is None:
-            property_weights[name] = 0.0
-
-    for name, atoms_key in keyspec.arrays_keys.items():
-        properties[name] = atoms.arrays.get(atoms_key, None)
-        if properties[name] is None:
-            property_weights[name] = 0.0
-
-    lattice = (
-        torch.tensor(lattice.reshape((1, 3, 3)), dtype=dtype)
-        if lattice is not None
-        else torch.tensor(3 * [0.0, 0.0, 0.0], dtype=dtype).view(
-            1, 3, 3
-        )
+    """ASE compatibility adapter for :func:`from_record`."""
+    return from_record(
+        element,
+        record_from_atoms(atoms),
+        cutoff,
+        keyspec,
+        target_property,
+        embedding_property,
+        training,
+        neighborlist_backend,
+        **kwargs,
     )
 
-    pDict = {}
-    wDict = {}
-    masks = {}
-    need_property = get_need_property(target_property, embedding_property, training)
-    for name in need_property:
-        in_data = PROPERTY[name]["shape"]["in_data"]
-        shape_fn = PROPERTY[name]["shape"].get("shape_fn", None)
-        default_value_fn = PROPERTY[name]["default_value_fn"]
-        type_ = PROPERTY[name]["type"]
-        try:
-            p = properties.get(name)
-            if p is None:
-                if type_ == "float":
-                    p = torch.tensor(
-                        default_value_fn(num_atoms, type_),
-                        dtype=dtype,
-                    )
-                elif type_ == "int":
-                    p = torch.tensor(
-                        np.round(default_value_fn(num_atoms, type_)),
-                        dtype=torch.int64,
-                    )
-                else:
-                    raise TypeError(f"Bug: Check {p}'s type in tace.dataset.quantity")
-            else:
-                if type_ == "float":
-                    p = torch.tensor(p, dtype=dtype)
-                elif type_ == "int":
-                    p = torch.tensor(np.round(p), dtype=torch.int64)
-                else:
-                    raise
-                if shape_fn is not None:
-                    p = shape_fn(
-                        p,
-                        num_atoms=num_atoms,
-                    )
-            p = p.view(*in_data)
-            if type_ == "float":
-                if torch.isinf(p).any():
-                    raise ValueError(f"{name} contains infinite values.")
-                valid = torch.isfinite(p) & (properties.get(name) is not None)
-                if name in {"stress", "direct_stress", "virials", "direct_virials"}:
-                    if name in {"stress", "direct_stress"} and not stress_defined:
-                        if valid.any() and property_weights.get(name, 1.0) > 0:
-                            raise ValueError(
-                                "Stress labels require a periodic direction and "
-                                "a non-singular cell; use stress_weight=0 to ignore them."
-                            )
-                        valid = torch.zeros_like(valid)
-                    masks[f"{name}_mask"] = valid
-                    if not valid.any():
-                        property_weights[name] = 0.0
-                elif not valid.all():
-                    property_weights[name] = 0.0
-                p = torch.where(valid, p, torch.zeros_like(p))
-            pDict.update({name: p})
-        except Exception as e:
-            raise RuntimeError(f"Failed to read property {name}") from e
 
-        try:
-            w = (
-                torch.tensor(
-                    property_weights.get(name), dtype=dtype
-                ).view(1)  # (1,)
-                if property_weights.get(name) is not None
-                else torch.tensor(1.0, dtype=dtype)  # ()
-            )
-            wDict.update({name: w})
-        except Exception as e:
-            raise RuntimeError(f"Failed to read property {name}") from e
+def batch_geometry(geometry):
+    """Pack validated geometry for one neighbor-search batch."""
+    ptr = np.concatenate(
+        ([0], np.cumsum([len(item[0]) for item in geometry], dtype=np.int64))
+    )
+    positions = np.concatenate([item[1] for item in geometry], axis=0)
+    cells = np.stack([item[2] for item in geometry])
+    pbc = np.asarray([item[3] for item in geometry], dtype=bool)
+    return dict(positions=positions, ptr=ptr, pbc=pbc, lattice=cells)
 
-    data_dict = {
-        "entropy": to_tensor(atoms.info.get("entropy", 1.0), dtype),
-        "atomic_numbers": atomic_numbers,
-        "lattice": lattice,
-        "pbc": torch.tensor([pbc], dtype=torch.bool),
-        "positions": to_tensor(positions, dtype),
-        "node_attrs": onehot,
-        "edge_index": torch.tensor(edge_index, dtype=torch.int64),
-        "edge_shifts": to_tensor(edge_shifts, dtype),
-        "fidelity_idx": torch.tensor(
-            atoms.info.get(keyspec.info_keys["fidelity_idx"], 0), dtype=torch.int64
-        ),
-    }
-    data_dict.update(masks)
 
-    for name in need_property:
-        data_dict.update(
-            {
-                name: pDict[name],
-                f"{name}_weight": wDict[name],
-            }
+def from_records(element, records, *, device=None, neighborhood=None, **options):
+    """Build a graph batch, optionally using precomputed packed neighbors."""
+    from .neighbour_list import get_neighborhood_batch
+
+    records = [record_from_atoms(record) for record in records]
+    if not records:
+        return []
+    if "dtype" in options:
+        raise TypeError(
+            "Graph data always use float64; set the model dtype separately."
         )
-    return Data(**data_dict)
+    validated = [record_geometry(record) for record in records]
+    geometry = batch_geometry(validated)
+    properties = get_need_property(
+        options["target_property"],
+        options["embedding_property"],
+        options.get("training", True),
+    )
+    if neighborhood is None:
+        neighborhood = get_neighborhood_batch(
+            **geometry,
+            cutoff=options["cutoff"],
+            backend=options.get("neighborlist_backend", DEFAULT_NL_BACKEND),
+            device=device,
+        )
+    edge_index, shifts, edge_ptr = neighborhood
+    ptr, pbc, cells = geometry["ptr"], geometry["pbc"], geometry["lattice"]
+    return [
+        assemble_graph(
+            record,
+            validated[i],
+            (
+                edge_index[:, edge_ptr[i] : edge_ptr[i + 1]] - ptr[i],
+                shifts[edge_ptr[i] : edge_ptr[i + 1]],
+                tuple(pbc[i]),
+                cells[i],
+            ),
+            options["keyspec"],
+            properties,
+        )
+        for i, record in enumerate(records)
+    ]

@@ -3,29 +3,153 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from dataclasses import dataclass, field
-from enum import Enum
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from typing import Dict, List, NamedTuple, Optional
 
-from .utils import (
-    default_value_for_hessian,
-    default_value_for_rank0_atom,
-    default_value_for_rank0_graph,
-    default_value_for_rank1_atom,
-    default_value_for_rank1_graph,
-    default_value_for_rank2_atom,
-    default_value_for_rank2_graph,
-    default_value_for_rank3_atom,
-    default_value_for_rank3_graph,
-    default_value_for_rank4_atom,
-    default_value_for_rank4_graph,
-    shape_fn_for_abs_fc_mag,
-    shape_fn_for_direct_diagonal_hessian,
-    shape_fn_for_hessian,
-    voigt_to_matrix,
-)
+import numpy as np
+import torch
+import yaml
+from torch import Tensor
 
-PROPERTY = {
+
+class BatchRule(NamedTuple):
+    """Combine a field across structures.
+
+    Parameters
+    ----------
+    dim : int or None
+        Concatenation axis. Use None to stack on a new leading axis.
+    offset : {"nodes", "edges"} or None
+        Shift local indices by the number of preceding nodes or edges.
+    """
+
+    dim: int | None = 0
+    offset: str | None = None
+
+
+def default_value_for_rank0_atom(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((num_atoms,))
+
+
+def default_value_for_rank1_atom(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((num_atoms, 3))
+
+
+def default_value_for_rank1_edge(
+    num_atoms: int, class_: str, *, num_edges: int, **kwargs
+):
+    return np.zeros((num_edges, 3))
+
+
+def default_value_for_rank2_atom(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((num_atoms, 3, 3))
+
+
+def default_value_for_rank3_atom(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((num_atoms, 3, 3, 3))
+
+
+def default_value_for_rank4_atom(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((num_atoms, 3, 3, 3, 3))
+
+
+def default_value_for_rank0_graph(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((1,))
+
+
+def default_value_for_rank1_graph(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((3,))
+
+
+def default_value_for_rank2_graph(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((3, 3))
+
+
+def default_value_for_rank3_graph(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((3, 3, 3))
+
+
+def default_value_for_rank4_graph(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((3, 3, 3, 3))
+
+
+def default_value_for_rank2_pair(num_atoms: int, class_: str, **kwargs):
+    return np.zeros((num_atoms * num_atoms, 3, 3))
+
+
+def shape_fn_for_hessian(tensor: torch.Tensor, num_atoms: int) -> torch.Tensor:
+    """Convert a full Hessian to row-major atom-pair blocks.
+
+    Parameters
+    ----------
+    tensor : torch.Tensor
+        Shape ``(3N, 3N)``, ``(9N**2,)``, ``(N, N, 3, 3)``, or ``(N**2, 3, 3)``.
+    num_atoms : int
+        Number of atoms.
+
+    Returns
+    -------
+    torch.Tensor
+        Contiguous blocks of shape ``(num_atoms**2, 3, 3)``, ordered by
+        ``i * num_atoms + j``. Dtype and device are unchanged.
+        Flat inputs use the row-major order of the ``(3N, 3N)`` matrix.
+    """
+    n = num_atoms
+    if tensor.shape in {(3 * n, 3 * n), (9 * n * n,)}:
+        tensor = tensor.reshape(n, 3, n, 3).permute(0, 2, 1, 3)
+    elif tensor.shape not in {(n, n, 3, 3), (n * n, 3, 3)}:
+        raise ValueError(
+            f"Invalid Hessian shape {tuple(tensor.shape)} for {n} atoms; expected "
+            f"{(3 * n, 3 * n)}, {(9 * n * n,)}, {(n, n, 3, 3)}, or {(n * n, 3, 3)}."
+        )
+    return tensor.reshape(n * n, 3, 3).contiguous()
+
+
+def hessian_pair_indices(ptr: torch.Tensor) -> torch.Tensor:
+    """Return all ordered atom pairs within each structure, including self pairs."""
+    counts = ptr[1:] - ptr[:-1]
+    sizes = counts.square()
+    offsets = sizes.cumsum(0) - sizes
+    graph = torch.repeat_interleave(
+        torch.arange(counts.numel(), device=ptr.device), sizes
+    )
+    pair = torch.arange(graph.numel(), device=ptr.device) - offsets[graph]
+    source = ptr[graph] + torch.div(pair, counts[graph], rounding_mode="floor")
+    target = ptr[graph] + pair.remainder(counts[graph])
+    return torch.stack((source, target))
+
+
+def shape_fn_for_abs_fc_mag(t: Tensor, num_atoms: int, **kwargs):
+    return torch.abs(t)
+
+
+def voigt_to_matrix(t: Tensor, **kwargs):
+    """
+    Convert voigt notation to matrix notation
+    """
+    if t.shape == (3, 3):
+        return t
+    if t.shape == (6,):
+        return torch.tensor(
+            [
+                [t[0], t[5], t[4]],
+                [t[5], t[1], t[3]],
+                [t[4], t[3], t[2]],
+            ],
+            dtype=t.dtype,
+        )
+    if t.shape == (9,):
+        return t.view(3, 3)
+
+    raise ValueError(
+        f"Stress tensor must be of shape (6,) or (3, 3), or (9,) but has shape {t.shape}"
+    )
+
+
+STATE_FIELDS = ("total_charge", "total_spin")
+
+# per-edge follows edge_index; per-pair contains all ordered (i, j), including i=j.
+PROPERTIES = {
     "fidelity_idx": {
         "ase_name": None,
         "type": "int",
@@ -39,6 +163,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": True,
@@ -59,6 +184,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -79,6 +205,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_atom,
+        "requires_periodic_cell": False,
         "must_be_with": ["energy"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -98,10 +225,11 @@ PROPERTY = {
             "in_data": (-1, 3),
             "shape_fn": None,
         },
-        "default_value_fn": default_value_for_rank1_atom,  # placeholder
+        "default_value_fn": default_value_for_rank1_edge,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
-        "enable_embedding": False,  # can be embedded through uee to achice DeNs
+        "enable_embedding": False,
         "first_derivative": True,
         "second_derivative": False,
         "requires_grad_with": ["edge_vector"],
@@ -119,6 +247,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -129,16 +258,17 @@ PROPERTY = {
     "hessian": {
         "ase_name": None,
         "type": "float",
-        "scope": "per-edge",
+        "scope": "per-pair",
         "rank": 2,
-        "irreps": "1x0e+1x2e",
+        "irreps": "1x0e+1x1e+1x2e",
         "time_reversal": 1,
         "abbreviation": "HESSIAN",
         "shape": {
-            "in_data": (-1,),
+            "in_data": (-1, 3, 3),
             "shape_fn": shape_fn_for_hessian,
         },
-        "default_value_fn": default_value_for_hessian,
+        "default_value_fn": default_value_for_rank2_pair,
+        "requires_periodic_cell": False,
         "must_be_with": ["energy", "forces"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -146,25 +276,27 @@ PROPERTY = {
         "second_derivative": True,
         "requires_grad_with": ["positions"],
     },
-    # "direct_diagonal_hessian": {
-    #     "ase_name": None,
-    #     'type': 'float',
-    #     "scope": "per-atom",
-    #     "rank": 2,
-    #     "irreps": '1x0e+1x2e',
-    #     "abbreviation": "D_DIAG_H",
-    #     "shape": {
-    #         "in_data": (-1, 3, 3),
-    #         "shape_fn": shape_fn_for_direct_diagonal_hessian,
-    #     },
-    #     "default_value_fn": default_value_for_rank2_atom,
-    #     "must_be_with": [],
-    #     "enable_prediction": True,
-    #     "enable_embedding": False,
-    #     "first_derivative": False,
-    #     "second_derivative": False,
-    #     "requires_grad_with": [],
-    # },
+    "direct_hessian": {
+        "ase_name": None,
+        "type": "float",
+        "scope": "per-pair",
+        "rank": 2,
+        "irreps": "1x0e+1x1e+1x2e",
+        "time_reversal": 1,
+        "abbreviation": "D_H",
+        "shape": {
+            "in_data": (-1, 3, 3),
+            "shape_fn": shape_fn_for_hessian,
+        },
+        "default_value_fn": default_value_for_rank2_pair,
+        "requires_periodic_cell": False,
+        "must_be_with": [],
+        "enable_prediction": True,
+        "enable_embedding": False,
+        "first_derivative": False,
+        "second_derivative": False,
+        "requires_grad_with": [],
+    },
     "stress": {
         "ase_name": "stress",
         "type": "float",
@@ -178,12 +310,12 @@ PROPERTY = {
             "shape_fn": voigt_to_matrix,
         },
         "default_value_fn": default_value_for_rank2_graph,
+        "requires_periodic_cell": True,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
         "first_derivative": True,
         "second_derivative": False,
-        # "requires_grad_with": ['displacement'],
         "requires_grad_with": [],  # manual set
     },
     "direct_stress": {
@@ -199,6 +331,7 @@ PROPERTY = {
             "shape_fn": voigt_to_matrix,
         },
         "default_value_fn": default_value_for_rank2_graph,
+        "requires_periodic_cell": True,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -219,12 +352,12 @@ PROPERTY = {
             "shape_fn": voigt_to_matrix,
         },
         "default_value_fn": default_value_for_rank2_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
         "first_derivative": True,
         "second_derivative": False,
-        # "requires_grad_with": ['displacement'],
         "requires_grad_with": [],  # manual set
     },
     "direct_virials": {
@@ -240,6 +373,7 @@ PROPERTY = {
             "shape_fn": voigt_to_matrix,
         },
         "default_value_fn": default_value_for_rank2_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -260,6 +394,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank2_atom,
+        "requires_periodic_cell": True,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": False,
@@ -280,6 +415,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank2_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": False,
@@ -300,6 +436,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_graph,
+        "requires_periodic_cell": False,
         "must_be_with": ["charges"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -320,6 +457,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -340,6 +478,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_graph,
+        "requires_periodic_cell": True,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -360,6 +499,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank2_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -380,6 +520,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank2_graph,
+        "requires_periodic_cell": False,
         "must_be_with": ["direct_dipole", "conservative_dipole", "polarization"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -400,6 +541,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank2_atom,
+        "requires_periodic_cell": False,
         "must_be_with": ["direct_dipole", "conservative_dipole", "polarization"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -407,44 +549,6 @@ PROPERTY = {
         "second_derivative": True,
         "requires_grad_with": ["electric_field", "positions"],
     },
-    # "magnetization": {
-    #     "ase_name": None,
-    #     'type': 'float',
-    #     "scope": "per-system",
-    #     "rank": 1,
-    #     "irreps": '1x1e',
-    #     "abbreviation": "M",
-    #     "shape": {
-    #         "in_data": (1, 3),
-    #         "shape_fn": None,
-    #     },
-    #     "default_value_fn": default_value_for_rank1_graph,
-    #     "must_be_with": [],
-    #     "enable_prediction": True,
-    #     "enable_embedding": False,
-    #     "first_derivative": True,
-    #     "second_derivative": False,
-    #     "requires_grad_with": ['magnetic_field'],
-    # },
-    # "magnetic_susceptibility": {
-    #     "ase_name": None,
-    #     'type': 'float',
-    #     "scope": "per-system",
-    #     "rank": 2,
-    #     "irreps": '1x2e', # TODO, check
-    #     "abbreviation": "CHI_M",
-    #     "shape": {
-    #         "in_data": (1, 3, 3),
-    #         "shape_fn": None,
-    #     },
-    #     "default_value_fn": default_value_for_rank2_graph,
-    #     "must_be_with": ['magnetization'],
-    #     "enable_prediction": True,
-    #     "enable_embedding": False,
-    #     "first_derivative": False,
-    #     "second_derivative": True,
-    #     "requires_grad_with": ['magnetic_field'],
-    # },
     "charges": {
         "ase_name": "charges",
         "type": "float",
@@ -458,6 +562,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_atom,
+        "requires_periodic_cell": False,
         "must_be_with": ["total_charge"],
         "enable_prediction": True,
         "enable_embedding": True,
@@ -478,6 +583,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": True,
@@ -485,25 +591,27 @@ PROPERTY = {
         "second_derivative": False,
         "requires_grad_with": [],
     },
-    # "spin_multiplicity": {
-    #     "ase_name": None,
-    #     'type': 'int',
-    #     "scope": "per-system",
-    #     "rank": 0,
-    #     "irreps": '1x0e',
-    #     "abbreviation": "SM",
-    #     "shape": {
-    #         "in_data": (1,),
-    #         "shape_fn": None,
-    #     },
-    #     "default_value_fn": default_value_for_rank0_graph,
-    #     "must_be_with": [],
-    #     "enable_prediction": False,
-    #     "enable_embedding": True,
-    #     "first_derivative": False,
-    #     "second_derivative": False,
-    #     "requires_grad_with": [],
-    # },
+    "total_spin": {
+        "ase_name": None,
+        "type": "float",
+        "scope": "per-system",
+        "rank": 0,
+        "irreps": "1x0e",
+        "time_reversal": 1,
+        "abbreviation": "TS",
+        "shape": {
+            "in_data": (1,),
+            "shape_fn": None,
+        },
+        "default_value_fn": default_value_for_rank0_graph,
+        "requires_periodic_cell": False,
+        "must_be_with": [],
+        "enable_prediction": False,
+        "enable_embedding": True,
+        "first_derivative": False,
+        "second_derivative": False,
+        "requires_grad_with": [],
+    },
     "initial_collinear_magmoms": {
         "ase_name": "initial_magmoms",
         "type": "float",
@@ -517,6 +625,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": True,
@@ -537,6 +646,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -557,6 +667,7 @@ PROPERTY = {
             "shape_fn": shape_fn_for_abs_fc_mag,
         },
         "default_value_fn": default_value_for_rank0_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -577,6 +688,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_atom,
+        "requires_periodic_cell": False,
         "must_be_with": ["initial_collinear_magmoms"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -585,7 +697,7 @@ PROPERTY = {
         "requires_grad_with": ["initial_collinear_magmoms"],
     },
     "total_collinear_magmom": {
-        "ase_name": "magmoms",
+        "ase_name": "magmom",
         "type": "float",
         "scope": "per-system",
         "rank": 0,
@@ -597,6 +709,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank0_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -617,6 +730,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": True,
@@ -637,6 +751,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_atom,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -657,6 +772,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_atom,
+        "requires_periodic_cell": False,
         "must_be_with": ["initial_noncollinear_magmoms"],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -665,7 +781,7 @@ PROPERTY = {
         "requires_grad_with": ["initial_noncollinear_magmoms"],
     },
     "total_noncollinear_magmom": {
-        "ase_name": "magmoms",
+        "ase_name": "magmom",
         "type": "float",
         "scope": "per-system",
         "rank": 1,
@@ -677,6 +793,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": True,
         "enable_embedding": False,
@@ -697,6 +814,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": True,
@@ -717,6 +835,7 @@ PROPERTY = {
             "shape_fn": None,
         },
         "default_value_fn": default_value_for_rank1_graph,
+        "requires_periodic_cell": False,
         "must_be_with": [],
         "enable_prediction": False,
         "enable_embedding": True,
@@ -724,237 +843,131 @@ PROPERTY = {
         "second_derivative": False,
         "requires_grad_with": [],
     },
-    # "temperature": {
-    #     "ase_name": None,
-    #     'type': 'float',
-    #     "scope": "per-system",
-    #     "rank": 0,
-    #     "irreps": '1x0e',
-    #     "abbreviation": "TEMP",
-    #     "shape": {
-    #         "in_data": (1,),
-    #         "shape_fn": None,
-    #     },
-    #     "default_value_fn": default_value_for_rank0_graph,
-    #     "must_be_with": [],
-    #     "enable_prediction": False,
-    #     "enable_embedding": True,
-    #     "first_derivative": False,
-    #     "second_derivative": False,
-    #     "requires_grad_with": [],
-    # },
-    # "electron_temperature": {
-    #     "ase_name": None,
-    #     'type': 'float',
-    #     "scope": "per-system",
-    #     "rank": 0,
-    #     "irreps": '1x0e',
-    #     "abbreviation": "E_TEMP",
-    #     "shape": {
-    #         "in_data": (1,),
-    #         "shape_fn": None,
-    #     },
-    #     "default_value_fn": default_value_for_rank0_graph,
-    #     "must_be_with": [],
-    #     "enable_prediction": False,
-    #     "enable_embedding": True,
-    #     "first_derivative": False,
-    #     "second_derivative": False,
-    #     "requires_grad_with": [],
-    # },
 }
 
-SUPPORT_PREDICT_PROPERTY = [k for k, v in PROPERTY.items() if v["enable_prediction"]]
-SUPPORT_EMBEDDING_PROPERTY = [k for k, v in PROPERTY.items() if v["enable_embedding"]]
-TIME_ODD_PROPERTIES = tuple(
-    name for name, config in PROPERTY.items() if config["time_reversal"] == -1
+SUPPORTED_PREDICTION_PROPERTIES = tuple(
+    name for name, config in PROPERTIES.items() if config["enable_prediction"]
 )
-KEYS = {f"{k}_key": k for k in PROPERTY}
+SUPPORTED_EMBEDDING_PROPERTIES = tuple(
+    name for name, config in PROPERTIES.items() if config["enable_embedding"]
+)
+DIRECT_PROPERTIES = tuple(
+    name
+    for name, config in PROPERTIES.items()
+    if not (config["first_derivative"] or config["second_derivative"])
+)
+TIME_ODD_PROPERTIES = tuple(
+    name for name, config in PROPERTIES.items() if config["time_reversal"] == -1
+)
 
 
-# should be delete in future versions TODO
-class DefaultKeys(Enum):
-    # basic
-    ENERGY = "energy"
-    FORCES = "forces"
-    STRESS = "stress"
-    VIRIALS = "virials"
+class KeySpecification(dict):
+    """Map property names to exact source fields. A null field disables reading."""
 
-    HESSIAN = "hessian"
-    EDGE_FORCES = "edge_forces"
-    ATOMIC_VIRIALS = "atomic_virials"
-    ATOMIC_STRESSES = "atomic_stresses"
-
-    # direct property
-    DIRECT_FORCES = "direct_forces"
-    DIRECT_STRESS = "direct_stress"
-    DIRECT_VIRIALS = "direct_virials"
-    DIRECT_DIPOLE = "direct_dipole"
-    DIRECT_POLARIZABILITY = "direct_polarizability"
-    # DIRECT_DIAGONAL_HESSIAN = "direct_hessian"
-
-    # charges
-    CHARGES = "charges"
-    TOTAL_CHARGE = "total_charge"
-
-    # external field
-    ELECTRIC_FIELD = "electric_field"
-    MAGNETIC_FIELD = "magnetic_field"
-
-    CONSERVATIVE_DIPOLE = "conservative_dipole"
-    CONSERVATIVE_POLARIZABILITY = "conservative_polarizability"
-    BORN_EFFECTIVE_CHARGES = "born_effective_charges"  # do not consider LES
-    # MAGNETIZATION = "magnetization"
-    # MAGNETIC_SUSCEPTIBILITY = "magnetic_susceptibility"
-    POLARIZATION = "polarization"
-
-    # MAG
-    INITIAL_COLLINEAR_MAGMOMS = "initial_collinear_magmoms"
-    INITIAL_NONCOLLINEAR_MAGMOMS = "initial_noncollinear_magmoms"
-    FINAL_COLLINEAR_MAGMOMS = "final_collinear_magmoms"
-    ABS_FINAL_COLLINEAR_MAGMOMS = "abs_final_collinear_magmoms"
-    FINAL_NONCOLLINEAR_MAGMOMS = "final_noncollinear_magmoms"
-    COLLINEAR_MAGNETIC_FORCES = "collinear_magnetic_forces"
-    NONCOLLINEAR_MAGNETIC_FORCES = "noncollinear_magnetic_forces"
-    TOTAL_COLLINEAR_MAGMOM = "total_collinear_magmom"
-    TOTAL_NONCOLLINEAR_MAGMOM = "total_noncollinear_magmom"
-
-    # only for embedding
-    FIDELITY_IDX = "fidelity_idx"
-    # TEMPERATURE = "temperature"
-    # ELECTRON_TEMPERATURE = "electron_temperature"
-    # SPIN_MULTIPLICITY = "spin_multiplicity"
-
-    @staticmethod
-    def keydict() -> dict[str, str]:
-        key_dict = {}
-        for member in DefaultKeys:
-            key_name = f"{member.name.lower()}_key"
-            key_dict[key_name] = member.value
-        return key_dict
-
-
-@dataclass
-class KeySpecification:
-    """Modify from MACE to simplify reading property"""
-
-    info_keys: Dict[str, str] = field(default_factory=dict)
-    arrays_keys: Dict[str, str] = field(default_factory=dict)
-
-    def update(
-        self,
-        info_keys: Optional[Dict[str, str]] = None,
-        arrays_keys: Optional[Dict[str, str]] = None,
-    ):
-        if info_keys is not None:
-            self.info_keys.update(info_keys)
-        if arrays_keys is not None:
-            self.arrays_keys.update(arrays_keys)
-        return self
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name, key in self.items():
+            if name not in PROPERTIES:
+                raise ValueError(f"Unknown property: {name}")
+            if key is None and name != "fidelity_idx":
+                continue
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError(f"Invalid field for {name}: {key!r}")
 
     @classmethod
-    def from_defaults(cls):
-        instance = cls()
-        return update_keyspec_from_kwargs(instance, DefaultKeys.keydict())
+    def from_yaml(cls, text):
+        """Parse a property-to-field mapping for command-line use."""
+        try:
+            fields = yaml.safe_load(text)
+        except yaml.YAMLError as error:
+            raise ValueError("Invalid property mapping") from error
+        if not isinstance(fields, dict):
+            raise ValueError("Expected a property mapping")
+        return cls(fields)
 
-
-def update_keyspec_from_kwargs(
-    keyspec: KeySpecification, keydict: Dict[str, str]
-) -> KeySpecification:
-    infos = [f"{k}_key" for k, v in PROPERTY.items() if (v["scope"] != "per-atom")]
-    arrays = [f"{k}_key" for k, v in PROPERTY.items() if (v["scope"] == "per-atom")]
-    info_keys = {}
-    arrays_keys = {}
-    for key in infos:
-        if key in keydict:
-            info_keys[key[:-4]] = keydict[key]
-    for key in arrays:
-        if key in keydict:
-            arrays_keys[key[:-4]] = keydict[key]
-    keyspec.update(info_keys=info_keys, arrays_keys=arrays_keys)
-    return keyspec
+    def __missing__(self, name):
+        if name not in PROPERTIES:
+            raise KeyError(name)
+        return name
 
 
 def get_target_property(cfg: Dict) -> List[str]:
     loss_property = cfg["loss"].get("loss_property", None)
     assert isinstance(loss_property, list)
-    assert set(loss_property).issubset(list(PROPERTY))
-    return loss_property
+    assert set(loss_property).issubset(list(PROPERTIES))
+    return list(dict.fromkeys(loss_property))
+
+
+def interaction_inputs(atomic_basis: Dict) -> List[str]:
+    """Return the node properties required by the interaction layers."""
+    types = atomic_basis.get("type", ())
+    if isinstance(types, str):
+        types = [types]
+    if "uv_o2_mag" in types:
+        return ["initial_noncollinear_magmoms"]
+    return []
 
 
 def get_embedding_property(cfg: Dict) -> List[str]:
     embedding_property = []
-    for p, v in cfg["model"]["config"].get("universal_embedding", {}).items():
-        if v["enable"]:
-            embedding_property.append(p)
-    for target in get_target_property(cfg):
+    long_range = cfg["model"]["config"].get("long_range", {})
+    les = long_range.get("les", {})
+    if long_range.get("polar", {}).get("enable", False):
+        embedding_property.extend(STATE_FIELDS)
+    if les.get("enable", False) and (les.get("les_arguments") or {}).get(
+        "use_charge_conservation", False
+    ):
+        embedding_property.append("total_charge")
+    for target in get_need_property(get_target_property(cfg), training=True):
         required = (
-            PROPERTY[target]["must_be_with"] + PROPERTY[target]["requires_grad_with"]
+            PROPERTIES[target]["must_be_with"]
+            + PROPERTIES[target]["requires_grad_with"]
         )
         for p in required:
             if (
-                p in PROPERTY
-                and PROPERTY[p]["enable_embedding"]
+                p in PROPERTIES
+                and PROPERTIES[p]["enable_embedding"]
                 and p not in embedding_property
             ):
                 embedding_property.append(p)
-    atomic_basis_type = cfg["model"]["config"].get("atomic_basis", {}).get("type")
-    if isinstance(atomic_basis_type, str):
-        atomic_basis_type = [atomic_basis_type]
-    if atomic_basis_type is not None and any(
-        interaction == "o2_mag" for interaction in atomic_basis_type
-    ):
-        if "initial_noncollinear_magmoms" not in embedding_property:
-            embedding_property.append("initial_noncollinear_magmoms")
+    for name in interaction_inputs(cfg["model"]["config"].get("atomic_basis", {})):
+        if name not in embedding_property:
+            embedding_property.append(name)
     return embedding_property
 
 
 def get_need_property(
-    target_property: List[str] = [],
-    embedding_property: List[str] = [],
+    target_property: Optional[List[str]] = None,
+    embedding_property: Optional[List[str]] = None,
     training: bool = False,
 ) -> List[str]:
-    we_should_read = embedding_property
+    """Return the deterministic transitive closure of required properties."""
+    requested = list(embedding_property or [])
     if training:
-        we_should_read = we_should_read + target_property
-    joint_property = []
-    for name in we_should_read:
-        joint_property += PROPERTY[name]["must_be_with"]
-    return list(set(joint_property + we_should_read))
+        requested.extend(target_property or [])
+    result, active = [], set()
+
+    def visit(name):
+        if name in result:
+            return
+        if name not in PROPERTIES:
+            raise ValueError(f"Unknown property: {name}")
+        if name in active:
+            raise ValueError(f"Cyclic property dependency involving {name}")
+        active.add(name)
+        config = PROPERTIES[name]
+        for dependency in config["must_be_with"] + config["requires_grad_with"]:
+            if dependency in PROPERTIES:
+                visit(dependency)
+        active.remove(name)
+        result.append(name)
+
+    for name in requested:
+        visit(name)
+    return result
 
 
-# For Metrics
-
-SPECIAL_METRIC_PROPERTY = [
-    "polarization",  # for definition
-    "abs_final_collinear_magmoms",  # for absolute value
-    "direct_forces",  # for DeNS
-    "forces",  # for DeNS
-]
-
-# INTENSIVE
-EXTENSIVE_PROPERTY = ["stress", "direct_stress"]
-MAE_PROPERTY = [p for p in SUPPORT_PREDICT_PROPERTY if p not in SPECIAL_METRIC_PROPERTY]
-RMSE_PROPERTY = [
-    p for p in SUPPORT_PREDICT_PROPERTY if p not in SPECIAL_METRIC_PROPERTY
-]
-MAE_PER_ATOM_PROPERTY = [
-    p
-    for p, v in PROPERTY.items()
-    if p not in SPECIAL_METRIC_PROPERTY
-    and v["scope"] == "per-system"
-    and p not in EXTENSIVE_PROPERTY
-]
-RMSE_PER_ATOM_PROPERTY = [
-    p
-    for p, v in PROPERTY.items()
-    if p not in SPECIAL_METRIC_PROPERTY
-    and v["scope"] == "per-system"
-    and p not in EXTENSIVE_PROPERTY
-]
-
-
-fields = {f"compute_{k}": False for k, v in PROPERTY.items()}
+fields = {f"compute_{k}": False for k, v in PROPERTIES.items()}
 
 
 @dataclass
