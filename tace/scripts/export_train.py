@@ -6,7 +6,7 @@
 import argparse
 from pathlib import Path
 
-from tace.lightning import export_tace, load_tace
+from tace import export_tace, load_tace
 
 
 def parse_args():
@@ -54,6 +54,7 @@ def main():
         args.device,
         strict=True,
         use_ema=True,
+        execution="eager",
         dtype=args.dtype,
     )
     model.reset_fidelity_idx(args.fidelity_idx)

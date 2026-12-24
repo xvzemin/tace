@@ -1,0 +1,450 @@
+# Run `tace-train -cn tace.yaml` from examples/train/TACE. Paths are relative to this directory.
+defaults:
+  - _self_
+
+# Resume training from a .ckpt file, or start fine-tuning from model weights.
+# Set at most one of resume_from_model and finetune_from_model.
+resume_from_model: null
+
+# Local .ckpt, .pt or .pth file, or a model name such as TACE-OAM-7M.
+finetune_from_model: null
+
+finetune: null # fine-tuning plan or YAML path; requires finetune_from_model
+
+misc:
+  project_name: Example
+  global_seed: 42 # model initialization and default split seed
+  device: auto # statistics and data loading: auto, cpu or cuda
+  ignore_warning: true
+  log_level: debug # info or debug
+  env: # https://tace.readthedocs.io/en/latest/guide/environment_variables.html
+    WANDB_MODE: offline
+
+# Optional Weights & Biases logger.
+# logger:
+#   _target_: lightning.pytorch.loggers.WandbLogger
+#   project: ${misc.project_name}
+#   name: ${misc.project_name}
+#   # entity: xuzemin-nanjing-university
+#   log_model: false # true: upload at the end; all: upload each checkpoint
+#   # tags: ["baseline", "v0.0.1"]
+#   # group: "experiments"
+#   save_dir: wandb_logs
+
+trainer:
+  # On CUDA, devices: auto uses all GPUs visible to the process.
+  # EpochSampler requires limit_train_batches=1.0 and overfit_batches=0 (the defaults).
+  _target_: lightning.Trainer
+  num_nodes: 1
+  accelerator: auto
+  devices: auto        # auto, a device count or a list of device indices
+  max_time: '90:00:00:00' # 90 days
+  max_epochs: 20000
+  min_epochs: 1        # minimum number of training epochs
+  strategy: auto # let Lightning choose the distributed strategy
+  # strategy: # optional single-node DDP
+  #   _target_: tace.lightning.strategy.SimpleDDPStrategy
+  gradient_clip_val: 10.0
+  enable_progress_bar: true
+  log_every_n_steps: 1000
+
+  enable_model_summary: true
+  enable_checkpointing: true
+  check_val_every_n_epoch: 1
+  detect_anomaly: false
+  inference_mode: false # keep autograd available for forces and stress during evaluation
+  deterministic: false
+  # benchmark: true
+
+callbacks:
+  early_stopping:
+    _target_: lightning.pytorch.callbacks.EarlyStopping
+    verbose: true
+    log_rank_zero_only: true
+    monitor: ${synth_metric.monitor_metric_name}
+    # min_delta: 1e-5
+    patience: 50
+
+  ema: # exponential moving average of model parameters
+    _target_: tace.lightning.callbacks.EMACallback
+    decay: 0.999 # 0.99 - 0.999
+    use_num_updates: true
+
+  checkpoint_epoch: # save a full checkpoint after each epoch
+    _target_: lightning.pytorch.callbacks.ModelCheckpoint
+    dirpath: checkpoints_epoch
+    filename: TACE-${misc.project_name}-{epoch}-{step}-{${synth_metric.monitor_metric_name}:.4f}
+    # monitor: ${synth_metric.monitor_metric_name}
+    save_top_k: -1
+    save_last: true
+    every_n_epochs: 1
+    # mode: min
+    save_weights_only: false # keep false to restore optimizer and EpochSampler state
+    auto_insert_metric_name: false
+    verbose: false
+
+  # Optional checkpoints between epoch boundaries.
+  # checkpoint_step:
+  #   _target_: lightning.pytorch.callbacks.ModelCheckpoint
+  #   dirpath: checkpoints_step
+  #   filename: TACE-${misc.project_name}-{epoch}-{step}
+  #   save_top_k: -1
+  #   save_last: false
+  #   every_n_train_steps: 10000 # optimizer steps between step checkpoints
+  #   save_weights_only: false # keep false to restore optimizer and EpochSampler state
+  #   auto_insert_metric_name: false
+  #   verbose: false
+
+dataset:
+  # Source-level reader and keys override these defaults. Use null to skip a label.
+  # Graphs read total_charge and total_spin (aliases: charge, spin); missing values are 0.
+  reader: auto # auto, ase, ase_db, aselmdb or graph (complete LMDB splits)
+  keys: {} # e.g. {energy: REF_energy, forces: REF_forces, stress: null}
+  split_seed: ${misc.global_seed}
+  # Optional per-head augmentation: a fraction of original training structures or
+  # an integer number of element sets. Requires explicit atomic_energy references.
+  # isolated_atoms: {PBE: 0.01}
+  sources:
+    # Each source has its own splits and metrics. Use a file, directory, archive
+    # or flat list of paths per split. Choose one of valid, valid_ratio or valid_index.
+    default:
+      train: ../../data/BaTiO3.xyz
+      valid_ratio: 0.1 # hold out 10% of train using split_seed
+      # valid: ../../data/valid.xyz
+      # test: ../../data/test.xyz
+      # fidelity: PBE # prediction head in model.config.fidelity
+      # keys: {energy: REF_energy, forces: REF_forces}
+      # repeats: 1 # full passes over this source, including its reference data
+      # loss_weights: {energy: 1.0, forces: 1.0} # multipliers, independent of sampling
+      # diatoms: ../../data/diatoms.xyz # labelled pairs for training only
+      # diatoms_repeats: 1 # copies in the source pool before sampling
+  neighborlist_backend: alchemiops # [alchemiops, matscipy, vesin, ase]
+  storage_mode: memory # memory, lmdb (Zstandard-compressed graphs) or on_the_fly
+  filter: # train only; statistics, validation and test use the complete data
+    augmentation: [] # spin_rotation, time_reversal; independent of screening
+    enabled: false # screen ordinary training files only
+    max_atoms: null # inclusive atom-count limit; null disables
+    max_edges: null # maximum directed edges per structure
+    max_edges_per_atom: null # maximum directed edges at any one atom
+    drop_isolated: true # require a neighbor for each atom in multi-atom structures
+    drop_disconnected: true # require one connected component in the cutoff graph
+    max_translation_forces_rmse: 1e-2 # per-component net-force correction RMSE (eV/angstrom); null disables
+    max_rotation_forces_rmse: 1e-4 # finite-component rotational force RMSE (eV/angstrom); null disables
+    max_forces_stress_residual: 1e-6 # constrained force-virial / stress mismatch (eV/angstrom^3); null disables
+    min_covalent_ratio: null # minimum distance / (R_cov_i + R_cov_j); null disables
+    max_forces: null # maximum per-atom force norm (eV/angstrom); null disables
+    max_energy_per_atom: null # signed energy/atom upper bound, not absolute value; null disables
+    max_stress: null # stress tensor Frobenius norm (eV/angstrom^3); null disables
+
+  shard_dirs: # reusable graph and record caches; source files remain unchanged
+    - graphCache
+  # Source-record cache for formats without random access; separate from graph shards.
+  # record_cache_dir: ${dataset.shard_dirs.0}/records # omitted: this path; null disables it
+  cache_size: 0 # decoded samples per loader worker; OS page cache remains active
+  # Graph construction settings affect new graphs only, not reads from completed caches.
+  graph_batch_size: 256 # structures per preprocessing/neighbor-search batch
+  graph_workers: 0 # CPU preprocessing threads; independent of loader num_workers
+  graph_device: null # all visible GPUs or CPU; rank-local for DDP memory mode; override with cpu, cuda:0, or [cuda:0, cuda:1]
+  train_dataloader:
+    _target_: tace.dataset.dataloader.GraphDataLoader
+    global_batch: 4 # structures across all ranks
+    drop_last: false # drop an incomplete global batch at each epoch boundary
+    shuffle: true # shuffle draws across sources
+    num_workers: 4 # CPU reader processes per rank; independent of graph_workers
+    # pin_memory: true # default false; pinned memory for CPU-to-CUDA transfer
+    # persistent_workers: true # default false; reuse workers across epochs; requires num_workers > 0
+    # prefetch_factor: 2 # batches per worker; default 2; set only when num_workers > 0
+
+  # Statistics use the original training splits, pooled by fidelity.
+  statistics_dataloader:
+    global_batch: 256 # structures across statistics devices; default: train global_batch
+    num_workers: 0 # statistics reader processes per device; default 0, independent of train
+    # prefetch_factor: 1 # batches per worker; statistics default 1; ignored when num_workers=0
+
+  valid_dataloader:
+    _target_: tace.dataset.dataloader.GraphDataLoader
+    global_batch: 2 # structures across all ranks
+    drop_last: false
+    shuffle: false
+    num_workers: 2 # CPU reader processes per rank; independent of graph_workers
+    # pin_memory: true # default false; pinned memory for CPU-to-CUDA transfer
+    # persistent_workers: true # default false; reuse workers across epochs; requires num_workers > 0
+    # prefetch_factor: 2 # batches per worker; default 2; set only when num_workers > 0
+
+  test_dataloader:
+    _target_: tace.dataset.dataloader.GraphDataLoader
+    global_batch: ${dataset.valid_dataloader.global_batch}
+    drop_last: false
+    shuffle: false
+    num_workers: ${dataset.valid_dataloader.num_workers}
+
+optimizer:
+  _target_: torch.optim.AdamW
+  lr: 1e-3
+  weight_decay: 1e-8
+
+  # _target_: torch.optim.Adam
+  # lr: 1e-3
+  # weight_decay: 1e-8
+  # amsgrad: true
+
+  # SOAP requires pytorch-optimizer.
+  # _target_: pytorch_optimizer.SOAP
+  # lr: 5e-3
+  # betas: [0.95, 0.95]
+  # weight_decay: 1e-3
+  # precondition_frequency: 10
+  # max_precondition_dim: 256
+  # merge_dims: false
+  # precondition_1d: false
+  # normalize_gradient: false
+
+  # _target_: tace.training.optimizer.HybridMuonOptimizer
+  # lr: 1e-3
+  # weight_decay: 1e-8
+  # adam_betas: [0.9, 0.98]
+
+scheduler:
+  _target_: torch.optim.lr_scheduler.ReduceLROnPlateau # reduce the learning rate when the monitored metric plateaus
+  mode: min
+  factor: 0.5
+  # min_lr: 1e-6
+  patience: 25
+  # threshold: 1e-4
+  extra:
+    monitor: ${synth_metric.monitor_metric_name}
+    interval: epoch
+    frequency: 1
+
+  # _target_: tace.training.lr_scheduler.CosineAnnealingWarmupRestarts
+  # first_cycle_steps: 400000 # optimizer steps per initial cycle
+  # cycle_mult: 1.0 # restart factor
+  # max_lr: 2e-4
+  # min_lr: 2e-6
+  # warmup_steps: ${floor:${mul:${scheduler.first_cycle_steps}, 0.05}} # warm up for 5% of the first cycle
+  # gamma: 1.0 # decay factor
+  # last_epoch: -1
+  # extra:
+  #   interval: step
+  #   frequency: 1
+
+  # WSD phase lengths count optimizer steps; recalculate after batch size, world size or source quota changes.
+  # _target_: tace.training.lr_scheduler.WarmupStableDecay
+  # num_warmup_steps: 19691
+  # num_stable_steps: 177219
+  # num_decay_steps: 393820
+  # min_lr_ratio: 0.001
+  # num_cycles: 0.5
+  # cooldown_type: cosine # [cosine, 1-sqrt, linear, 1-square]
+  # extra:
+  #   monitor: ${synth_metric.monitor_metric_name}
+  #   interval: step
+  #   frequency: 1
+
+synth_metric:
+  # Relative weights of the labelled validation metrics. This score is not the training loss.
+  monitor_metric_name: val/synth_metric # shared by callbacks and the scheduler
+  # MAE
+  val/energy_mae: 1.0
+  val/energy_per_atom_mae: 5.0
+  val/forces_mae: 5.0
+  val/stress_mae: 2.5
+  # RMSE
+  val/energy_per_atom_rmse: 1.0
+  val/forces_rmse: 1.0
+  val/stress_rmse: 1.0
+
+loss:
+  _target_: tace.training.loss.NormalLoss
+  # One row per loss term. Repeat a property to combine losses on the same prediction.
+  # mse_direct_hessian uses all pairs. Append _diagonal (i=j) or _off_diagonal (i!=j) to select blocks.
+  loss_property: [energy, forces, stress]
+  loss_function_name: # e.g. mse, mae, huber or l2mae followed by the target
+    - mse_energy_per_atom
+    - mse_forces
+    - mse_stress
+  loss_property_weights: [1.0, 5.0, 0.5]
+  loss_function_kwargs: # One mapping per loss, in order. Use {} for default arguments.
+    - {}
+    - {}
+    - {}
+
+  # For element-weighted Huber loss, supply one weight per element in ascending
+  # atomic-number order. The example below assumes two elements.
+  # loss_function_name:
+  #   - mse_energy_per_atom
+  #   - huber_forces
+  #   - mse_stress
+  # loss_function_kwargs:
+  #   - {}
+  #   - {huber_delta: 0.01, element_weights: [1.0, 2.0]}
+  #   - {}
+
+dtype:
+  model: float32 # float32 or float64; graph data and geometry remain float64
+  autocast: null # null, bfloat16, or float16; requires model=float32
+  matmul: null # null: resolve environment/default; ieee or tf32: explicit selection
+  # Without an explicit override or autocast, FP32 training uses TF32. Geometry/reductions stay FP64.
+
+model:
+  # Backend, compilation and radial-fusion options are listed under misc.env above.
+
+  config:
+
+    _target_: tace.models.SphericalTACE # equivariant representation and readouts
+    wrapper:
+      _target_: tace.models.TensorModel # compute requested properties and energy derivatives
+
+    cutoff: 6.0 # neighbor cutoff in angstrom
+    atomic_numbers: null # sorted atomic numbers; null infers the element set from data
+
+    # One entry per head. Source names map to heads unless source.fidelity is set.
+    fidelity:
+      - {
+        name: PBE, # unique head name
+        atomic_numbers: null, # null: all elements; auto: train + valid union; auto or a list requires isolated energies
+        atomic_energy: null, # null: fit from training energies; otherwise {Z: eV} or {file: path, key: name}
+        magnetic_scale: null # null: 1.2 times the maximum moment norm per element plus 0.1
+      }
+
+    node_embedding:
+      type: linear # [linear, wx] wx adds fidelity and projected group, period and block features
+
+    edge_embedding:
+      type: identity # identity, linear, nonlinear, element or element2
+
+    edge_update:
+      type: element2  # identity or element2; element and element2 embeddings require identity
+
+    node_update: {}
+
+    mmax: 3 # maximum absolute local order |m| for axial interactions
+    Lmax: 2 # maximum node degree L
+    lmax: 3 # maximum edge harmonic degree l
+    num_layers: 3 # number of interaction-product blocks
+    num_channel: 48 # multiplicity per irrep; larger widths increase compute and memory
+    parity: null # null: natural + target/embedding irreps; false: natural only; true: all reachable O(3) parity
+    mlp_type: mlp_v2 # [mlp_v1, mlp_v2]; shared by all scalar MLPs in the model
+    sigma_reparam: false # learned spectral scaling of linear weights
+
+    radial_basis:
+      # Set either num_radial_basis or max_eigenvalue, or leave both null.
+      radial_basis: j0   # [j0, j1, j2, ..., jn, gaussian, spb, ejn]
+      num_radial_basis: null # explicit count, or a list of lmax+1 counts for jn/spb/ejn
+      max_eigenvalue: null # spectral cutoff; the default uses eight l=0 modes as reference
+      use_interpolation: false # spb: cubic Hermite instead of direct Fourier evaluation
+      num_mag_radial_basis: 10 # magnetic Chebyshev basis excluding the constant term
+      distance_transform: null # null, Agnesi or Soft
+      cutoff_fn: c2poly # [c2poly, c3poly, mollifier, cosine]
+      polynomial_cutoff: 5 # exponent p for c2poly and c3poly
+      gaussian_width: 2.0 # standard deviation in units of the Gaussian center spacing
+      trainable: false # learn frequencies for jn or j1, j2, ...; standalone j0 is fixed
+      apply_cutoff: false # false: apply the envelope to weights; true: apply it before the radial MLP
+      hidden: [64, 64] # hidden widths of the radial MLP
+      mlp_norm: null # [null, identity, layer_norm, rms_norm]; null keeps the default, identity skips normalization
+      bias: true  # radial MLP bias
+
+    angular_basis:
+      magnetic_Lmax: 2 # highest degree of the magnetic solid harmonics
+      use_spin_orbit_coupling: true # false: rotate spin and spatial coordinates independently
+
+    resnet:
+      merge_type: null # [null, add, scaled_add, layerscale, rezero]; null is add
+      type: BB # residual connections: BB, AB or BAB; A = interaction, B = product
+      linear_type: aware # [aware, agnostic, identity]
+      use_first_resnet: false # include a residual connection in the first block
+
+    layer_norm:
+      pre_norm_type: null     # [merge_rms_norm, merge_layer_norm]
+      final_norm_type: null   # [merge_rms_norm, merge_layer_norm]
+      eps: null # positive float; null uses each normalization module's default
+      use_first_pre_norm: false # normalize the first block input when pre_norm_type is set
+
+    atomic_basis:
+      # Set type once for all layers or supply one entry per layer.
+      type: cgtp # cgtp, w6j_cgtp, o2_cgtp, co3, so2, uv_o2, uu_o2, uv_o2_mag
+      num_hidden_channel: null # convolution width per irrep; null uses num_channel
+      bias: true
+      l1l2: null # null: keep all allowed paths; '<=': require l1 <= l2
+      scatter_norm: avg_num_neighbors  # [null, avg_num_neighbors, sqrt_avg_num_neighbors, density, cutoff]
+      nonlinear: gate # [null, gate]
+      edge_nonlinear: gate # gate, or null for a single uv_o2 map
+      use_target: true # uv_o2: concatenate target and source; false uses the source only
+      num_linears: 2 # uv_o2: local maps per layer, with a gate between maps
+      scalar_act: null # (str or list[str]), name for 0e, or [0e, 0o]
+      tensor_act: null # name for tensor-irrep 0e gates
+      num_head: 2 # so2 attention heads; requires compatible channel count
+      gate_m0: false # true: gate scalar channels as well as tensors
+
+    product_basis:
+      type: cgtp # one or per layer: cgtp, nl_cgtp, mace, tace, mtp, nl_mtp, gtp, nl_gtp
+      num_hidden_channel: null # null uses num_channel; only cgtp skips linear_up when null
+      bias: true
+      l1l2: null  # [null, <=]
+      correlation: 2 # maximum product order
+      return_components: null # final degrees or irreps, e.g. [0e, 1o, 2e]; null follows the targets
+      nonlinear: null # [null, bilinear_gate]
+      scalar_act: null # [null, silu, scaled_silu]
+      agnostic: false # true: share product coefficients across elements
+
+    readout_emlp:
+      type: mlp # [mlp, glu]
+      bias: false # readout bias
+      hidden: [16] # hidden widths of the final readout
+      use_alllayer: false # sum short-range readouts when true; LES always uses the final layer
+      use_one_body_magmoms: true
+
+    scale_shift:
+      enable: true
+      scale_type: rms_forces # [null, rms_forces, rms_forces_by_element]
+      shift_type: null # [null, mean_delta_energy_per_atom]
+      scale_trainable: false # optimize the energy scale
+      shift_trainable: false # optimize the energy shift
+      all_atoms: true # false: skip scaling and shifting for one-atom graphs without edges
+      scale_zbl: false # false: add ZBL repulsion after scaling
+
+    short_range:
+      attenuation:
+        enable: false # scale convolution weights using physical distances
+      zbl: # screened nuclear repulsion up to the sum of covalent radii
+        enable: false
+        type: null # screening coefficients: null for TACE, lammps for the LAMMPS convention
+        cutoff_fn: null # null: use the radial envelope; alternatives: c2taylor, c3taylor
+        trainable: false # true: learn the screening-length exponent and prefactor
+
+    long_range:
+      les:
+        enable: false
+        les_arguments:
+          # Latent quantities predicted by TACE and evaluated by LES.
+          use_dipole: false
+          use_quad: false
+          use_induced_charge: false
+          use_induced_dipole: false
+          use_anisotropic_polarizability: false
+
+          # Gaussian multipole Ewald; cell-specific reciprocal modes.
+          sigma: 1.0
+          dl: 2.0
+          remove_self_interaction: true
+          use_charge_reference: false # built-in LES element references, scaled by 0.5
+          use_charge_conservation: false # per-structure total_charge; absent means zero
+          # Used only if the input does not provide PBC flags.
+          is_periodic: null
+
+    special:
+      covalent_radii:
+        type: pyykko # covalent radius table
+        scale: 1.0 # multiplier applied to each radius
+
+      # Requires direct_hessian labels and a matching loss; see examples/train/HIP-TACE.
+      # direct_hessian:
+      #   cutoff: 16.0 # Hessian edge cutoff in angstrom
+      #   interaction_type: cgtp
+
+      charges:
+        method: lagrangian # [lagrangian, uniform_distribution]
+
+    dropout:
+      use_first_dropout: false
+      stochastic_depth: 0.0 # probability of dropping a residual update during training

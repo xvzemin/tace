@@ -1,0 +1,612 @@
+################################################################################
+# Authors: Zemin Xu
+# License: Apache-2.0, see tace/execution/LICENSE.md
+################################################################################
+"""Local execution rules for ordinary spherical TACE ACE products.
+
+Only immutable angular programs are prepared. Coefficients, gates, species
+and residuals stay live; no rule needs an architecture name or fixed N.
+"""
+
+from functools import partial
+
+import torch
+from e3nn import o3
+
+from equivariantx import co3
+from equivariantx.nn.linear import flat_weights
+from equivariantx.o3 import (
+    ElementLinear,
+    Linear,
+    MoEElementLinear,
+    TransposeIrrepsLayout,
+    UuuFullyConnectedSymmetricContraction,
+)
+from equivariantx.o3.cgtp import TensorProduct as EqxTensorProduct
+from equivariantx.ops.common.channel_product import channel_product
+from equivariantx.ops.common.torch.spherical_product import SphericalProduct
+from equivariantx.ops.precision import cpu_matmul_allowed
+from tace.models.linear import (
+    e3nnElementLinear,
+    e3nnLinear,
+    e3nnMoEElementLinear,
+    has_adapter,
+    linear_weights,
+)
+from tace.models.spherical.fused import UuuSymmetricContraction, UuuTensorProduct
+from tace.models.spherical.prod import (
+    FullyConnectedAsymmetricContraction,
+    FullyConnectedSymmetricContraction,
+    SymmetricContraction,
+)
+from tace.models.spherical.tece_oam_rra import BilinearACE, BilinearMoEACE
+from tace.utils.env import acceleration_enabled
+
+from .bilinear import BilinearContraction
+from .ictd_bilinear import IctdBilinearContraction
+from .matching import custom_forward
+from .nonlinear_ace import build_product
+
+
+def _supported_precision(x):
+    return (
+        x.device.type in ("cpu", "cuda")
+        and x.dtype in (torch.float32, torch.float64)
+        and not torch.is_autocast_enabled(x.device.type)
+        and (x.is_cuda or x.dtype == torch.float64 or cpu_matmul_allowed())
+    )
+
+
+class _ScheduledCgtpACE(FullyConnectedSymmetricContraction):
+    """Run all correlation orders with their original, external coefficient maps."""
+
+    def forward(self, node_feats, node_type, sc, batch):
+        if not _supported_precision(node_feats) or (
+            not self.agnostic and node_type.dtype != torch.int64
+        ):
+            return super().forward(node_feats, node_type, sc, batch)
+        x = self.linear_up(node_feats)
+        elements = 1 if self.agnostic else self.num_elements
+        types = (
+            x.new_zeros(x.shape[0], dtype=torch.long) if self.agnostic else node_type
+        )
+        weights = [
+            flat_weights(linear_weights(coef), coef.weight_shapes, x).reshape(
+                elements, -1
+            )
+            for coef in self.coefs
+        ]
+        out = self.scheduled_contraction(x, weights, types)
+        for coef in self.coefs:
+            if coef.bias is not None:
+                bias = (
+                    coef.bias
+                    if self.agnostic
+                    else coef.bias.reshape(elements, -1)[types]
+                )
+                out = out + bias.index_select(-1, coef._bias_index) * coef._bias_mask
+        out = self.linear(out)
+        return self.apply_residual(out, sc, batch)
+
+
+class _ScheduledUuu(UuuTensorProduct):
+    """Unweighted, two-factor tensor product (the factors need not coincide)."""
+
+    def forward(self, x, y, ws=None):
+        if ws is not None or not _supported_precision(x):
+            return super().forward(x, y, ws)
+        if self.schedule_backend == "cuda" and x.is_cuda:
+            return channel_product(
+                self.schedule_metadata,
+                "(((0, 1, 2), 2, 0, 0),)",
+                [x, y, x.new_empty((0, self.irreps_out.dim))],
+            )[0]
+        if self.schedule_backend == "torch":
+            return self.scheduled_coupling(x, y, self.tp.weight)
+        # A CUDA schedule can be moved to CPU after lowering.
+        return super().forward(x, y)
+
+
+def spherical_bucket_product(module):
+    """Installed deterministic node-local programs, never eligibility or a label."""
+    if type(module) in (_ScheduledBilinearACE, _ScheduledBilinearMoEACE):
+        op = module.scheduled_contraction
+        valid, _ = _bilinear_rule(module, backend="cuda", automatic=False)
+        return (
+            valid is not None
+            and type(op) is BilinearContraction
+            and op.backend == "cuda"
+            and op.tensor_products[0] is module.aces[0].tp
+            and not any(
+                k in vars(module)
+                for k in ("_contract", "_bilinear_coefficients", "_linear_up_features")
+            )
+            and ((op.shared is None) == (not hasattr(module, "shared_coefs")))
+            and (
+                op.shared is None
+                or (
+                    type(op.shared) is BilinearContraction
+                    and op.shared.backend == "cuda"
+                    and op.shared.tensor_products[0] is module.aces[0].tp
+                )
+            )
+        )
+    if type(module) in (_ScheduledCgtpACE, FullyConnectedSymmetricContraction):
+        op = (
+            module.scheduled_contraction
+            if type(module) is _ScheduledCgtpACE
+            else getattr(module, "eqx_ace", None)
+        )
+        return (
+            type(op) is UuuFullyConnectedSymmetricContraction
+            and not module.use_generalized_cg
+            and op.backend == "cuda"
+            and len(op.weight_numels) == module.correlation
+        )
+    if (
+        type(module) not in (SymmetricContraction, FullyConnectedAsymmetricContraction)
+        or module.use_time_reversal
+    ):
+        return False
+
+    def local_linear(op):
+        return (
+            type(op) is e3nnLinear and type(op.linear) is Linear and not has_adapter(op)
+        )
+
+    if not local_linear(module.linear):
+        return False
+    if type(module) is SymmetricContraction:
+        # At node i only its own feature and its species' shared polynomial
+        # weights are read. A masked extra node contributes no weight adjoint.
+        op = module.product
+        return (
+            type(op) is UuuSymmetricContraction
+            and op.backend == "cuda"
+            and not op.use_cue
+            and not hasattr(op, "fused_tp")
+            and op.has_terms
+            and op.layout == "mul_ir"
+            and type(module.reshape) is TransposeIrrepsLayout
+            and local_linear(module.linear_up)
+            and module.weight.is_cuda
+            and module.weight.dtype == torch.float32
+        )
+    return node_local_path_gates(module, local_linear, ElementLinear) and all(
+        type(ace) is _ScheduledUuu
+        and ace.schedule_backend == "cuda"
+        and type(ace.tp) in (o3.TensorProduct, EqxTensorProduct)
+        for ace in module.aces
+    )
+
+
+def node_local_path_gates(module, local_linear, element_linear):
+    """Whether the nonlinear ACE coefficients and channel maps act per node."""
+
+    def local_coefficient(coef):
+        if module.agnostic:
+            return local_linear(coef)
+        return (
+            type(coef) is e3nnElementLinear
+            and type(coef.linear) is type(module.linear.linear)
+            and type(coef.eqx_linear) is element_linear
+            and type(coef.torch_linear) is element_linear
+            and not has_adapter(coef)
+        )
+
+    return (
+        not module.use_generalized_cg
+        and not module.use_time_reversal
+        and not hasattr(module, "eqx_metadata")
+        and not hasattr(module, "eqx_products")
+        and local_linear(module.linear)
+        and local_linear(module.linear_up)
+        and local_linear(module.linear_gate)
+        and len(module.coefs) == module.correlation == len(module.aces) + 1
+        and all(local_coefficient(c) for c in module.coefs)
+        and bool(module.aces)
+    )
+
+
+def _lower_product(candidate, *, backend):
+    ref = next(candidate.parameters())
+    if type(candidate) in (FullyConnectedSymmetricContraction, _ScheduledCgtpACE):
+        schedule = UuuFullyConnectedSymmetricContraction(
+            [ace.tp for ace in candidate.aces],
+            [coef.linear for coef in candidate.coefs],
+            backend=backend,
+        )
+        # A schedule owns only regenerable tables, not canonical model state.
+        for child in schedule.modules():
+            child._non_persistent_buffers_set.update(child._buffers)
+        candidate.scheduled_contraction = schedule.to(ref).train(candidate.training)
+        candidate.__class__ = _ScheduledCgtpACE
+    else:
+        # Native forward normally selects its globally configured fusion when
+        # these optional string programs exist. On this private copy select our
+        # local product stages while retaining the exact original gates/maps.
+        for name in ("eqx_metadata", "eqx_products"):
+            if hasattr(candidate, name):
+                delattr(candidate, name)
+        for ace in candidate.aces:
+            tp = ace.tp
+            if backend == "torch":
+                ace.scheduled_coupling = (
+                    SphericalProduct(
+                        (tp.irreps_in1, tp.irreps_in2, tp.irreps_out),
+                        tp.instructions,
+                        backend="torch",
+                    )
+                    .to(ref)
+                    .train(candidate.training)
+                )
+            else:
+                ace.schedule_metadata = build_product(tp)
+            ace.schedule_backend = backend
+            ace.__class__ = _ScheduledUuu
+    return candidate
+
+
+def _select_symmetric_backend(candidate, *, backend):
+    # Both providers consume the *same* prepared contraction and external
+    # Parameter. Do not regenerate U matrices, replace forward, or repack weights.
+    candidate.product.backend = backend
+    candidate.product.use_eqx = backend == "cuda"
+    return candidate
+
+
+class _ScheduledBilinearACE(BilinearACE):
+    """Fuse only the second-order coefficient term; keep all weights external."""
+
+    def _bilinear_coefficients(self, features, base, gates, node_type):
+        coef = self.coefs[1]
+        elements = getattr(coef, "num_elements", 1)
+        experts = getattr(coef, "num_experts", 1)
+        weight = torch.cat(
+            [w.reshape(elements, experts, -1) for w in linear_weights(coef)], dim=-1
+        )
+        types = (
+            node_type
+            if hasattr(coef, "num_elements")
+            else torch.zeros(
+                features.shape[0], device=features.device, dtype=torch.long
+            )
+        )
+        shared = self.shared_coefs[1] if hasattr(self, "shared_coefs") else None
+        shared_weight = None
+        if shared is not None:
+            shared_weight = torch.cat([w.flatten() for w in linear_weights(shared)])
+        output = self._contract(features, base, gates, weight, types, shared_weight)
+        if shared is not None and shared.bias is not None:
+            output = (
+                output
+                + shared.bias.index_select(-1, shared._bias_index) * shared._bias_mask
+            )
+        if coef.bias is None:
+            return output
+        if hasattr(coef, "num_experts"):
+            outputs = [
+                output[:, sl].reshape(features.shape[0], experts, mul, dim)
+                for sl, mul, dim in zip(
+                    coef._output_slices, coef._output_expert_muls, coef._output_dims
+                )
+            ]
+            bias = coef.bias[types]
+            for i, start, end in coef._bias_out_indices:
+                outputs[i] = outputs[i] + bias[:, :, start:end].unsqueeze(-1)
+            return torch.cat([value.flatten(1) for value in outputs], dim=-1)
+        bias = (
+            coef.bias.reshape(elements, -1)[node_type]
+            if hasattr(coef, "num_elements")
+            else coef.bias
+        )
+        return output + bias.index_select(-1, coef._bias_index) * coef._bias_mask
+
+    def _contract(self, features, base, gates, weight, types, shared_weight):
+        # The mixed adjoints allocate outputs with one row for every input
+        # coefficient row. For a small batch taken from a large species table,
+        # route one live row per node instead. index_select's adjoint adds
+        # repeated species back to the same parameter, including higher grads.
+        # Do not extract unique types (that would synchronize CUDA); bound the
+        # additional forward gather to at most one quarter of the original table.
+        if (
+            self.training
+            and torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and weight.requires_grad
+            and 0 < types.numel() * 4 <= weight.shape[0]
+        ):
+            weight = weight.index_select(0, types)
+            types = torch.arange(types.numel(), device=types.device, dtype=types.dtype)
+        return self.scheduled_contraction(
+            features, base, gates, weight, types, shared_weight
+        )
+
+    def forward(self, node_feats, node_type, sc, batch):
+        if (
+            not node_feats.is_cuda
+            or not _supported_precision(node_feats)
+            or (not self.agnostic and node_type.dtype != torch.int64)
+            or has_adapter(self.coefs[1])
+            or (hasattr(self, "shared_coefs") and has_adapter(self.shared_coefs[1]))
+        ):
+            return super().forward(node_feats, node_type, sc, batch)
+        x, base, gates = self._linear_up_features(node_feats)
+        out = (
+            self.coefs[0](x) if self.agnostic else self.coefs[0](x, node_type=node_type)
+        )
+        shared = self.shared_coefs[0](x) if hasattr(self, "shared_coefs") else None
+        out = out + self._bilinear_coefficients(
+            x,
+            base,
+            gates[:, self._ace_gate_slices[0]],
+            node_type,
+        )
+        if shared is not None:
+            out = self._merge_shared_expert(out, shared)
+        out = self.linear(out)
+        return self.apply_residual(out, sc, batch)
+
+
+class _ScheduledBilinearMoEACE(_ScheduledBilinearACE, BilinearMoEACE):
+    """Fused TECE-OAM-RRA product with fixed expert groups."""
+
+
+def _install_bilinear(module):
+    tp = module.aces[0].tp
+    coef = module.coefs[1]
+    contraction = (
+        IctdBilinearContraction
+        if type(tp) is co3.ictd.TensorProduct
+        else BilinearContraction
+    )
+    module.scheduled_contraction = (
+        contraction(
+            tp,
+            coef.linear,
+            getattr(coef, "num_experts", 1),
+            backend="cuda",
+            shared_linear=module.shared_coefs[1].linear
+            if hasattr(module, "shared_coefs")
+            else None,
+        )
+        .to(next(module.parameters()))
+        .train(module.training)
+    )
+    module.__class__ = (
+        _ScheduledBilinearMoEACE
+        if isinstance(module, BilinearMoEACE)
+        else _ScheduledBilinearACE
+    )
+    return module
+
+
+def _bilinear_rule(module, *, backend, automatic):
+    if backend != "cuda" or (
+        automatic and not acceleration_enabled("eqx", kernel="product")
+    ):
+        return None, "requires CUDA bilinear coefficient fusion"
+    if not (
+        module.use_bilinear_gate
+        and module.correlation == 2
+        and not module.use_time_reversal
+        and len(module.aces) == 1
+        and len(module.coefs) == 2
+        and not custom_forward(module, recursive=True)
+        and "_merge_shared_expert" not in vars(module)
+        and all(
+            p.is_cuda and p.dtype in (torch.float32, torch.float64)
+            for p in module.parameters()
+        )
+    ):
+        return None, "requires an ordinary CUDA FP32/FP64 gated second-order product"
+    ace = module.aces[0]
+    if type(ace) is not UuuTensorProduct:
+        return None, "requires the host's channel-wise tensor product"
+    cartesian = type(ace.tp) is co3.ictd.TensorProduct
+    if (
+        (not cartesian and type(ace.tp) not in (o3.TensorProduct, EqxTensorProduct))
+        or (cartesian and not ace.tp.project)
+        or ace.tp.internal_weights
+        or not ace.tp.instructions
+        or any(
+            p.connection_mode != "uuu" or not p.has_weight for p in ace.tp.instructions
+        )
+    ):
+        return None, "requires an externally gated uuu product"
+    coef = module.coefs[1]
+    expected = (
+        e3nnLinear
+        if module.agnostic
+        else (e3nnMoEElementLinear if module.num_expert > 1 else e3nnElementLinear)
+    )
+    shared = getattr(module, "shared_coefs", ())
+    if (
+        type(coef) is not expected
+        or coef.irreps_in != ace.tp.irreps_out.simplify()
+        or (shared and (len(shared) != 2 or type(shared[1]) is not e3nnLinear))
+        or any(
+            type(m.linear) is not (co3.Linear if cartesian else Linear)
+            or m.linear.internal_weights
+            or has_adapter(m)
+            or (cartesian and m.linear.output_basis != "cartesian")
+            for m in (coef, *shared[1:])
+        )
+    ):
+        return None, "preserved customized or low-rank expert coefficient maps"
+    if not module.agnostic:
+        if expected is e3nnMoEElementLinear:
+            implementation = co3.MoEElementLinear if cartesian else MoEElementLinear
+        else:
+            implementation = co3.ElementLinear if cartesian else ElementLinear
+        if any(
+            op is not None
+            and (
+                type(op) is not implementation
+                or op.element_mode != "single"
+                or op.layout != "mul_ir"
+                or not (
+                    op.projection is None
+                    or (cartesian and type(op.projection) is co3.Projector)
+                )
+            )
+            for op in (coef.eqx_linear, coef.torch_linear)
+        ):
+            return None, "preserved a custom routed coefficient implementation"
+    return (
+        _install_bilinear,
+        "EQX gated bilinear contraction with live expert and shared coefficient maps",
+    )
+
+
+def host_product_provider(module):
+    """Identify the unchanged host contraction, not all operations in the block."""
+    if type(module) not in (
+        SymmetricContraction,
+        FullyConnectedSymmetricContraction,
+    ) or custom_forward(module, recursive=True):
+        return None
+    if next(module.parameters()).dtype not in (torch.float32, torch.float64):
+        return None
+    if type(module) is SymmetricContraction:
+        op = module.product
+        if type(op) is not UuuSymmetricContraction:
+            return None
+        device = module.weight.device.type
+        if device == "cpu":
+            # The host skips CuEq as well as its native CUDA kernel on CPU.
+            return "eqx_torch"
+        if device != "cuda":
+            return None
+        if op.use_cue and op.has_terms:
+            from tace.models.backends.cuequivariance import CueUuuSymmetricContraction
+
+            return (
+                "cueq"
+                if type(getattr(op, "fused_tp", None)) is CueUuuSymmetricContraction
+                else None
+            )
+    else:
+        op = getattr(module, "eqx_ace", None)
+        if (
+            type(op) is not UuuFullyConnectedSymmetricContraction
+            or module.use_generalized_cg
+            or any(has_adapter(coef) for coef in module.coefs)
+        ):
+            return None
+    if next(module.parameters()).device.type == "cpu":
+        return "eqx_torch"
+    return f"eqx_{op.backend}" if op.backend in ("cuda", "torch") else None
+
+
+def product_rule(module, *, backend, task, automatic=False):
+    """Return a lowering on an isolated copy or a reason to leave the block native."""
+    if backend not in ("torch", "cuda"):
+        return None, "product provider must be torch or cuda"
+    if task not in ("inference", "training"):
+        return None, "product rule requires ordinary inference or training"
+    if type(module) in (BilinearACE, BilinearMoEACE):
+        return _bilinear_rule(module, backend=backend, automatic=automatic)
+    if type(module) is SymmetricContraction:
+        contraction = module.product
+        if type(contraction) is not UuuSymmetricContraction:
+            return None, "preserved a custom symmetric contraction"
+        if contraction.use_cue or hasattr(contraction, "fused_tp"):
+            return None, "preserved the existing CuEq symmetric contraction"
+        if contraction.backend == backend:
+            return (
+                None,
+                f"symmetric contraction already uses the host's {backend} backend",
+            )
+        if (
+            module.weight.dtype not in (torch.float32, torch.float64)
+            or module.use_time_reversal
+            or custom_forward(module, recursive=True)
+        ):
+            return None, "preserved unsupported or customized symmetric contraction"
+        return (
+            partial(_select_symmetric_backend, backend=backend),
+            f"select {backend} for the existing EQX symmetric contraction; keep live weights",
+        )
+    if type(module) is _ScheduledCgtpACE:
+        if (
+            type(module.scheduled_contraction)
+            is not UuuFullyConnectedSymmetricContraction
+        ):
+            raise ValueError(
+                "Cannot replace a customized symmetric-contraction schedule; use the original host model."
+            )
+        if module.scheduled_contraction.backend == backend:
+            return None, f"already uses the scheduled {backend} symmetric contraction"
+        if (
+            custom_forward(module.scheduled_contraction, recursive=True)
+            or module.scheduled_contraction.state_dict()
+        ):
+            raise ValueError(
+                "Cannot replace a customized symmetric-contraction schedule; use the original host model."
+            )
+        return partial(
+            _lower_product, backend=backend
+        ), f"retarget live symmetric contraction to {backend}"
+    if type(module) not in (
+        FullyConnectedSymmetricContraction,
+        FullyConnectedAsymmetricContraction,
+    ):
+        return None, "no local rule for this product type"
+    ref = next(module.parameters())
+    if ref.dtype not in (torch.float32, torch.float64):
+        return None, "product rule requires FP32 or FP64"
+    if module.use_time_reversal or module.use_generalized_cg:
+        return None, "time-reversal and generalized CG products retain native execution"
+    if not module.aces or len(module.coefs) != len(module.aces) + 1:
+        return None, "expected at least one recursive product with a map per order"
+    if any(has_adapter(m) for m in module.modules()):
+        return None, "low-rank product weights retain native execution"
+    if getattr(module, "eqx_ace", None) is not None or (
+        ref.is_cuda
+        and hasattr(module, "eqx_metadata")
+        and acceleration_enabled("eqx", kernel="product")
+    ):
+        return None, "preserved the host's existing product schedule"
+    if (
+        automatic
+        and backend == "torch"
+        and type(module) is FullyConnectedAsymmetricContraction
+    ):
+        return (
+            None,
+            "prefer the native nonlinear Torch schedule; explicit torch enables local CG lowering",
+        )
+    if custom_forward(module, recursive=True):
+        return None, "preserved customized or hooked product execution"
+    for ace in module.aces:
+        if type(ace) is not UuuTensorProduct or type(ace.tp) not in (
+            o3.TensorProduct,
+            EqxTensorProduct,
+        ):
+            return None, "expected native spherical tensor-product factors"
+        tp = ace.tp
+        if not tp.instructions or any(
+            ins.connection_mode != "uuu" or ins.has_weight for ins in tp.instructions
+        ):
+            return None, "only nonempty unweighted uuu couplings are supported"
+        widths = {
+            m
+            for irreps in (tp.irreps_in1, tp.irreps_in2, tp.irreps_out)
+            for m, _ in irreps
+        }
+        if len(widths) != 1:
+            return None, "product channel multiplicities must agree"
+    standard = type(module) is FullyConnectedSymmetricContraction
+    coef_type = e3nnLinear if module.agnostic else e3nnElementLinear
+    if any(
+        type(coef) is not coef_type or type(coef.linear) is not Linear
+        for coef in module.coefs
+    ):
+        return None, "custom coefficient maps retain native execution"
+    reason = (
+        "EQX symmetric contraction and live coefficient maps"
+        if standard
+        else "EQX channel products with native invariant gates"
+    )
+    return partial(_lower_product, backend=backend), reason

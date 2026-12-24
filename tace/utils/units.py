@@ -5,21 +5,8 @@
 
 from scipy.constants import (
     Avogadro,
-    Boltzmann,
-    Planck,
-    R,
-    angstrom,
-    bar,
-    c,
     calorie,
-    e,
-    epsilon_0,
     eV,
-    femto,
-    hbar,
-    nano,
-    pi,
-    pico,
 )
 
 kcalPerMol = 1000 * calorie / Avogadro

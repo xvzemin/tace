@@ -10,7 +10,6 @@ import torch
 
 from tace.utils.torch_scatter import scatter_sum
 
-
 GridSize = Union[int, Sequence[int]]
 
 
@@ -30,7 +29,6 @@ def _canonical_grid_size(grid_size: GridSize) -> Tuple[int, int, int]:
 
 
 class ReciprocalModes(torch.nn.Module):
-
     def __init__(self, grid_size: GridSize) -> None:
         super().__init__()
         self.grid_size = _canonical_grid_size(grid_size)
@@ -50,10 +48,7 @@ class ReciprocalModes(torch.nn.Module):
             dim=-1,
         ).reshape(-1, 3)
         negative_grid_indices = torch.stack(
-            [
-                (-grid_indices[:, axis]) % self.grid_size[axis]
-                for axis in range(3)
-            ],
+            [(-grid_indices[:, axis]) % self.grid_size[axis] for axis in range(3)],
             dim=-1,
         )
         negative_mode_index = (
@@ -85,10 +80,14 @@ class ReciprocalModes(torch.nn.Module):
     ) -> torch.Tensor:
         inverse_transpose = inverse_lattice.transpose(-1, -2)
         modes = self.mode_indices.to(dtype=inverse_lattice.dtype)
-        return 2.0 * math.pi * torch.einsum(
-            "kd,bdc->bkc",
-            modes,
-            inverse_transpose,
+        return (
+            2.0
+            * math.pi
+            * torch.einsum(
+                "kd,bdc->bkc",
+                modes,
+                inverse_transpose,
+            )
         )
 
     def phases(

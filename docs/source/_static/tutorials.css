@@ -1,0 +1,139 @@
+/* Authors: Zemin Xu
+ * License: MIT, see LICENSE.md
+ */
+
+:root {
+  --tace-accent: #4355a3;
+  --tace-tint: #ecf0fa;
+  --tace-line: #cbd4e6;
+}
+
+html[data-theme="dark"] {
+  --tace-accent: #bac8ff;
+  --tace-tint: #222d45;
+  --tace-line: #43516c;
+}
+
+html[data-theme] {
+  --pst-color-primary: var(--tace-accent);
+  --pst-color-link: var(--tace-accent);
+}
+
+.bd-article h1 {
+  font-weight: 650;
+  letter-spacing: -.025em;
+  font-size: clamp(1.95rem, 3vw, 2.35rem);
+  text-wrap: balance;
+}
+.bd-article h2 {
+  margin-top: 2rem;
+  border-bottom: 1px solid var(--tace-line);
+  padding-bottom: .35rem;
+  font-size: 1.55rem;
+}
+.bd-article h3 { font-size: 1.25rem; }
+.bd-article a { text-underline-offset: .16em; }
+.bd-article pre { border-radius: .4rem; }
+.bd-article table thead { background: var(--tace-tint); }
+
+.bd-article ul.tace-actions {
+  display: flex;
+  gap: .65rem;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 1.5rem 0;
+  list-style: none;
+}
+.tace-actions li p { margin: 0; }
+.bd-article .tace-actions a {
+  display: block;
+  padding: .45rem 1rem;
+  border-radius: .4rem;
+  border: 1px solid var(--tace-accent);
+  color: var(--tace-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.bd-article .tace-actions li:first-child a,
+.bd-article .tace-actions a:hover {
+  background: var(--tace-accent);
+  color: var(--pst-color-background);
+}
+.bd-article img.tace-architecture {
+  display: block;
+  width: min(100%, 51rem);
+  margin: 1.5rem auto;
+  background: white;
+  border-radius: .5rem;
+}
+.tace-directory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+.tace-section {
+  border: 1px solid var(--tace-line);
+  border-radius: .6rem;
+  overflow: hidden;
+}
+.bd-article .tace-section .rubric {
+  font-size: 1.15rem;
+  font-weight: 650;
+  background: var(--tace-tint);
+  border-bottom: 1px solid var(--tace-line);
+  padding: 0;
+}
+.tace-section .rubric a {
+  display: flex;
+  justify-content: space-between;
+  padding: .7rem 1.2rem;
+}
+.tace-section .rubric a::after { content: "→"; }
+.bd-article .tace-section dl { margin: 1rem 1.2rem 1.2rem; }
+.bd-article .tace-section dt {
+  font-size: .95rem;
+  font-weight: 650;
+  margin: .9rem 0 .2rem;
+}
+.tace-section dt a { color: inherit; }
+.bd-article .tace-section :is(p, dd, li, ul) { margin: 0; }
+.bd-article .tace-section ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem 1rem;
+  padding: 0;
+  font-size: .925rem;
+  list-style: none;
+}
+.tace-section .tace-pairs li { flex: 1 0 40%; }
+.tace-section a { text-decoration: none; }
+.tace-section a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+.bd-article .tace-resources {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--tace-line);
+  font-size: .94rem;
+}
+
+#batio3-explorer {
+  border: 1px solid var(--tace-line);
+  border-radius: .6rem;
+  padding: .8rem;
+}
+#batio3-explorer [role="status"] { font-variant-numeric: tabular-nums; }
+#batio3-explorer label { margin-inline-end: 1rem; }
+#batio3-explorer input { vertical-align: middle; accent-color: var(--tace-accent); }
+.tace-explorer-plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .8rem;
+  margin-top: .8rem;
+}
+.tace-explorer-plots svg { width: 100%; height: auto; }
+
+@media (max-width: 575px) {
+  .bd-article ul.tace-actions { display: grid; text-align: center; }
+}

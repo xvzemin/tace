@@ -1,9 +1,6 @@
-from .lit_model import convert_cgtp, export_tace, load_tace
-from .torch_model import create_model
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
-__all__ = [
-    "create_model",
-    "load_tace",
-    "convert_cgtp",
-    "export_tace",
-]
+"""Lightning training adapters."""
