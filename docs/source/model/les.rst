@@ -2,23 +2,32 @@ Long-range interactions
 =======================
 
 Select one correction under ``model.config.long_range``. Both are disabled by
-default. The graph energy includes the correction; ``node_energy`` contains
-only the local contributions.
+default. Both use only the final short-range descriptor, independent of
+``readout_emlp.use_alllayer``. The graph energy includes the correction;
+``node_energy`` contains only the local contributions.
 
 Spin-resolved polarization
 --------------------------
 
 Enable ``model.config.long_range.polar.enable`` for energy models with
-``Lmax >= 1``. The short-range products supply node features :math:`h_0` and
-two spin channels, each with an atomic charge and a dipole. Both polarization
+``Lmax >= 1``. The last short-range product supplies the descriptor for
+:math:`h_0`, the initial multipoles and the Fukui weights. Each spin channel
+contains an atomic charge and a dipole. Both polarization
 layers use the same :math:`h_0` with independent parameters. Only the corrected
 multipoles pass to the next layer, which recomputes the Gaussian fields.
 
 * ``interaction.type: cgtp`` concatenates node features, multipoles and
   Gaussian fields and projects each degree to ``num_channel``.
 * ``product.type: nl_cgtp`` projects two factors and scalar gates. SiLU gates
-  weight individual channels of each first- and second-order path. The two
-  orders are added before the output projection.
+  weight individual channels of each first- and second-order path. Separate
+  linear maps project the two orders to the same irreps. A final linear map
+  acts on their sum:
+
+  .. math::
+
+     h_{\mathrm{out}} = W_{\mathrm{down}}\bigl(W_1(P_1) + W_2(P_2)\bigr),
+
+  where :math:`P_1` and :math:`P_2` are the gated first- and second-order features.
 
 The layers follow ``resnet.type``, ``resnet.use_first_resnet`` and
 ``resnet.merge_type`` with identity shortcuts and no layer normalization.

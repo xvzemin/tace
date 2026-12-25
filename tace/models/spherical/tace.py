@@ -214,32 +214,25 @@ class SphericalTACE(torch.nn.Module):
             )
 
         # === Readout ===
-        for_scalar_readout = {
+        final_irreps = self.representation.irreps_outs[-1]
+        readout_options = {
             "readout_type": cfg["readout_emlp"]["type"],
-            "num_layers": cfg["num_layers"],
             "hidden_channel": cfg["readout_emlp"]["hidden"],
             "bias": cfg["readout_emlp"]["bias"],
             "num_elements": self.num_elements,
             "num_fidelities": len(cfg["fidelity"]),
-            "use_alllayer": self.use_alllayer,
             "parity": cfg["parity"],
-            "irreps_in": self.representation.irreps_outs,
         }
-        for_tensor_readout = {
-            "readout_type": cfg["readout_emlp"]["type"],
+        for_readout = {
+            **readout_options,
             "num_layers": cfg["num_layers"],
-            "hidden_channel": cfg["readout_emlp"]["hidden"],
-            "bias": cfg["readout_emlp"]["bias"],
-            "num_elements": self.num_elements,
-            "num_fidelities": len(cfg["fidelity"]),
             "use_alllayer": self.use_alllayer,
-            "parity": cfg["parity"],
             "irreps_in": self.representation.irreps_outs,
         }
 
         if "direct_hessian" in self.target_property:
             self.direct_hessian_readout = DirectHessianReadout(
-                self.representation.irreps_outs[-1],
+                final_irreps,
                 self.pair_representation.irreps_out,
                 self.num_channel,
                 self.num_fidelities,
@@ -251,9 +244,7 @@ class SphericalTACE(torch.nn.Module):
 
         # === Energy ===
         if "energy" in self.target_property:
-            self.energy_readouts = build_scalar_readout(
-                irreps_out="0e", **for_scalar_readout
-            )
+            self.energy_readouts = build_scalar_readout(irreps_out="0e", **for_readout)
             if (
                 cfg["readout_emlp"]["use_one_body_magmoms"]
                 and self.representation.use_magnetic_interaction
@@ -296,35 +287,36 @@ class SphericalTACE(torch.nn.Module):
         # === Long range ===
         if polar_cfg["enable"]:
             self.polar = Polar(
-                self.representation.irreps_outs,
+                final_irreps,
                 self.num_channel,
                 polar_cfg,
                 cfg["resnet"],
             )
         if les_cfg["enable"]:
             self.les = TACELES(
-                les_arguments, atomic_numbers=self.atomic_numbers, **for_scalar_readout
+                les_arguments,
+                atomic_numbers=self.atomic_numbers,
+                irreps_in=final_irreps,
+                **readout_options,
             )
 
         # === Direct Dipolet ===
         if "direct_dipole" in self.target_property:
-            self.dipole_readouts = build_tensor_readout(
-                irreps_out="1o", **for_tensor_readout
-            )
+            self.dipole_readouts = build_tensor_readout(irreps_out="1o", **for_readout)
 
         # === Direct Forces Readout ===
         if "direct_forces" in self.target_property:
             self.direct_forces_readouts = build_tensor_readout(
-                irreps_out="1o", **for_tensor_readout
+                irreps_out="1o", **for_readout
             )
 
         # === Direct Polarizability ===
         if "direct_polarizability" in self.target_property:
             self.direct_polarizability_readout0s = build_scalar_readout(
-                irreps_out="0e", **for_scalar_readout
+                irreps_out="0e", **for_readout
             )
             self.direct_polarizability_readout2s = build_tensor_readout(
-                irreps_out="2e", **for_tensor_readout
+                irreps_out="2e", **for_readout
             )
             self.direct_polarizability_basis_change = DirectPolarizability()
 
@@ -334,10 +326,10 @@ class SphericalTACE(torch.nn.Module):
             or "direct_stress" in self.target_property
         ):
             self.direct_virials_readout0s = build_scalar_readout(
-                irreps_out="0e", **for_scalar_readout
+                irreps_out="0e", **for_readout
             )
             self.direct_virials_readout2s = build_tensor_readout(
-                irreps_out="2e", **for_tensor_readout
+                irreps_out="2e", **for_readout
             )
             self.direct_virials_basis_change = DirectVirials()
 
@@ -345,15 +337,11 @@ class SphericalTACE(torch.nn.Module):
         if "charges" in self.target_property:
             self.predict_charges_method = cfg["special"]["charges"]["method"]
             if self.predict_charges_method == "lagrangian":
-                self.chi_readouts = build_scalar_readout(
-                    irreps_out="0e", **for_scalar_readout
-                )
-                self.eta_readouts = build_scalar_readout(
-                    irreps_out="0e", **for_scalar_readout
-                )
+                self.chi_readouts = build_scalar_readout(irreps_out="0e", **for_readout)
+                self.eta_readouts = build_scalar_readout(irreps_out="0e", **for_readout)
             elif self.predict_charges_method == "uniform_distribution":
                 self.charges_readouts = build_scalar_readout(
-                    irreps_out="0e", **for_scalar_readout
+                    irreps_out="0e", **for_readout
                 )
             else:
                 raise ValueError(
@@ -364,7 +352,7 @@ class SphericalTACE(torch.nn.Module):
         # === abs_final_collinear_magmoms ===
         if "abs_final_collinear_magmoms" in self.target_property:
             self.abs_final_collinear_magmoms_readouts = build_scalar_readout(
-                irreps_out="0e", **for_scalar_readout
+                irreps_out="0e", **for_readout
             )
 
         from tace.utils.precision import configure_model_precision
@@ -645,7 +633,7 @@ class SphericalTACE(torch.nn.Module):
 
         if hasattr(self, "les"):
             les_results = self.les(
-                descriptors=descriptors,
+                descriptor=descriptors[-1],
                 node_fidelity=node_fidelity,
                 num_atoms_arange=num_atoms_arange,
                 positions=data["positions"],
@@ -675,7 +663,7 @@ class SphericalTACE(torch.nn.Module):
 
         polar_results = {}
         if hasattr(self, "polar") and E is not None:
-            polar_results = self.polar(descriptors, data)
+            polar_results = self.polar(descriptors[-1], data)
             E = E + polar_results["polar_energy"]
 
         scalar_descriptor = None

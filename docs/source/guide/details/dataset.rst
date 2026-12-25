@@ -229,7 +229,22 @@ fields must match, and fidelity indices must have the same meaning. Unused label
 are omitted during decoding. Statistics can be reused across shard sets with
 the same element table. Move the statistics files to recompute them.
 
-Training reads batches directly from LMDB. See :ref:`where to place the graph cache <training-graph-cache>`.
+Large graph shards store byte ranges in LMDB and independent Zstandard frames
+in ``frames.zst``. Keep all files in each shard together. On Linux, shuffled
+batches can prefetch these ranges from rotational disks without changing
+the sampler order. Small shards may store the frames directly in LMDB.
+
+To compact an existing split, copy it to a new directory:
+
+.. code-block:: bash
+
+   python -m tace.dataset.io.cache --source /hdd/train --destination /ssd/train
+
+The copy verifies each decompressed graph and its node and edge counts before
+publishing the shard. Repeat the same command to resume an interrupted copy.
+Point the corresponding ``reader: graph`` split at the destination.
+
+See :ref:`where to place the graph cache <training-graph-cache>`.
 ``cache_size`` sets decoded samples retained per worker; zero disables this cache
 while retaining the operating-system page cache.
 

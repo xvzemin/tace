@@ -14,6 +14,7 @@ import tempfile
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,15 +30,19 @@ from tace.dataset.quantity import STATE_FIELDS
 
 from .cache import (
     ARRAY_CODEC,
+    FRAME_FILE,
     GRAPH_SCHEMA,
     MAX_RECORD_BYTES,
+    MIN_PACKED_RECORDS,
     RECORD_HEADER,
     RECORD_MAGIC,
     RECORD_SCHEMA,
     digest,
+    frame_range,
     raw_record,
     read_cache_metadata,
     validate_stage,
+    write_frames,
 )
 
 _ENCODERS = threading.local()
@@ -315,7 +320,59 @@ _ENVIRONMENTS = {}
 _ENV_LOCK = threading.RLock()
 
 
+@lru_cache
+def rotational_device(device):
+    """Detect a rotational disk or partition when Linux exposes its queue."""
+    if not hasattr(os, "posix_fadvise") or not hasattr(os, "POSIX_FADV_WILLNEED"):
+        return False
+    try:
+        disk = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}").resolve(
+            strict=True
+        )
+        if (disk / "partition").exists():
+            disk = disk.parent
+        return (disk / "queue/rotational").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+def read_frame_bytes(frames, offset, size):
+    if hasattr(os, "pread"):
+        result = os.pread(frames.fileno(), size, offset)
+    else:
+        frames.seek(offset)
+        result = frames.read(size)
+    if len(result) != size:
+        raise ValueError("Truncated compressed frame")
+    return result
+
+
+def read_frames(frames, values):
+    """Coalesce consecutive frames without fetching gaps or a full shard."""
+    start = 0
+    while start < len(values):
+        offset, size = frame_range(values[start][1])
+        stop = start + 1
+        while stop < len(values):
+            following, length = frame_range(values[stop][1])
+            if following != offset + size or size + length > _MIB:
+                break
+            size += length
+            stop += 1
+        block = read_frame_bytes(frames, offset, size)
+        if stop == start + 1:
+            yield block
+        else:
+            view = memoryview(block)
+            for i in range(start, stop):
+                pos, length = frame_range(values[i][1])
+                yield view[pos - offset : pos - offset + length]
+        start = stop
+
+
 def close_entry(entry):
+    if entry["frames"] is not None:
+        entry["frames"].close()
     entry["txn"].abort()
     entry["env"].close()
 
@@ -367,6 +424,14 @@ class GraphDatasetLMDB(Dataset):
         self.cache_bytes = max(0, int(cache_bytes))
         self.max_open_shards = max(1, int(max_open_shards))
         self.readahead = readahead
+        self.prefetch = (
+            not in_memory
+            and not readahead
+            and any(
+                rotational_device(root.stat().st_dev)
+                for root in {p.parent for p in self.lmdb_paths}
+            )
+        )
         self.fields = None if fields is None else tuple(sorted(set(fields)))
         self.cache = OrderedDict()
         self._cached_bytes = 0
@@ -448,7 +513,16 @@ class GraphDatasetLMDB(Dataset):
                 max_readers=512,
             )
             try:
-                entry = {"env": env, "txn": env.begin(buffers=True), "owners": set()}
+                frames = self.lmdb_paths[shard] / FRAME_FILE
+                file = frames.open("rb", buffering=0) if frames.exists() else None
+                entry = {
+                    "env": env,
+                    "txn": env.begin(buffers=True),
+                    "owners": set(),
+                    "frames": file,
+                    "rotational": file is not None
+                    and rotational_device(os.fstat(file.fileno()).st_dev),
+                }
             except BaseException:
                 env.close()
                 raise
@@ -533,12 +607,15 @@ class GraphDatasetLMDB(Dataset):
         keys = [f"{i:09d}".encode("ascii") for i in indices]
         with _ENV_LOCK:
             txn = self._transaction(shard)
+            frames = _ENVIRONMENTS[str(self.lmdb_paths[shard])]["frames"]
             if len(keys) == 1:
                 value = txn.get(keys[0])
                 if value is None:
                     raise IndexError(
                         f"Missing record in LMDB shard {self.lmdb_paths[shard]}"
                     )
+                if frames:
+                    value = read_frame_bytes(frames, *frame_range(value))
                 return [decode(value)]
             with txn.cursor() as cursor:
                 values = cursor.getmulti(keys)
@@ -546,7 +623,32 @@ class GraphDatasetLMDB(Dataset):
                 raise IndexError(
                     f"Missing record in LMDB shard {self.lmdb_paths[shard]}"
                 )
+            if frames:
+                return [decode(v) for v in read_frames(frames, values)]
             return [decode(value) for _, value in values]
+
+    def prefetch_frames(self, groups):
+        """Queue random byte ranges before waiting for the first disk read."""
+        with _ENV_LOCK:
+            for shard in sorted(groups):
+                indices = sorted(groups[shard])
+                if len(indices) > 1 and indices[-1] - indices[0] == len(indices) - 1:
+                    continue
+                txn = self._transaction(shard)
+                entry = _ENVIRONMENTS[str(self.lmdb_paths[shard])]
+                if not entry["rotational"]:
+                    continue
+                fd = entry["frames"].fileno()
+                for index in indices:
+                    value = txn.get(f"{index:09d}".encode("ascii"))
+                    if value is None:
+                        continue
+                    offset, size = frame_range(value)
+                    try:
+                        os.posix_fadvise(fd, offset, size, os.POSIX_FADV_WILLNEED)
+                    except OSError:
+                        self.prefetch = False
+                        return
 
     def __getitems__(self, indices):
         self._ensure_process()
@@ -566,6 +668,8 @@ class GraphDatasetLMDB(Dataset):
             shard = bisect.bisect_right(self._ends, index)
             local = index - (self._ends[shard - 1] if shard else 0)
             groups.setdefault(shard, {}).setdefault(local, []).append((position, index))
+        if self.prefetch and 1 < len(indices) and len(groups) <= self.max_open_shards:
+            self.prefetch_frames(groups)
         # Group nearby reads without changing the sampler's order or duplicates.
         for shard in sorted(groups):
             requests = groups[shard]
@@ -753,7 +857,7 @@ def write_store_locked(
     ):
         raise ValueError("Store size and byte budgets must be positive")
     directories = shard_dirs
-    env = counts_stream = None
+    env = counts_stream = frames = None
     temporary = None
     build_id = uuid4().hex
     atomic_numbers, all_fields = set(), set()
@@ -763,15 +867,24 @@ def write_store_locked(
     shard_nodes = shard_edges = 0
 
     def flush():
-        nonlocal buffer, buffered_bytes
+        nonlocal buffer, buffered_bytes, frames
         if not buffer:
             return
+        if (
+            shard_length == len(buffer)
+            and shard_length >= MIN_PACKED_RECORDS
+            and kind == "graphs"
+        ):
+            frames = (temporary / FRAME_FILE).open("xb", buffering=_MIB)
+        rows = [(key, value) for key, value, _, _ in buffer]
+        if frames:
+            rows = write_frames(frames, rows)
         for attempt in range(16):
             try:
                 with env.begin(write=True) as txn:
                     with txn.cursor() as cursor:
                         consumed, added = cursor.putmulti(
-                            ((key, value) for key, value, _, _ in buffer),
+                            rows,
                             append=True,
                         )
                         if consumed != len(buffer) or added != len(buffer):
@@ -792,7 +905,7 @@ def write_store_locked(
             progress(written)
 
     def finish_shard():
-        nonlocal env, counts_stream, temporary, shard_index
+        nonlocal env, counts_stream, temporary, shard_index, frames
         nonlocal shard_length, shard_total_bytes, shard_nodes, shard_edges
         if env is None:
             return
@@ -817,6 +930,12 @@ def write_store_locked(
             "num_nodes": shard_nodes,
             "num_edges": shard_edges,
         }
+        if frames:
+            metadata["frame_bytes"] = frames.tell()
+            frames.flush()
+            os.fsync(frames.fileno())
+            frames.close()
+            frames = None
         if graph_config is not None:
             metadata["graph_config"] = {"cutoff": graph_config["cutoff"]}
         with (temporary / "metadata.json").open("w") as stream:
@@ -888,6 +1007,8 @@ def write_store_locked(
         if not shard_index:
             raise ValueError(f"Cannot write an empty {stage} store")
     finally:
+        if frames is not None:
+            frames.close()
         if counts_stream is not None:
             counts_stream.close()
         if env is not None:

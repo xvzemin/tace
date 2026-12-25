@@ -6,6 +6,7 @@
 from typing import Any, Dict, List, Optional
 
 import torch
+from e3nn import o3
 
 from ..les import LatentMultipoleEwald
 from .basis_change import LESLatentAlphas, LESLatentQuads
@@ -43,7 +44,7 @@ def required_les_irreps(les_arguments: Dict[str, Any]) -> List[str]:
 
 
 class TACELES(torch.nn.Module):
-    """Predict latent quantities with TACE readouts and pass them to LES."""
+    """Predict LES latent quantities from the final short-range descriptor."""
 
     rank_two_dim = 5
     float64_buffers = ("charge_reference",)
@@ -59,14 +60,12 @@ class TACELES(torch.nn.Module):
         self,
         les_arguments: Dict[str, Any],
         *,
-        num_layers: int,
         hidden_channel: List[int],
         bias: bool,
         num_elements: int,
         num_fidelities: int,
-        use_alllayer: bool,
         parity: bool | None,
-        irreps_in: List[Any],
+        irreps_in: o3.Irreps,
         atomic_numbers: Optional[torch.Tensor] = None,
         readout_type: str = "mlp",
     ) -> None:
@@ -115,18 +114,16 @@ class TACELES(torch.nn.Module):
 
         readout_kwargs = {
             "readout_type": readout_type,
-            "num_layers": num_layers,
+            "num_layers": 1,
             "hidden_channel": hidden_channel,
             "bias": bias,
             "num_elements": num_elements,
             "num_fidelities": num_fidelities,
-            "use_alllayer": use_alllayer,
+            "use_alllayer": False,
             "parity": parity,
-            "irreps_in": irreps_in,
+            "irreps_in": [irreps_in],
         }
-        self.num_layers = num_layers
         self.num_fidelities = num_fidelities
-        self.use_alllayer = use_alllayer
         self.latent_charges_readouts = build_scalar_readout(
             irreps_out="0e", **readout_kwargs
         )
@@ -161,36 +158,24 @@ class TACELES(torch.nn.Module):
             les_arguments.get("make_kappa_positive", False)
         )
 
-    def _sum_readouts(
+    def _readout(
         self,
         readouts: torch.nn.ModuleList,
-        descriptors: List[torch.Tensor],
+        descriptor: torch.Tensor,
         num_atoms_arange: torch.Tensor,
         node_fidelity: torch.Tensor,
         irrep_dim: int,
     ) -> torch.Tensor:
-        values = []
-        descriptor_indices = range(self.num_layers) if self.use_alllayer else [-1]
-        for readout, descriptor_index in zip(readouts, descriptor_indices):
-            output = readout(descriptors[descriptor_index], node_fidelity).reshape(
-                descriptors[descriptor_index].shape[0],
-                self.num_fidelities,
-                irrep_dim,
-            )
-            local_output = output.index_select(0, num_atoms_arange)
-            local_fidelity = node_fidelity.index_select(0, num_atoms_arange)
-            local_indices = torch.arange(
-                num_atoms_arange.numel(),
-                device=num_atoms_arange.device,
-                dtype=torch.int64,
-            )
-            values.append(local_output[local_indices, local_fidelity])
-        output = torch.stack(values, dim=0).to(torch.float64).sum(dim=0)
+        output = readouts[0](descriptor, node_fidelity).reshape(
+            descriptor.shape[0], self.num_fidelities, irrep_dim
+        )
+        local_fidelity = node_fidelity.index_select(0, num_atoms_arange)
+        output = output[num_atoms_arange, local_fidelity].to(torch.float64)
         return output.squeeze(-1) if irrep_dim == 1 else output
 
     def _readout_latent_quantities(
         self,
-        descriptors: List[torch.Tensor],
+        descriptor: torch.Tensor,
         node_fidelity: torch.Tensor,
         num_atoms_arange: torch.Tensor,
     ) -> tuple[
@@ -200,9 +185,9 @@ class TACELES(torch.nn.Module):
         Optional[torch.Tensor],
         Optional[torch.Tensor],
     ]:
-        latent_charges = self._sum_readouts(
+        latent_charges = self._readout(
             self.latent_charges_readouts,
-            descriptors,
+            descriptor,
             num_atoms_arange,
             node_fidelity,
             1,
@@ -211,9 +196,9 @@ class TACELES(torch.nn.Module):
 
         latent_dipoles = None
         if hasattr(self, "latent_dipoles_readouts"):
-            latent_dipoles = self._sum_readouts(
+            latent_dipoles = self._readout(
                 self.latent_dipoles_readouts,
-                descriptors,
+                descriptor,
                 num_atoms_arange,
                 node_fidelity,
                 3,
@@ -222,9 +207,9 @@ class TACELES(torch.nn.Module):
 
         latent_quads = None
         if hasattr(self, "latent_quads_readouts"):
-            latent_quads = self._sum_readouts(
+            latent_quads = self._readout(
                 self.latent_quads_readouts,
-                descriptors,
+                descriptor,
                 num_atoms_arange,
                 node_fidelity,
                 self.rank_two_dim,
@@ -236,9 +221,9 @@ class TACELES(torch.nn.Module):
 
         latent_kappas = None
         if hasattr(self, "latent_kappas_readouts"):
-            latent_kappas = self._sum_readouts(
+            latent_kappas = self._readout(
                 self.latent_kappas_readouts,
-                descriptors,
+                descriptor,
                 num_atoms_arange,
                 node_fidelity,
                 1,
@@ -249,17 +234,17 @@ class TACELES(torch.nn.Module):
 
         latent_alphas = None
         if hasattr(self, "latent_alphas_readout0s"):
-            latent_alphas = self._sum_readouts(
+            latent_alphas = self._readout(
                 self.latent_alphas_readout0s,
-                descriptors,
+                descriptor,
                 num_atoms_arange,
                 node_fidelity,
                 1,
             )
             if hasattr(self, "latent_alphas_readout2s"):
-                latent_alpha2 = self._sum_readouts(
+                latent_alpha2 = self._readout(
                     self.latent_alphas_readout2s,
-                    descriptors,
+                    descriptor,
                     num_atoms_arange,
                     node_fidelity,
                     self.rank_two_dim,
@@ -287,7 +272,7 @@ class TACELES(torch.nn.Module):
     def forward(
         self,
         *,
-        descriptors: List[torch.Tensor],
+        descriptor: torch.Tensor,
         node_fidelity: torch.Tensor,
         num_atoms_arange: torch.Tensor,
         positions: torch.Tensor,
@@ -307,9 +292,7 @@ class TACELES(torch.nn.Module):
             latent_quads,
             latent_alphas,
             latent_kappas,
-        ) = self._readout_latent_quantities(
-            descriptors, node_fidelity, num_atoms_arange
-        )
+        ) = self._readout_latent_quantities(descriptor, node_fidelity, num_atoms_arange)
         if self.charge_reference is not None:
             if node_type is None:
                 raise ValueError(

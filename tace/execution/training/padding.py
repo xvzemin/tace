@@ -51,8 +51,10 @@ class PaddedSphericalTACE(SphericalTACE):
 
 def enable_padded_readout(readout):
     """Change only the copied readout's execution; retain all parameters."""
-    if set(readout.target_property) != {"energy", "forces", "stress"}:
-        raise ValueError("Padded training supports only energy, forces and stress")
+    if set(readout.target_property) not in (
+        {"energy", "forces"}, {"energy", "forces", "stress"}
+    ):
+        raise ValueError("Padded training requires energy and forces, optionally stress")
     if type(readout) is not SphericalTACE:
         raise TypeError("Padded execution requires the validated SphericalTACE readout")
     readout.__class__ = PaddedSphericalTACE

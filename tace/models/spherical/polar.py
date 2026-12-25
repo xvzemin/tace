@@ -397,7 +397,7 @@ class MultipoleCgtpInteraction(LongRangeInteraction):
 
 
 class MultipoleNonlinearCgtpProduct(LongRangeProduct):
-    """Gate the first- and second-order CG paths independently per channel."""
+    """Project each gated correlation order to the same irreps before summation."""
 
     def __init__(self, hidden, bias):
         super().__init__()
@@ -416,16 +416,17 @@ class MultipoleNonlinearCgtpProduct(LongRangeProduct):
             torch.arange(gates).repeat_interleave(repeats),
             persistent=False,
         )
-        self.first = e3nnLinear(hidden, hidden, bias=bias)
-        self.second = e3nnLinear(paths.simplify(), hidden, bias=bias)
+        self.coefs = nn.ModuleList(
+            e3nnLinear(order.simplify(), hidden, bias=bias) for order in (hidden, paths)
+        )
         self.linear_down = e3nnLinear(hidden, hidden, bias=bias)
 
     def forward(self, h):
         x, y, gates = self.linear_up(h).split(self.sizes, dim=-1)
         weights = torch.nn.functional.silu(gates).index_select(-1, self.gate_index)
         size = self.sizes[0]
-        first = self.first(x * weights[:, :size])
-        second = self.second(self.tp(x, y) * weights[:, size:])
+        first = self.coefs[0](x * weights[:, :size])
+        second = self.coefs[1](self.tp(x, y) * weights[:, size:])
         return self.linear_down(first + second)
 
 
@@ -487,8 +488,8 @@ class Polar(nn.Module):
 
     Parameters
     ----------
-    irreps : sequence of Irreps
-        Node descriptors from each product, in layer order.
+    irreps : o3.Irreps
+        Representation of the final short-range node descriptor.
     channels : int
         Multiplicity of each hidden degree.
     config : dict
@@ -501,10 +502,10 @@ class Polar(nn.Module):
         super().__init__()
         bias = config["bias"]
         hidden = o3.Irreps([(channels, ir) for ir in ("0e", "1o")])
-        self.mix = nn.ModuleList(e3nnLinear(ir, hidden, bias=bias) for ir in irreps)
-        self.sources = nn.ModuleList(e3nnLinear(ir, SOURCE, bias=bias) for ir in irreps)
+        self.mix = nn.ModuleList([e3nnLinear(irreps, hidden, bias=bias)])
+        self.sources = nn.ModuleList([e3nnLinear(irreps, SOURCE, bias=bias)])
         self.fukui = nn.Sequential(
-            e3nnLinear(irreps[-1], "16x0e", bias=bias),
+            e3nnLinear(irreps, "16x0e", bias=bias),
             nn.SiLU(),
             torchLinear(16, 2, bias=bias),
         )
@@ -520,7 +521,7 @@ class Polar(nn.Module):
             nn.SiLU(),
             torchLinear(128, 1, bias=bias),
         )
-        self.last = tuple(tuple(irreps[-1]).index(ir) for ir in hidden)
+        self.last = tuple(tuple(irreps).index(ir) for ir in hidden)
 
     def initialize_spectral_gains(self):
         """Start with small multipoles and nearly uniform spin corrections."""
@@ -539,19 +540,19 @@ class Polar(nn.Module):
             for layer in self.layers:
                 nn.init.ones_(layer.readout[-1].bias[-2:])
 
-    def forward(self, descriptors, data):
+    def forward(self, descriptor, data):
         """Return graph energies, total dipoles and atomwise spin multipoles."""
         geometry = GaussianField(data)
         batch = geometry.batch
         nodes = data["polar_nodes"]
-        h = [x[nodes] for x in descriptors]
-        h0 = sum(layer(x) for layer, x in zip(self.mix, h))
-        density = sum(layer(x) for layer, x in zip(self.sources, h)).reshape(-1, 2, 4)
+        h = descriptor[nodes]
+        h0 = self.mix[0](h)
+        density = self.sources[0](h).reshape(-1, 2, 4)
         charge = data["total_charge"]
         multiplicity = data["total_spin"]
         spin = torch.where(multiplicity == 0, 0.0, multiplicity - 1)
         target = 0.5 * torch.stack((charge + spin, charge - spin), -1)
-        initial = project(density, self.fukui(h[-1]), batch, target)
+        initial = project(density, self.fukui(h), batch, target)
         density = initial
         external = data.get("electric_field")
         projections = geometry.projections(density)
@@ -562,8 +563,8 @@ class Polar(nn.Module):
             projections = geometry.projections(density)
 
         field = geometry.normalize(projections, external).to(h0.dtype)
-        slices = self.mix[-1].irreps_in.slices()
-        last = torch.cat([h[-1][:, slices[i]] for i in self.last], -1)
+        slices = self.mix[0].irreps_in.slices()
+        last = torch.cat([h[:, slices[i]] for i in self.last], -1)
         source = self.source((initial + density).flatten(1))
         invariants = torch.cat(
             (self.source_dot(last, source), self.field_dot(last, self.field(field))), -1

@@ -90,9 +90,16 @@ def capture_supported(cfg, strategy):
         and trainer.get("accumulate_grad_batches", 1) == 1
         and not trainer.get("inference_mode", True)
         and loss.get("_target_") == "tace.training.loss.NormalLoss"
-        and tuple(loss.get("loss_property", ())) == ("energy", "forces", "stress")
-        and tuple(loss.get("loss_function_name", ()))
-        == ("mae_energy_per_atom", "l2mae_forces", "mae_voigt_stress")
+        and (
+            tuple(loss.get("loss_property", ())),
+            tuple(loss.get("loss_function_name", ())),
+        ) in (
+            (("energy", "forces"), ("mae_energy_per_atom", "l2mae_forces")),
+            (
+                ("energy", "forces", "stress"),
+                ("mae_energy_per_atom", "l2mae_forces", "mae_voigt_stress"),
+            ),
+        )
         and resolve_precision(cfg, training=True).model == "float32"
     )
 
@@ -265,7 +272,8 @@ def log_training_backend(module):
             arch.get("product_basis", {}).get("type", "default"),
         )
     if hasattr(module, "captured_training"):
-        path = "fused (joint CUDA energy, forces, stress and gradients; adaptive CUDA Graph replay)"
+        targets = ", ".join(model.get_target_property())
+        path = f"fused (joint CUDA {targets} and gradients; adaptive CUDA Graph replay)"
     else:
         path = execution_path(model, training=True)
     logging.info("Training execution: %s", path)

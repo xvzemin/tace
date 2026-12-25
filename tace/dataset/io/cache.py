@@ -29,6 +29,10 @@ COPY_HELP = """Graph-cache metadata and lossless shard copying.
 GRAPH_SCHEMA = 3
 RECORD_SCHEMA = 1
 ARRAY_CODEC = "typed-array-zstd-v1"
+FRAME_FILE = "frames.zst"
+FRAME_INDEX = struct.Struct("<QQ")
+MIN_PACKED_RECORDS = 64
+SHARD_FILES = ("data.mdb", "counts.bin", "metadata.json")
 
 LOGGER = logging.getLogger(__name__)
 MANIFEST = "copy-manifest.json"
@@ -40,6 +44,49 @@ RECORD_HEADER = struct.Struct("<8sII")
 RECORD_MAGIC = b"TACEARR\0"
 MAX_RECORD_BYTES = 2 << 30
 MIB = 1 << 20
+
+
+def shard_files(metadata):
+    return SHARD_FILES + ((FRAME_FILE,) if "frame_bytes" in metadata else ())
+
+
+def write_frames(stream, rows):
+    """Store independently compressed frames and return their LMDB byte ranges."""
+    offset = stream.tell()
+    index = []
+    for key, value in rows:
+        size = len(value)
+        index.append((key, FRAME_INDEX.pack(offset, size)))
+        stream.write(value)
+        offset += size
+    return index
+
+
+def frame_range(value):
+    if len(value) != FRAME_INDEX.size:
+        raise ValueError("Invalid compressed frame index")
+    offset, size = FRAME_INDEX.unpack(value)
+    if not 0 < size <= MAX_RECORD_BYTES:
+        raise ValueError("Invalid compressed frame size")
+    return offset, size
+
+
+def iter_frames(path, transaction, metadata):
+    """Iterate through logical LMDB records, checking contiguous frame offsets."""
+    if "frame_bytes" not in metadata:
+        yield from transaction.cursor()
+        return
+    with (Path(path) / FRAME_FILE).open("rb", buffering=MIB) as frames:
+        for key, value in transaction.cursor():
+            offset, size = frame_range(value)
+            if offset != frames.tell():
+                raise ValueError("Non-contiguous compressed frame index")
+            frame = frames.read(size)
+            if len(frame) != size:
+                raise ValueError("Truncated compressed frame")
+            yield key, frame
+        if frames.tell() != metadata["frame_bytes"] or frames.read(1):
+            raise ValueError("Compressed frame file size mismatch")
 
 
 def digest(config):
@@ -103,6 +150,10 @@ def read_cache_metadata(directories, stage: str, *, allow_building=False):
                 or current["dtype"] != "float64"
                 or current["length"] <= 0
                 or not (path / "data.mdb").is_file()
+                or (
+                    "frame_bytes" in current
+                    and (path / FRAME_FILE).stat().st_size != current["frame_bytes"]
+                )
                 or (path / "counts.bin").stat().st_size != current["length"] * 16
             ):
                 raise ValueError("Invalid shard format or incomplete data")
@@ -262,10 +313,12 @@ def source_inventory(sources):
                 )
             ):
                 raise ValueError(f"Source stage is not complete: {root}/{stage}")
-            files = {
-                name: file_identity(path / name)
-                for name in ("data.mdb", "counts.bin", "metadata.json")
-            }
+            files = {name: file_identity(path / name) for name in shard_files(metadata)}
+            if (
+                "frame_bytes" in metadata
+                and files[FRAME_FILE]["size"] != metadata["frame_bytes"]
+            ):
+                raise ValueError(f"Invalid frame file size: {path}")
             if files["counts.bin"]["size"] != length * 16:
                 raise ValueError(f"Invalid count index size: {path}")
             spec = {
@@ -364,7 +417,9 @@ def verify_shard(path, spec, receipt=None, *, full=True):
         receipt = json.loads((path / RECEIPT).read_text())
     if receipt.get("source_fingerprint") != spec["source_fingerprint"]:
         raise ValueError(f"Destination shard belongs to a different source: {path}")
-    expected = spec["metadata"]
+    expected = spec["metadata"].copy()
+    if FRAME_FILE in receipt["files"]:
+        expected["frame_bytes"] = receipt["compressed_bytes"]
     if json.loads((path / "metadata.json").read_text()) != expected:
         raise ValueError(f"Destination metadata mismatch: {path}")
     for name, identity in receipt["files"].items():
@@ -381,7 +436,7 @@ def verify_shard(path, spec, receipt=None, *, full=True):
             if transaction.stat()["entries"] != expected["length"]:
                 raise ValueError(f"Destination record count mismatch: {path}")
             if full:
-                for key, value in transaction.cursor():
+                for key, value in iter_frames(path, transaction, expected):
                     if key != f"{count:09d}".encode("ascii"):
                         raise ValueError(f"Destination record key mismatch: {path}")
                     record_digest(digest, key, raw_record(value))
@@ -513,9 +568,18 @@ def copy_shard_locked(
             )
             last_report = now
 
-    with lmdb.open(
-        str(stage), map_size=64 * MIB, sync=True, metasync=True, max_readers=32
-    ) as target:
+    with ExitStack() as stack:
+        target = stack.enter_context(
+            lmdb.open(
+                str(stage), map_size=64 * MIB, sync=True, metasync=True, max_readers=32
+            )
+        )
+        frames = None
+        if (
+            spec["metadata"]["length"] >= MIN_PACKED_RECORDS
+            or "frame_bytes" in spec["metadata"]
+        ):
+            frames = stack.enter_context((stage / FRAME_FILE).open("xb", buffering=MIB))
 
         def flush():
             nonlocal buffered
@@ -528,11 +592,12 @@ def copy_shard_locked(
                 reserve_bytes,
                 workers * max(transaction_bytes, buffered) * 4,
             )
+            rows = write_frames(frames, buffer) if frames else buffer
             for attempt in range(32):
                 try:
                     with target.begin(write=True) as transaction:
                         consumed, added = transaction.cursor().putmulti(
-                            buffer, append=True
+                            rows, append=True
                         )
                         if consumed != len(buffer) or added != len(buffer):
                             raise RuntimeError(
@@ -557,7 +622,9 @@ def copy_shard_locked(
             with source.begin(buffers=True) as transaction:
                 if transaction.stat()["entries"] != spec["metadata"]["length"]:
                     raise ValueError(f"Source record count mismatch: {spec['source']}")
-                for key, value in transaction.cursor():
+                for key, value in iter_frames(
+                    spec["source"], transaction, spec["metadata"]
+                ):
                     key = bytes(key)
                     if key != f"{records:09d}".encode("ascii"):
                         raise ValueError(f"Unsupported source record key: {key!r}")
@@ -574,13 +641,18 @@ def copy_shard_locked(
                     if buffered >= transaction_bytes:
                         flush()
                 flush()
+        if frames:
+            frames.flush()
+            os.fsync(frames.fileno())
         target.sync()
     source_path = Path(spec["source"])
     shutil.copyfile(source_path / "counts.bin", stage / "counts.bin")
     # Windows requires a writable descriptor for fsync.
     with (stage / "counts.bin").open("r+b") as stream:
         os.fsync(stream.fileno())
-    metadata = spec["metadata"]
+    metadata = spec["metadata"].copy()
+    if frames:
+        metadata["frame_bytes"] = compressed_bytes
     write_json(stage / "metadata.json", metadata)
     receipt = {
         "source_fingerprint": spec["source_fingerprint"],
@@ -589,10 +661,7 @@ def copy_shard_locked(
         "compressed_bytes": compressed_bytes,
         "raw_sha256": digest.hexdigest(),
         "counts_sha256": check_counts(stage / "counts.bin", metadata),
-        "files": {
-            name: file_identity(stage / name)
-            for name in ("data.mdb", "counts.bin", "metadata.json")
-        },
+        "files": {name: file_identity(stage / name) for name in shard_files(metadata)},
     }
     if receipt["counts_sha256"] != file_digest(source_path / "counts.bin"):
         raise ValueError(f"Count index copy differs from source: {source_path}")

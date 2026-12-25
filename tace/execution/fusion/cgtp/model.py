@@ -559,8 +559,11 @@ def validate(source):
     les = config.get("long_range", {}).get("les", {})
     if les.get("enable") and (les.get("les_arguments") or {}).get("compute_bec"):
         raise ValueError("Born effective charges require the property adapter")
-    if set(source.readout_fn.target_property) != {"energy", "forces", "stress"}:
-        raise ValueError("CGTP requires energy, forces and stress")
+    targets = set(source.readout_fn.target_property)
+    if targets != {"energy", "forces", "stress"} and not (
+        targets == {"energy", "forces"} and hasattr(source.readout_fn, "polar")
+    ):
+        raise ValueError("CGTP requires E/F/S or a Polar E/F model")
     representation = source.readout_fn.representation
     if representation.use_magnetic_interaction:
         raise ValueError("Magnetic paths are outside the CGTP contract")

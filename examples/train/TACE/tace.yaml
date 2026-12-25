@@ -391,7 +391,7 @@ model:
       type: mlp # [mlp, glu]
       bias: false # readout bias
       hidden: [16] # hidden widths of the final readout
-      use_alllayer: false # false: use only the final layer; true: sum layer readouts
+      use_alllayer: false # sum short-range readouts when true; Polar and LES always use the final layer
       use_one_body_magmoms: true
 
     scale_shift:

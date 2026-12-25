@@ -2270,17 +2270,21 @@ def test_polar_independent_biases(interaction_bias, product_bias):
     config = deepcopy(DEFAULT_MODEL_CONFIG["long_range"]["polar"])
     config["interaction"]["bias"] = interaction_bias
     config["product"]["bias"] = product_bias
-    polar = Polar([o3.Irreps("4x0e+4x1o")], 4, config, DEFAULT_MODEL_CONFIG["resnet"])
+    hidden = o3.Irreps("4x0e+4x1o")
+    polar = Polar(hidden, 4, config, DEFAULT_MODEL_CONFIG["resnet"])
     for layer in polar.layers:
         assert (layer.interaction.linear_down.bias is not None) == interaction_bias
         product = layer.product
-        for linear in (
-            product.linear_up,
-            product.first,
-            product.second,
-            product.linear_down,
-        ):
+        for linear in (product.linear_up, *product.coefs, product.linear_down):
             assert (linear.bias is not None) == product_bias
+        assert len(product.coefs) == 2
+        assert all(linear.irreps_out == hidden for linear in product.coefs)
+        x = torch.randn(3, hidden.dim)
+        a, b, gates = product.linear_up(x).split(product.sizes, -1)
+        gates = torch.nn.functional.silu(gates)[:, product.gate_index]
+        first = product.coefs[0](a * gates[:, : hidden.dim])
+        second = product.coefs[1](product.tp(a, b) * gates[:, hidden.dim :])
+        torch.testing.assert_close(product(x), product.linear_down(first + second))
         assert layer.readout[0].bias is not None
 
 
@@ -2298,6 +2302,7 @@ def test_polar_conservation_training_and_reload(cartesian, spectral, tmp_path):
     config.update(num_channel=4, lmax=2, cutoff=3.5, target_property=targets)
     config["scale_shift"]["enable"] = False
     config["long_range"]["polar"].update(enable=True)
+    config["readout_emlp"]["use_alllayer"] = True
     config["sigma_reparam"] = spectral
     config["resnet"].update(type="BAB", use_first_resnet=True)
     stats = [dict(atomic_numbers=[1], atomic_energy={1: 0.0}, avg_num_neighbors=3.0)]
@@ -2330,6 +2335,8 @@ def test_polar_conservation_training_and_reload(cartesian, spectral, tmp_path):
         ]
     )
     polar = model.readout_fn.polar
+    assert len(model.readout_fn.energy_readouts) == config["num_layers"] > 1
+    assert len(polar.mix) == len(polar.sources) == 1
     if spectral:
         assert torch.all(polar.fukui[-1].bias == 1)
         for layer in polar.layers:
@@ -2345,9 +2352,15 @@ def test_polar_conservation_training_and_reload(cartesian, spectral, tmp_path):
     out = model(dict(batch))
     for hook in hooks:
         hook.remove()
-    ((h0, _, _), (proposed, fukui)), ((next_h, density, field), _) = states
+    ((h0, initial, _), (proposed, fukui)), ((next_h, density, field), _) = states
     assert next_h is h0 and h0.requires_grad
+    last = out["descriptors"][-1]
+    torch.testing.assert_close(h0, polar.mix[0](last))
     target = h0.new_tensor([[1, 0], [0.25, 0.25]])
+    raw = polar.sources[0](last).reshape(-1, 2, 4)
+    torch.testing.assert_close(
+        initial, project(raw, polar.fukui(last), batch["batch"], target)
+    )
     torch.testing.assert_close(
         density, project(proposed, fukui, batch["batch"], target)
     )
@@ -2398,14 +2411,12 @@ def test_tace_les_reads_out_latent_quantities(readout_type):
             "make_alpha_positive": True,
             "make_kappa_positive": True,
         },
-        num_layers=1,
         hidden_channel=[8],
         bias=True,
         num_elements=2,
         num_fidelities=2,
-        use_alllayer=False,
         parity=True,
-        irreps_in=[o3.Irreps("4x0e+3x1o+2x2e")],
+        irreps_in=o3.Irreps("4x0e+3x1o+2x2e"),
         readout_type=readout_type,
     )
     configure_model_precision(model, torch.get_default_dtype())
@@ -2424,11 +2435,11 @@ def test_tace_les_reads_out_latent_quantities(readout_type):
         dtype=torch.float64,
         requires_grad=True,
     )
-    descriptors = [torch.randn(4, 23, requires_grad=True)]
+    descriptor = torch.randn(4, 23, requires_grad=True)
     node_fidelity = torch.tensor([0, 1, 0, 1])
 
     output = model(
-        descriptors=descriptors,
+        descriptor=descriptor,
         node_fidelity=node_fidelity,
         num_atoms_arange=torch.arange(4),
         positions=positions,
@@ -2448,7 +2459,7 @@ def test_tace_les_reads_out_latent_quantities(readout_type):
 
     gradients = torch.autograd.grad(
         output["les_energy"].sum(),
-        (positions, descriptors[0]),
+        (positions, descriptor),
     )
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
 
@@ -2527,7 +2538,7 @@ def test_native_les_model_training_and_reload(
         config["_target_"] = "tace.models.CartesianTACE"
     config.update(num_layers=2, num_channel=3, Lmax=2, lmax=2, mmax=2, cutoff=3.5)
     config["radial_basis"].update(hidden=[4], num_radial_basis=3)
-    config["readout_emlp"].update(hidden=[4])
+    config["readout_emlp"].update(hidden=[4], use_alllayer=True)
     config["scale_shift"]["enable"] = False
     config["long_range"]["les"].update(enable=True)
     config["long_range"]["les"]["les_arguments"].update(
@@ -2548,6 +2559,8 @@ def test_native_les_model_training_and_reload(
     stats = [dict(atomic_numbers=[1], atomic_energy={1: 0.0}, avg_num_neighbors=3.0)]
     model = create_model(config, stats, targets, [])
     assert isinstance(model.readout_fn.les.les, LatentMultipoleEwald)
+    assert len(model.readout_fn.energy_readouts) == 2
+    assert len(model.readout_fn.les.latent_charges_readouts) == 1
     assert ("total_charge" in model.get_embedding_property()) == charge_options
     data_config = {"model": {"config": config}, "loss": {"loss_property": targets}}
     assert (
@@ -2612,7 +2625,10 @@ def test_native_les_model_training_and_reload(
         if name in before
     )
     model.eval()
-    expected = model(dict(batch))
+    capture = Mock(return_value=None)
+    with model.readout_fn.les.register_forward_pre_hook(capture, with_kwargs=True):
+        expected = model(dict(batch))
+    assert capture.call_args.args[2]["descriptor"] is expected["descriptors"][-1]
     path = tmp_path / "les.pt"
     export_tace(model, str(path))
     loaded = load_tace(path, device="cpu")
@@ -2642,32 +2658,30 @@ def test_native_les_model_training_and_reload(
 def test_les_element_charge_reference(conserve):
     model = TACELES(
         {"use_charge_reference": True, "use_charge_conservation": conserve},
-        num_layers=1,
         hidden_channel=[4],
         bias=True,
         num_elements=3,
         num_fidelities=1,
-        use_alllayer=False,
         parity=True,
-        irreps_in=[o3.Irreps("2x0e")],
+        irreps_in=o3.Irreps("2x0e"),
         atomic_numbers=torch.tensor([8, 6, 1]),
     )
     configure_model_precision(model, torch.float32)
     assert model.charge_reference.dtype == DTYPE
     assert "charge_reference" in dict(model.named_buffers())
     assert "charge_reference" not in dict(model.named_parameters())
-    descriptors = [torch.randn(4, 2, dtype=torch.float32)]
+    descriptor = torch.randn(4, 2, dtype=torch.float32)
     batch = torch.tensor([1, 0, 1, 0])
     node_type = torch.tensor([0, 2, 1, 0])
     raw = model._readout_latent_quantities(
-        descriptors, torch.zeros(4, dtype=torch.long), torch.arange(4)
+        descriptor, torch.zeros(4, dtype=torch.long), torch.arange(4)
     )[0]
     expected = raw + torch.tensor([-1.0, 0.5, 2.0, -1.0], dtype=DTYPE)
     if conserve:
         sums = expected.new_zeros(2).index_add(0, batch, expected)
         expected = expected + ((expected.new_tensor([1.0, -1.0]) - sums) / 2)[batch]
     output = model(
-        descriptors=descriptors,
+        descriptor=descriptor,
         node_fidelity=torch.zeros(4, dtype=torch.long),
         num_atoms_arange=torch.arange(4),
         positions=torch.randn(4, 3, dtype=DTYPE),

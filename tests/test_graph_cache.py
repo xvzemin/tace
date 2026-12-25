@@ -20,6 +20,7 @@ from omegaconf import OmegaConf
 
 import tace.dataset.filter as filter_module
 import tace.dataset.io.cache as cache_module
+import tace.dataset.io.store as store_module
 import tace.dataset.statistics as statistics_module
 from tace.dataset.build import create_graphs
 from tace.dataset.dataloader import GraphDataLoader
@@ -1876,6 +1877,53 @@ def copy(sources, destination, **kwargs):
     return cache_module.copy_graph_cache(
         sources, destination, reserve_bytes=0, transaction_bytes=128, **kwargs
     )
+
+
+def test_packed_graphs_preserve_random_batches_and_copy(tmp_path, monkeypatch):
+    source = tmp_path / "original"
+    graphs = sample_graphs() * 50
+    dataset = write_graphs(graphs, [source], "train", shard_size=70)
+    indices = [72, 4, 64, 146, 69, 70, 0, 72, 4, -1]
+    expected = [dataset.state_defaults(GraphData(graphs[i])) for i in indices]
+    assert [p.joinpath("frames.zst").exists() for p in dataset.lmdb_paths] == [
+        True,
+        True,
+        False,
+    ]
+    for graph, ref in zip(dataset.__getitems__(indices), expected, strict=True):
+        torch.testing.assert_close(graph, ref, rtol=0, atol=0)
+    dataset.close()
+    destination = tmp_path / "copy"
+    copy([source], destination)
+    copied = GraphDatasetLMDB.from_directories([destination], "train")
+    copied.prefetch = True
+    monkeypatch.setattr("tace.dataset.io.store.rotational_device", lambda dev: True)
+    monkeypatch.setattr(os, "POSIX_FADV_WILLNEED", 3, raising=False)
+    calls = []
+    monkeypatch.setattr(
+        os, "posix_fadvise", lambda *args: calls.append(args), raising=False
+    )
+    for graph, ref in zip(copied.__getitems__(indices), expected, strict=True):
+        torch.testing.assert_close(graph, ref, rtol=0, atol=0)
+    assert len(calls) == 6
+    with patch(
+        "tace.dataset.io.store.read_frame_bytes",
+        wraps=store_module.read_frame_bytes,
+    ) as reads:
+        block = copied.__getitems__(list(range(10, 35)))
+        assert len(block) == 25
+        assert reads.call_count == 1
+        assert len(calls) == 6
+    with monkeypatch.context() as ctx, patch("os.posix_fadvise", side_effect=OSError):
+        ctx.delattr(os, "pread", raising=False)
+        for graph, ref in zip(copied.__getitems__(indices), expected, strict=True):
+            torch.testing.assert_close(graph, ref, rtol=0, atol=0)
+        assert not copied.prefetch
+    copied.close()
+    file = copied.lmdb_paths[0] / "frames.zst"
+    file.write_bytes(file.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="Cannot read graph shard"):
+        read_cache_metadata([destination], "train")
 
 
 @pytest.mark.parametrize(
