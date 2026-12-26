@@ -304,6 +304,17 @@ def contract_direct(
     pointers = [value.data_ptr() for value in (*operands, *results)]
     if pair_index is not None:
         pointers.append(pair_index.data_ptr())
+    # A longer tile amortizes the shared-weight reduction on dense graphs.
+    row_size = ROW_SIZE
+    if (
+        indexed
+        and count >= 65536
+        and pair_index is None
+        and shared is None
+        and operands[0].dtype == torch.float32
+        and all(values[1].size(0) == 1 for _, values, _, _ in calls)
+    ):
+        row_size = 32 if count >= 64 * operands[0].size(0) else 16
     launches = []
     for kernel, width, owner, threads in phases:
         if isinstance(owner, tuple):
@@ -327,7 +338,7 @@ def contract_direct(
             columns = widths.pop() if len(widths) == 1 else 1
             launches.append((kernel, arguments, blocks // columns, columns, threads, 0))
             continue
-        rows = ROW_SIZE if owner >= 0 else 1
+        rows = row_size if owner >= 0 else 1
         tasks = (count + rows - 1) // rows
         arguments = [
             *pointers,

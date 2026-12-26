@@ -302,7 +302,13 @@ def convolution_source(
                 key = slot, role, width, offset + column * mul
                 node_terms[key].append(("T(1)", value))
 
+    # A shared radial row has one gradient per channel, not one per edge.
+    # Accumulate across the warp's entire edge tile before the global reduction.
+    reduce_weights = owner >= 0 and not paired
     if owner >= 0:
+        for i, key in enumerate(weight_terms):
+            if reduce_weights and key[-1]:
+                lines.append(f"T dw{i} = 0;")
         index = "source" if owner == 0 else "target"
         first, last, edge = (
             ("begin", "end", "position")
@@ -364,7 +370,12 @@ def convolution_source(
         lines.append(
             f"if (lane == 0) atomicAdd(g{slot} + {'0' if is_shared else 'edge'} * {dim} + {offset}, value); }}"
         )
-    for (slot, dim, offset, mul2, v, is_shared), terms in weight_terms.items():
+    for i, (key, terms) in enumerate(weight_terms.items()):
+        slot, dim, offset, mul2, v, is_shared = key
+        if reduce_weights and is_shared:
+            for a, b in terms:
+                lines.append(f"dw{i} = fma({a}, {b}, dw{i});")
+            continue
         lines += ["{ T value = 0;"]
         for a, b in terms:
             lines.append(f"value = fma({a}, {b}, value);")
@@ -400,6 +411,11 @@ def convolution_source(
                     f"if (active) {{ if (exclusive) {address} += sum{i}; else atomicAdd(&{address}, sum{i}); }}"
                 )
         lines.append("}")
+        for i, (slot, _, offset, mul2, v, is_shared) in enumerate(weight_terms):
+            if reduce_weights and is_shared:
+                lines.append(
+                    f"if (active) atomicAdd(g{slot}+{offset}+u*{mul2}+{v}, dw{i});"
+                )
     lines.append("}")
     return "\n".join(lines)
 

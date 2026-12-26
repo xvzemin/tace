@@ -10,7 +10,7 @@ from e3nn import o3
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 
 from equivariantx.o3 import harmonic_irreps
-from tace.dataset.quantity import PROPERTIES, interaction_inputs
+from tace.dataset.quantity import PROPERTIES, STATE_FIELDS, interaction_inputs
 from tace.utils.torch_scatter import scatter_sum
 
 from ..blocks import AtomicEnergy, ScaleShift
@@ -21,6 +21,7 @@ from ..utils import compute_fixed_charge_dipole, get_target_irreps, stress_from_
 from .basis_change import DirectPolarizability, DirectVirials
 from .default import check_model_config, recursive_update
 from .les import TACELES, required_les_irreps
+from .llr import LatentLongRange
 from .paths import to_possible_tp_irreps
 from .prod import resolve_product_type
 from .readout import (
@@ -131,6 +132,9 @@ class SphericalTACE(torch.nn.Module):
         # === Will be used in __init__ ===
         target_irreps = get_target_irreps(self.target_property, parity=cfg["parity"])
         les_cfg = cfg["long_range"]["les"]
+        use_llr = cfg["long_range"]["llr"]["enable"]
+        if use_llr:
+            target_irreps.extend(ir for _, ir in harmonic_irreps(cfg["Lmax"]))
         if les_cfg["enable"]:
             if "energy" not in self.target_property:
                 raise ValueError("LES requires energy in target_property")
@@ -144,6 +148,8 @@ class SphericalTACE(torch.nn.Module):
             self.target_irreps = with_natural_parity(self.target_irreps)
         path_irreps = self.target_irreps
         self.embedding_property = interaction_inputs(cfg["atomic_basis"])
+        if use_llr:
+            self.embedding_property.extend(STATE_FIELDS)
         for name in cfg["embedding_property"] + self.embedding_property:
             path_irreps += o3.Irreps(PROPERTIES[name]["irreps"])
         self.path_irreps = o3.Irreps({ir for _, ir in path_irreps}).sort().irreps
@@ -281,6 +287,9 @@ class SphericalTACE(torch.nn.Module):
                 )
 
         # === Long range ===
+        if use_llr:
+            self.representation.return_node_embedding = True
+            self.llr = LatentLongRange(final_irreps, cfg)
         if les_cfg["enable"]:
             self.les = TACELES(
                 les_arguments,
@@ -439,6 +448,9 @@ class SphericalTACE(torch.nn.Module):
                         node_type=graph.node_type,
                     )[num_atoms_arange, node_fidelity]
                 )
+            if hasattr(self, "llr"):
+                initial = from_representation["node_embedding"]
+                e_node = e_node + self.llr(initial, descriptors[-1], data, graph)
             e_graph = sum_node_energy(e_node, batch, num_graphs)
             e_node = e_base_node + e_node
             E = e_base_graph + e_graph

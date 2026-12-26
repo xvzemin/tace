@@ -80,6 +80,12 @@ Harmonics
 
 .. autoclass:: equivariantx.o3.IrregularSolidHarmonics
 
+.. autoclass:: equivariantx.o3.RegularMultipoleBasis
+   :members: forward
+
+.. autoclass:: equivariantx.o3.IrregularMultipoleBasis
+   :members: forward
+
 Sphere sampling and grid transforms
 -----------------------------------
 

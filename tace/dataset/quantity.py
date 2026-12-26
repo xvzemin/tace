@@ -910,7 +910,10 @@ def interaction_inputs(atomic_basis: Dict) -> List[str]:
 
 def get_embedding_property(cfg: Dict) -> List[str]:
     embedding_property = []
-    les = cfg["model"]["config"].get("long_range", {}).get("les", {})
+    long_range = cfg["model"]["config"].get("long_range", {})
+    if long_range.get("llr", {}).get("enable", False):
+        embedding_property.extend(STATE_FIELDS)
+    les = long_range.get("les", {})
     if les.get("enable", False) and (les.get("les_arguments") or {}).get(
         "use_charge_conservation", False
     ):

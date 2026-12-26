@@ -214,6 +214,10 @@ def execution_path(model, *, training):
             return f"compile (prediction graph, {type(model).__name__})"
     if plan is not None and plan.schedule == "regional":
         return f"regional (block fusion, {plan.backend})"
+    if plan is not None and plan.schedule == "multipole":
+        if training:
+            return "fused (multipole, CUDA; molecular E/F loss and gradients with CUDA Graph replay)"
+        return "eager (multipole, CUDA; prediction and forces)"
     if plan is not None and plan.schedule != "native":
         return f"fused ({plan.schedule}, {plan.backend})"
     if isinstance(model, CompileTensorModel):

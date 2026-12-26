@@ -8,14 +8,41 @@ import math
 import numpy as np
 import torch
 
-__all__ = ["reciprocal_pairs", "isolated_pairs", "gaussian_radial"]
+__all__ = [
+    "periodic_mask",
+    "reciprocal_modes",
+    "reciprocal_pairs",
+    "isolated_pairs",
+    "gaussian_radial",
+]
 
 
-def reciprocal_pairs(cell, batch, periodic, dl):
-    """Select each cell's half-sphere of reciprocal modes and its atom pairs."""
+def periodic_mask(cell, pbc, default=None):
+    """Resolve isolated and fully periodic structures independently."""
+    if pbc is not None:
+        if pbc.shape != (len(cell), 3) or pbc.dtype != torch.bool:
+            raise ValueError("pbc must be boolean [G,3]")
+        if bool((pbc.any(-1) & ~pbc.all(-1)).any()):
+            raise ValueError("Long-range interactions do not support partial PBC.")
+        periodic = pbc.all(-1)
+    elif default is None:
+        periodic = cell.detach().ne(0).any(dim=(-2, -1))
+    else:
+        periodic = torch.full(
+            (len(cell),), default, device=cell.device, dtype=torch.bool
+        )
+    volume = torch.linalg.det(cell.detach()[periodic])
+    if not bool(torch.isfinite(volume).all() & volume.ne(0).all()):
+        raise ValueError("Periodic interactions require finite, nonsingular cells.")
+    return periodic
+
+
+def reciprocal_modes(cell, periodic, dl):
+    """Select each periodic cell's nonzero reciprocal half-sphere."""
     cells = cell.detach().cpu().numpy()
-    groups = batch.detach().cpu().numpy()
     owners = np.flatnonzero(periodic.detach().cpu().numpy())
+    if not len(owners):
+        return np.empty((0, 3), dtype=np.int64), owners
     bounds = np.floor(np.linalg.norm(cells[owners], axis=-1) / dl + 1e-12).astype(
         np.int64
     )
@@ -45,9 +72,14 @@ def reciprocal_pairs(cell, batch, periodic, dl):
         keep = np.square(k).sum(-1) <= (2 * math.pi / dl) ** 2 * (1 + 8e-15)
         modes.append(integers[keep])
         graphs.append(owners[graph[keep]])
-    modes = np.concatenate(modes) if modes else np.empty((0, 3), dtype=np.int64)
-    graphs = np.concatenate(graphs) if graphs else np.empty(0, dtype=np.int64)
-    counts = np.bincount(groups, minlength=len(cells))
+    return np.concatenate(modes), np.concatenate(graphs)
+
+
+def reciprocal_pairs(cell, batch, periodic, dl):
+    """Select each cell's half-sphere of reciprocal modes and its atom pairs."""
+    modes, graphs = reciprocal_modes(cell, periodic, dl)
+    groups = batch.detach().cpu().numpy()
+    counts = np.bincount(groups, minlength=len(cell))
     sizes = counts[graphs]
     index = np.repeat(np.arange(len(graphs)), sizes)
     offsets = np.cumsum(sizes) - sizes

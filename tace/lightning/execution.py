@@ -692,6 +692,11 @@ class ExecutionCallback(Callback):
             logging.info("CUDA Graph replay eligible: %s, DDP=%s", step.family, ddp)
 
     def on_train_epoch_start(self, trainer, pl_module):
+        if (
+            getattr(getattr(pl_module.model, "execution_plan", None), "schedule", None)
+            == "multipole"
+        ):
+            return
         if self._auto and not self._auto_checked:
             self._try_online(trainer, pl_module)
             if self._step is None:

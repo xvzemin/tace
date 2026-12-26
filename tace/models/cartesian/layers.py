@@ -38,6 +38,7 @@ from ..spherical.fused import (
     UvuTensorProduct,
 )
 from ..spherical.les import TACELES
+from ..spherical.llr import LatentLongRange
 from ..spherical.mtace import MagneticUvO2TensorProductConv
 from ..spherical.o2 import UvO2TensorProductConv
 from ..spherical.prod import (
@@ -197,6 +198,11 @@ def linear_layout(module):
 
 def cartesian_modules(module):
     """Construct Cartesian operators while retaining the model's parameters."""
+    if isinstance(module, LatentLongRange):
+        module.to_spherical = co3.ChangeOfBasis(
+            module.linear_up.irreps_in, inverse=True, backend=eqx_backend("linear")
+        )
+        return module
     if isinstance(module, ElementEmbedding):
         return module
     if isinstance(module, (SymmetricContraction, AsymmetricContraction)):

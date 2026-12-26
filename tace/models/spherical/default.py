@@ -132,6 +132,12 @@ DEFAULT_MODEL_CONFIG = {
         },
     },
     "long_range": {
+        "llr": {
+            "enable": False,
+            "powers": [1.0, 6.0],
+            "cluster_cutoff": None,
+            "num_updates": 1,
+        },
         "les": {
             "enable": False,
             "les_arguments": {
@@ -279,6 +285,36 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
             "short_range.zbl.cutoff_fn must be null, 'c2taylor' or 'c3taylor'."
         )
     ZBLBasis.screening_initialization(zbl["type"])
+    llr = cfg["long_range"]["llr"]
+    if not isinstance(llr, Mapping) or not isinstance(llr["enable"], bool):
+        raise ValueError("long_range.llr.enable must be a boolean.")
+    if llr["enable"]:
+        if cfg["long_range"]["les"]["enable"]:
+            raise ValueError("Enable only one of LLR and LES.")
+        if "energy" not in cfg["target_property"]:
+            raise ValueError("LLR requires energy in target_property.")
+        powers = llr["powers"]
+        if (
+            not isinstance(powers, (tuple, list))
+            or not powers
+            or any(
+                type(p) not in (float, int) or not math.isfinite(p) or p <= 0
+                for p in powers
+            )
+            or len(set(powers)) != len(powers)
+        ):
+            raise ValueError(
+                "long_range.llr.powers must be distinct positive finite numbers."
+            )
+        radius = llr["cluster_cutoff"]
+        if radius is not None and (
+            type(radius) not in (float, int) or not math.isfinite(radius) or radius <= 0
+        ):
+            raise ValueError(
+                "long_range.llr.cluster_cutoff must be positive and finite or null."
+            )
+        if type(llr["num_updates"]) is not int or llr["num_updates"] < 1:
+            raise ValueError("long_range.llr.num_updates must be a positive integer.")
     RadialBasis.check_radial_selection(
         radial["num_radial_basis"], radial["max_eigenvalue"]
     )

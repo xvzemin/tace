@@ -632,6 +632,7 @@ class NodeRepresentation(torch.nn.Module):
 
         # === node initialize ===
         node_feats = self.node_embedding(node_type, node_fidelity)
+        initial = node_feats
 
         edge_feats = self.edge_embedding(
             node_feats,
@@ -733,10 +734,13 @@ class NodeRepresentation(torch.nn.Module):
                 node_feats = self.final_norm(node_feats)
             prev_feats.append(node_feats)
 
-        return {
+        result = {
             "descriptors": prev_feats,
             "magnetic_radial_basis": magnetic_radial_basis,
         }
+        if getattr(self, "return_node_embedding", False):
+            result["node_embedding"] = initial
+        return result
 
     def _load_from_state_dict(
         self,

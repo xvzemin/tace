@@ -69,7 +69,7 @@ Sampling and supervision
   sixteen times. Validation, test and statistics ignore these multipliers.
 * Repetitions use indices, not copies of cached graphs. The sampler shuffles
   all draws together. A single batch need not match the full-epoch proportions.
-* ``isolated_atoms`` adds one 20 Å cubic periodic box per element and enabled
+* ``isolated_atoms`` adds one 20 Å cubic box per element and enabled
   head. Use ``{repeats: 640}`` to sample each element 640 times per epoch
   for that head, independently of source repeats.
   A plain integer specifies repetitions of the element set. A fraction such
@@ -82,7 +82,10 @@ Sampling and supervision
   ``{file: references.yaml, key: energies}``. A list in the file is indexed
   by atomic number and requires a model or head element list. For tables
   indexed by atomic number and then charge, TACE selects charge zero.
-  Forces and stress are zero. Repetition uses the sampler, not graph copies.
+  Forces are zero. The box is periodic with zero stress only if the first
+  graph in each training source for that head is fully periodic. Otherwise
+  the atom is nonperiodic with no stress label. Keep different boundary
+  conditions in separate sources. Repetition uses the sampler, not graph copies.
 * ``diatoms`` adds externally labelled two-atom structures to a training source.
   ``diatoms_repeats`` multiplies the number of pairs in that pool before sampling.
   Neither reference pool is filtered or included in validation, test or

@@ -27,6 +27,7 @@ WHOLE_MODEL_SCHEDULES = (
     "mixture",
     "rotary",
     "cgtp",
+    "multipole",
 )
 
 
@@ -90,6 +91,8 @@ def release_schedule(model, *, task="inference"):
         return None, "Keep the existing regional execution plan."
     reason = f"No matching whole-model schedule for {task}."
     for name in WHOLE_MODEL_SCHEDULES:
+        if (name == "multipole") != hasattr(host, "llr"):
+            continue
         package = import_module(f".fusion.{name}", __package__)
         if task not in package.TASKS:
             continue
@@ -359,6 +362,7 @@ def prepare(model, *, loss_fn=None, execution=None):
             type(result) is TensorModel
             and getattr(result, "_ase_frozen_force_model", False)
             and not hasattr(result.readout_fn, "les")
+            and not hasattr(result.readout_fn, "llr")
             and not result.get_embedding_property()
         ):
             from .inference.adaptive import AdaptiveInference

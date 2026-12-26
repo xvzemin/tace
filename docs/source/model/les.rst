@@ -1,13 +1,98 @@
 Long-range interactions
 =======================
 
-Enable ``model.config.long_range.les.enable`` to add the LES correction to
-the graph energy. LES uses only the final short-range descriptor, independent
-of ``readout_emlp.use_alllayer``. The ``node_energy`` output contains only local
-contributions.
+Choose at most one long-range model under ``model.config.long_range``.
+Both are disabled by default. Both use the final short-range descriptor,
+independent of ``readout_emlp.use_alllayer``.
+
+Latent inverse-power interactions
+---------------------------------
+
+Enable ``llr.enable`` to exchange fields between all atomic centers in each
+isolated molecule or to sum their periodic images in a 3D crystal.
+LLR inherits ``num_channel``, the node degree ``Lmax`` and the maximum
+expansion order ``lmax``. It adds a learned correction to ``node_energy``.
+
+.. code-block:: yaml
+
+   long_range:
+     llr:
+       enable: true
+       powers: [1.0, 6.0]
+       cluster_cutoff: null
+       num_updates: 1
+
+Each center uses the neighbors within ``cluster_cutoff`` (in angstrom,
+default: the short-range cutoff). This radius limits the source expansion,
+not the range of the field. The source includes the center itself.
+The linear input projection combines the final descriptor with the initial
+element embedding so that an atom with no neighbors still has a source.
+
+For OMol structures, supply the net ``total_charge`` and spin multiplicity
+``total_spin`` per molecule. Missing charge means zero, while zero multiplicity
+means unknown and one means a singlet. For each known total :math:`T` (charge
+or multiplicity minus one), LLR corrects the predicted scalar sources by
+
+.. math::
+
+   z_i \leftarrow z_i + \frac{T-\sum_j z_j}{N}.
+
+The corrected scalars and a flag for known multiplicity condition the latent
+features. For unknown multiplicity the spin contribution is zero. The
+constraints apply to the two conditioning scalars, not to every learned
+channel or to a separate atomic charge readout.
+
+Let :math:`\alpha=3/r_\mathrm{cluster}` and measure displacements in units
+of :math:`1/\alpha`. For each :math:`n=\ell+2s\leq` ``lmax``, the regular
+basis is :math:`d^{2s}\mathcal S_\ell(\mathbf d)`, where
+:math:`\mathcal S_\ell(\mathbf d)=d^\ell Y_\ell(\hat{\mathbf d})` and
+:math:`Y_\ell` has unit norm. A tensor product couples the projected nodes
+to this basis. LLR sums with a smooth cutoff, divides by the root sum of
+squared cutoff weights, then applies RMS normalization and a linear map.
+All requested powers share these moments.
+
+For each positive power :math:`p` the second tensor product propagates
+the moments using
+
+.. math::
+
+   A_{\ell s}^{(p)}
+   \frac{\mathcal S_\ell(\mathbf R)}{R^{2\nu}}P(\nu,R^2),
+   \qquad \nu=\frac p2+\ell+s,\qquad
+   A_{\ell s}^{(p)}=(2\ell+1)
+   \frac{(p/2)_{\ell+s}((p-1)/2)_s}{(3/2)_{\ell+s}\,s!}.
+
+Here :math:`(a)_s` is a rising factorial and :math:`P` is the regularized
+lower incomplete gamma function. The Gaussian split keeps the kernel finite
+at overlap and preserves its inverse-power tail. Only :math:`s=0` contributes
+for :math:`p=1`. Each coupling path and channel has an independent learned
+weight shared across magnetic components. The invariant contraction of source
+and field is read out once, using the selected fidelity. With
+``num_updates: 2`` the first field also updates the sources by a normalized
+linear response before the final exchange. This is a finite iteration, not
+a self-consistent electrostatic solve.
+
+The periodic calculation sums the smooth kernel using each cell's reciprocal
+lattice and structure factors. It removes the central self term but keeps
+self images. Scalar modes with :math:`p+2s\leq3` use zero mean (a uniform
+compensating background); finite scalar zero modes are retained. This is
+not the unregularized lattice sum of point sources. Partial periodicity,
+edge-only energy derivatives and frozen AOTI export are not supported.
+
+For single-head FP32 molecular training with EQX, ``TACE_EXECUTION=auto``
+can capture CGTP interactions, nonlinear CGTP products, LLR, forces,
+the energy-per-atom MAE and force L2 MAE, and parameter gradients in a
+CUDA graph. The cluster cutoff must not exceed the short-range cutoff.
+Graph preparation, distributed reductions and the optimizer stay outside
+the capture. Periodic batches and validation use the ordinary CUDA path.
+Isolated atoms from molecular sources are nonperiodic and carry no stress
+label.
 
 Latent Ewald summation
 ----------------------
+
+Enable ``les.enable`` to add the LES correction to the graph energy.
+For LES, ``node_energy`` contains only local contributions.
 
 TACE-LES uses a native latent multipole Ewald solver to augment a local energy. See the
 `Latent Ewald summation paper <https://www.nature.com/articles/s41524-025-01577-7>`__

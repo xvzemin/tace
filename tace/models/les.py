@@ -7,7 +7,7 @@ import math
 
 import torch
 
-from .long_range import gaussian_radial, isolated_pairs, reciprocal_pairs
+from .long_range import gaussian_radial, isolated_pairs, periodic_mask, reciprocal_pairs
 
 __all__ = ["LatentMultipoleEwald"]
 
@@ -97,24 +97,7 @@ class LatentMultipoleEwald(torch.nn.Module):
 
     def boundaries(self, cell, pbc):
         """Resolve full periodic or isolated boundaries without sharing cells."""
-        if pbc is not None:
-            if pbc.shape != (len(cell), 3) or pbc.dtype != torch.bool:
-                raise ValueError("pbc must be boolean [G,3]")
-            if bool((pbc.any(-1) & ~pbc.all(-1)).any()):
-                raise ValueError(
-                    "LES supports fully periodic or isolated structures, not partial PBC"
-                )
-            periodic = pbc.all(-1)
-        elif self.is_periodic is None:
-            periodic = cell.detach().ne(0).any(dim=(-2, -1))
-        else:
-            periodic = torch.full(
-                (len(cell),), self.is_periodic, device=cell.device, dtype=torch.bool
-            )
-        volume = torch.linalg.det(cell.detach()[periodic])
-        if not bool(torch.isfinite(volume).all() & volume.ne(0).all()):
-            raise ValueError("Periodic LES requires finite, nonsingular cells")
-        return periodic
+        return periodic_mask(cell, pbc, self.is_periodic)
 
     def prepare(self, cell, batch, pbc=None, total_charge=None):
         """Prepare discrete per-cell topology outside differentiable execution.

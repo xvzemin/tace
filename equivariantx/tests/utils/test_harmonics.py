@@ -9,6 +9,34 @@ from equivariantx.utils.harmonics import harmonic_program
 from equivariantx.utils.program import Program
 
 
+@pytest.mark.parametrize("power", [1.0, 2.5, 6.0])
+def test_inverse_power_expansion(power, double_precision, device):
+    from equivariantx import o3 as eqx
+
+    d = torch.tensor([[0.13, -0.08, 0.17]], device=device)
+    r = torch.tensor([[1.2, 0.91, 1.3]], device=device)
+    reg = eqx.RegularMultipoleBasis(4, traces=power != 1)
+    irr = eqx.IrregularMultipoleBasis(4, power)
+    assert reg.orders == irr.orders
+    parts = (reg(d) * irr(r)).split([2 * l + 1 for l, s in reg.orders], -1)
+    # Independent Taylor expansion of |R - t d|^-p at t = 0.
+    t = d.new_zeros((), requires_grad=True)
+    derivative = (r - t * d).square().sum().pow(-power / 2)
+    for n in range(5):
+        actual = sum(
+            a * part.sum()
+            for a, part, (l, s) in zip(irr.coefficients, parts, reg.orders, strict=True)
+            if l + 2 * s == n
+        )
+        torch.testing.assert_close(actual, derivative, atol=1e-13, rtol=1e-11)
+        derivative = torch.autograd.grad(derivative, t, create_graph=True)[0] / (n + 1)
+
+    x = torch.cat((d * 0, d, r)).requires_grad_()
+    smoothed = eqx.IrregularMultipoleBasis(4, power, alpha=0.8)(x)
+    force = torch.autograd.grad(smoothed.sum(), x, create_graph=True)[0]
+    assert torch.isfinite(torch.autograd.grad(force.sum(), x)[0]).all()
+
+
 @pytest.mark.parametrize("degree", [0, 1, 2, 3, 5, 7])
 @pytest.mark.parametrize("normalization", ["norm", "component", "integral"])
 def test_harmonic_program(degree, normalization, double_precision):

@@ -133,6 +133,17 @@ class TensorModel(torch.nn.Module):
                 data[key] = value.to(dtype=DATA_DTYPE)
         if not self.lmp:
             prepare_graph_state(data)
+        if hasattr(self.readout_fn, "llr") and "llr_modes" not in data:
+            if (
+                self.lmp
+                or self.flags.compute_edge_forces
+                or self.flags.compute_atomic_virials
+                or self.flags.compute_atomic_stresses
+            ):
+                raise ValueError(
+                    "LLR requires full structures and global energy derivatives."
+                )
+            self.readout_fn.llr.prepare(data)
         if not self.lmp and hasattr(self.readout_fn, "les") and "les_modes" not in data:
             nodes = torch.arange(int(data["ptr"][-1]), device=data["positions"].device)
             data["les_nodes"] = nodes

@@ -5,7 +5,7 @@ For energy prediction, each selected layer maps its node descriptors to
 one scalar per atom for the requested fidelity. With
 ``model.config.readout_emlp.use_alllayer: false`` only the final descriptor
 is used. With ``true``, the contributions of all layers are summed.
-This switch does not affect :doc:`LES <les>`, which always uses the final
+This switch does not affect :doc:`LLR or LES <les>`. Both use the final
 short-range descriptor.
 
 ``model.config.readout_emlp.type`` defaults to ``mlp``. Set it to ``glu``

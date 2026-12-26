@@ -365,7 +365,7 @@ def apportion(weights, count):
     return counts.tolist()
 
 
-def isolated_graphs(parent, fidelity):
+def isolated_graphs(parent, fidelity, *, periodic):
     head = parent.cfg["model"]["config"]["fidelity"][fidelity]
     refs = {int(z): float(e) for z, e in (head.get("atomic_energy") or {}).items()}
     numbers = head.get("atomic_numbers") or parent.element.zs
@@ -375,27 +375,26 @@ def isolated_graphs(parent, fidelity):
             f"isolated_atoms.{head['name']} requires energy and explicit "
             f"fidelity.atomic_energy for all head elements, missing {sorted(missing)}"
         )
-    if parent.graph_config["cutoff"] >= 20:
+    if periodic and parent.graph_config["cutoff"] >= 20:
         raise ValueError("Isolated atoms require cutoff below the 20 Å box length")
     options = dict(parent.graph_options, keyspec=KeySpecification())
     dataset = GraphDatasetLMDB([], in_memory=True)
     for z in numbers:
+        labels = {"energy": refs[z], "forces": np.zeros((1, 3))}
+        if periodic:
+            labels["stress"] = np.zeros((3, 3))
         record = AtomicRecord(
             np.array([z]),
             np.full((1, 3), 10.0),
             20.0 * np.eye(3),
-            np.ones(3, dtype=bool),
+            np.full(3, periodic, dtype=bool),
             info={"fidelity_idx": fidelity},
-            results={
-                "energy": refs[z],
-                "forces": np.zeros((1, 3)),
-                "stress": np.zeros((3, 3)),
-            },
+            results=labels,
         )
         neighborhood = (
             np.empty((2, 0), int),
             np.empty((0, 3), int),
-            (True,) * 3,
+            (periodic,) * 3,
             record.cell,
         )
         dataset.data_list.append(
@@ -455,7 +454,12 @@ def training_sources(parent):
         ]
         if not members:
             raise ValueError(f"isolated_atoms.{name} requires a training source")
-        atoms = isolated_graphs(parent, fidelity)
+        # Sources of a head can have different boundary conditions. Do not
+        # introduce periodic images into a molecular source through augmentation.
+        periodic = all(
+            len(original[i]) and bool(original[i][0]["pbc"].all()) for i in members
+        )
+        atoms = isolated_graphs(parent, fidelity, periodic=periodic)
         index = len(datasets)
         datasets.append(atoms)
         identities.append((name, "isolated"))

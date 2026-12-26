@@ -344,6 +344,7 @@ def _active_slots(host):
         for name in slots:
             yield "charges", name
     yield "LES", "les"
+    yield "LLR", "llr"
 
 
 def property_regions(host):

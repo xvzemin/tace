@@ -139,7 +139,8 @@ def test_named_sources_archives_and_augmentation(tmp_path, storage, capsys, capl
     assert b.total_charge.tolist() == [0] * 4 + [-1] * 8 + [0] * 6
     assert b.total_spin.tolist() == [0] * 4 + [2] * 8 + [0] * 6
     assert b.total_spin_weight.tolist() == [0] * 4 + [1] * 8 + [0] * 6
-    assert b.stress_weight.tolist() == [1.0] * 4 + [0.0] * 8 + [1.0] * 6
+    assert b.stress_weight.tolist() == [1.0] * 4 + [0.0] * 8 + [1.0] * 4 + [0.0] * 2
+    assert b.pbc[-6:-2].all() and not b.pbc[-2:].any()
     assert torch.equal(b.lattice[-1], 20 * torch.eye(3))
     assert not b.stress[-6:].any()
     assert not b.forces[-6:].any()

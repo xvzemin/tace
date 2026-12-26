@@ -391,7 +391,7 @@ model:
       type: mlp # [mlp, glu]
       bias: false # readout bias
       hidden: [16] # hidden widths of the final readout
-      use_alllayer: false # sum short-range readouts when true; LES always uses the final layer
+      use_alllayer: false # sum short-range readouts when true; LLR and LES use the final layer
       use_one_body_magmoms: true
 
     scale_shift:
@@ -413,6 +413,11 @@ model:
         trainable: false # true: learn the screening-length exponent and prefactor
 
     long_range:
+      llr: # latent multipoles for isolated or fully periodic structures; exclusive with LES
+        enable: false
+        powers: [1.0, 6.0] # positive inverse powers sharing the same multipoles
+        cluster_cutoff: null # angstrom; null uses model.config.cutoff
+        num_updates: 1 # field evaluations; 2 adds one mutual response
       les:
         enable: false
         les_arguments:

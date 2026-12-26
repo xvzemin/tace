@@ -272,6 +272,137 @@ class IrregularSolidHarmonics(RegularSolidHarmonics):
         return super().forward(x * inverse.square()) * inverse
 
 
+class RegularMultipoleBasis(RegularSolidHarmonics):
+    r"""Evaluate :math:`|x|^{2s}\mathcal S_l(x)` for :math:`l+2s\leq l_{\max}`.
+
+    Parameters
+    ----------
+    lmax : int
+        Maximum total order. Blocks are ordered by trace index :math:`s`,
+        angular degree :math:`l` and component.
+    traces : bool, optional
+        Include positive trace orders. False gives regular solid harmonics.
+    normalization : {"norm", "integral", "component"}, optional
+        Angular normalization. The default gives unit norm on the sphere.
+    backend : {None, "torch", "cuda"}, optional
+        Harmonic evaluation backend.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx.o3 import RegularMultipoleBasis
+    >>> basis = RegularMultipoleBasis(2)
+    >>> basis.orders
+    ((0, 0), (1, 0), (2, 0), (0, 1))
+    >>> basis(torch.zeros(4, 3)).shape
+    torch.Size([4, 10])
+    """
+
+    def __init__(self, lmax, *, traces=True, normalization="norm", backend=None):
+        if type(lmax) is not int or lmax < 0:
+            raise ValueError("lmax must be a non-negative integer.")
+        self.orders = tuple(
+            (l, s)
+            for s in range(lmax // 2 + 1 if traces else 1)
+            for l in range(lmax - 2 * s + 1)
+        )
+        super().__init__([l for l, s in self.orders], normalization, backend=backend)
+
+    def forward(self, x):
+        """Return basis values of shape (..., irreps_out.dim) for vectors (..., 3)."""
+        values = super().forward(x)
+        if len(self.orders) == self.lmax + 1:
+            return values
+        r2 = x.square().sum(-1, keepdim=True)
+        sizes = [(self.lmax + 1 - 2 * s) ** 2 for l, s in self.orders if l == 0]
+        return torch.cat(
+            [part * r2.pow(s) for s, part in enumerate(values.split(sizes, -1))], -1
+        )
+
+
+class IrregularMultipoleBasis(RegularMultipoleBasis):
+    r"""Evaluate :math:`Y_l(\hat x)/|x|^{p+l+2s}` in regular multipole order.
+
+    Parameters
+    ----------
+    lmax : int
+        Maximum total order :math:`l+2s`. For :math:`p=1` only :math:`s=0` survives.
+    power : float
+        Positive inverse power :math:`p`.
+    alpha : float or None, optional
+        If set, multiply by the lower regularized gamma function
+        :math:`P(p/2+l+s,\alpha^2 |x|^2)` including the analytic limit at zero.
+        The default requires nonzero vectors.
+    normalization : {"norm", "integral", "component"}, optional
+        Angular normalization. With "norm", ``coefficients`` gives the
+        Legendre coefficient of each block, not included in the output.
+    backend : {None, "torch", "cuda"}, optional
+        Harmonic evaluation backend.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from equivariantx.o3 import IrregularMultipoleBasis
+    >>> IrregularMultipoleBasis(0, 6)(torch.tensor([[2., 0., 0.]])).item()
+    0.015625
+    """
+
+    def __init__(self, lmax, power, *, alpha=None, normalization="norm", backend=None):
+        if not math.isfinite(power) or power <= 0:
+            raise ValueError("power must be positive and finite.")
+        if alpha is not None and (not math.isfinite(alpha) or alpha <= 0):
+            raise ValueError("alpha must be positive and finite.")
+        super().__init__(
+            lmax, traces=power != 1, normalization=normalization, backend=backend
+        )
+        self.power, self.alpha = float(power), alpha
+        self.exponents = tuple(power / 2 + l + s for l, s in self.orders)
+        self.register_buffer(
+            "powers",
+            torch.tensor(self.exponents, dtype=torch.float64),
+            persistent=False,
+        )
+        self.coefficients = tuple(
+            (2 * l + 1)
+            * math.prod((power + 2 * i) / (3 + 2 * i) for i in range(l + s))
+            * math.prod((power - 1 + 2 * i) / (2 + 2 * i) for i in range(s))
+            for l, s in self.orders
+        )
+
+    def forward(self, x):
+        """Return basis values of shape (..., irreps_out.dim) for vectors (..., 3)."""
+        solid = RegularSolidHarmonics.forward(self, x)
+        r2 = x.square().sum(-1, keepdim=True)
+        a = self.powers.to(x)
+        if self.alpha is None:
+            radial = r2.pow(-a)
+        else:
+            z = self.alpha**2 * r2
+            # P(a,z)/z**a is analytic at zero. Keep both autograd branches finite.
+            small = z < 0.25
+            t = torch.where(small, z, 0.0)
+            series = torch.ones_like(a)
+            for k in range(12, 0, -1):
+                series = 1 + series * t / (a + k)
+            inside = (
+                series * (2 * math.log(self.alpha) * a - torch.lgamma(1 + a) - t).exp()
+            )
+            safe = torch.where(small, 1.0, r2)
+            outside = torch.special.gammainc(a, self.alpha**2 * safe) * safe.pow(-a)
+            radial = torch.where(small, inside, outside)
+        return torch.cat(
+            [
+                block * factor
+                for block, factor in zip(
+                    solid.split([2 * l + 1 for l, s in self.orders], -1),
+                    radial.split(1, -1),
+                    strict=True,
+                )
+            ],
+            -1,
+        )
+
+
 def spherical_harmonics(
     l, x, normalize=True, normalization="integral", *, backend=None
 ):

@@ -15,6 +15,10 @@ from tace.models.utils import compute_symmetric_displacement, stress_from_virial
 from .compile import compiled_call, trace_and_compile
 
 LONG_RANGE_AXES = {
+    "llr_nodes": ("llr_nodes",),
+    "llr_modes": ("llr_modes", "llr_owner"),
+    "llr_pairs": ("llr_pair_i", "llr_pair_j"),
+    "llr_edges": ("llr_source", "llr_target", "llr_shifts"),
     "les_nodes": ("les_nodes",),
     "les_modes": ("les_modes", "les_owner"),
     "les_mode_atoms": ("les_atom", "les_index"),
@@ -67,6 +71,10 @@ class GraphTensorModel(TensorModel):
             from tace.models.les import LES_INPUTS
 
             required.extend(LES_INPUTS)
+        if "llr_modes" in data:
+            for name, keys in LONG_RANGE_AXES.items():
+                if name.startswith("llr_") and keys[0] in data:
+                    required.extend(keys)
         missing = [key for key in required if key not in data]
         if missing:
             raise KeyError(f"missing compile inputs: {missing}")

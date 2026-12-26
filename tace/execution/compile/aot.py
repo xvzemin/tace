@@ -502,6 +502,8 @@ def load_lammps_aotinductor(
 def _frozen_graph_model(model):
     wrapped = as_compile_tensor_model(model)
     CompileTensorModel._validate_compile_properties(wrapped.readout_fn)
+    if hasattr(wrapped.readout_fn, "llr"):
+        raise ValueError("Frozen AOTI export does not support LLR topology inputs.")
     if hasattr(wrapped.readout_fn, "les"):
         raise ValueError(
             "Frozen AOTI export does not support LES: the inference package "
