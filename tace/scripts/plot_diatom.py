@@ -16,11 +16,12 @@ import numpy as np
 import torch
 from ase import Atoms
 from ase.data import chemical_symbols
-from torch_geometric.loader import DataLoader
 
-from tace.dataset.graph import from_atoms
-from tace.dataset.quantity import KEYS, KeySpecification, update_keyspec_from_kwargs
-from tace.lightning import load_tace
+from tace import load_tace
+from tace.dataset.dataloader import GraphDataLoader
+from tace.dataset.graph import from_records
+from tace.dataset.io.records import record_from_atoms, resolve_property
+from tace.dataset.quantity import KeySpecification
 
 NUM_POINTS = 256
 BATCH_SIZE = 128
@@ -39,10 +40,10 @@ def parse_args():
     )
     parser.add_argument("-i", "--input", help="Optional ASE-readable DFT dataset")
     parser.add_argument(
-        "--energy_key", default="energy", help="DFT energy key in atoms.info"
-    )
-    parser.add_argument(
-        "--forces_key", default="forces", help="DFT forces key in atoms.arrays"
+        "--keys",
+        type=KeySpecification.from_yaml,
+        default=KeySpecification(),
+        help="YAML mapping from properties to reference fields",
     )
     parser.add_argument(
         "--heteronuclear",
@@ -50,15 +51,6 @@ def parse_args():
         help="Include heteronuclear diatomic pairs",
     )
     return parser.parse_args()
-
-
-def _key_spec(energy_key="energy", forces_key="forces"):
-    key_spec = KeySpecification()
-    update_keyspec_from_kwargs(
-        key_spec,
-        {**KEYS, "energy_key": energy_key, "forces_key": forces_key},
-    )
-    return key_spec
 
 
 def distance_and_direction(atoms):
@@ -69,9 +61,7 @@ def distance_and_direction(atoms):
     return distance, vector / distance
 
 
-def read_reference(
-    path, atomic_numbers, energy_key, forces_key, include_heteronuclear=False
-):
+def read_reference(path, atomic_numbers, key_spec, include_heteronuclear=False):
     reference = {}
     for index, atoms in enumerate(ase.io.read(path, index=":")):
         numbers = atoms.get_atomic_numbers()
@@ -79,13 +69,20 @@ def read_reference(
             continue
         if not include_heteronuclear and numbers[0] != numbers[1]:
             continue
-        if energy_key not in atoms.info:
-            raise KeyError(f"Structure {index} has no atoms.info[{energy_key!r}].")
-        if forces_key not in atoms.arrays:
-            raise KeyError(f"Structure {index} has no atoms.arrays[{forces_key!r}].")
+        record = record_from_atoms(atoms)
+        energy = resolve_property(record, "energy", key_spec)
+        forces = resolve_property(record, "forces", key_spec)
+        if energy is None:
+            raise KeyError(
+                f"Structure {index} has no energy label {key_spec['energy']!r}."
+            )
+        if forces is None:
+            raise KeyError(
+                f"Structure {index} has no force label {key_spec['forces']!r}."
+            )
 
         distance, direction = distance_and_direction(atoms)
-        forces = np.asarray(atoms.arrays[forces_key])
+        forces = np.asarray(forces)
         if forces.shape != (2, 3):
             raise ValueError(
                 f"Structure {index} forces have shape {forces.shape}, expected (2, 3)."
@@ -95,7 +92,7 @@ def read_reference(
             (
                 distance,
                 atoms,
-                float(np.asarray(atoms.info[energy_key]).reshape(-1)[0]),
+                float(np.asarray(energy).reshape(-1)[0]),
                 float(forces[1] @ direction),
                 direction,
             )
@@ -123,34 +120,26 @@ def generated_atoms(z1, z2, distances, fidelity_idx):
 
 
 def build_dataset(model, atoms_list, key_spec):
-    element = model.get_torch_element()
-    embedding_property = model.get_embedding_property()
-    fidelity_key = key_spec.info_keys["fidelity_idx"]
-    dataset = []
-    for atoms in atoms_list:
-        atoms = atoms.copy()
-        atoms.info.setdefault(fidelity_key, model.get_fidelity_idx())
-        dataset.append(
-            from_atoms(
-                element,
-                atoms,
-                model.get_cutoff(),
-                max_neighbors=model.get_max_neighbors(),
-                keyspec=key_spec,
-                target_property=["energy", "forces"],
-                embedding_property=embedding_property,
-                training=False,
-                neighborlist_backend="matscipy",
-                dtype=model.get_model_dtype(),
-            )
-        )
-    return dataset
+    fidelity_key = key_spec["fidelity_idx"]
+    fidelity = model.get_fidelity_idx()
+    frames = [atoms.copy() for atoms in atoms_list]
+    for atoms in frames:
+        atoms.info.setdefault(fidelity_key, fidelity)
+    return from_records(
+        model.get_torch_element(),
+        frames,
+        cutoff=model.get_cutoff(),
+        keyspec=key_spec,
+        target_property=["energy", "forces"],
+        embedding_property=model.get_embedding_property(),
+        training=False,
+    )
 
 
 def predict(model, dataset, directions, device):
     energies = []
     radial_forces = []
-    dataloader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False)
+    dataloader = GraphDataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False)
     offset = 0
 
     for batch in dataloader:
@@ -166,9 +155,7 @@ def predict(model, dataset, directions, device):
         )
         forces = output["forces"].reshape(-1, 2, 3)
         energies.append(output["energy"].detach().reshape(-1).cpu())
-        radial_forces.append(
-            (forces[:, 1] * direction).sum(dim=-1).detach().cpu()
-        )
+        radial_forces.append((forces[:, 1] * direction).sum(dim=-1).detach().cpu())
         offset += batch_size
 
     return torch.cat(energies).numpy(), torch.cat(radial_forces).numpy()
@@ -181,12 +168,8 @@ def plot(curves):
         color = colors[index % len(colors)]
         label = curve["label"]
         figure.suptitle(label)
-        axes[0].plot(
-            curve["distances"], curve["energies"], color=color, label=label
-        )
-        axes[1].plot(
-            curve["distances"], curve["forces"], color=color, label=label
-        )
+        axes[0].plot(curve["distances"], curve["energies"], color=color, label=label)
+        axes[1].plot(curve["distances"], curve["forces"], color=color, label=label)
         if curve["reference_energies"] is not None:
             axes[0].scatter(
                 curve["distances"],
@@ -236,14 +219,13 @@ def main():
 
     torch.set_default_dtype(model.get_model_dtype())
     atomic_numbers = model.get_atomic_numbers()
-    key_spec = _key_spec(args.energy_key, args.forces_key)
+    key_spec = args.keys
 
     if args.input:
         reference = read_reference(
             args.input,
             atomic_numbers,
-            args.energy_key,
-            args.forces_key,
+            key_spec,
             include_heteronuclear=args.heteronuclear,
         )
         element_pairs = sorted(reference)
@@ -261,12 +243,8 @@ def main():
         label = f"{chemical_symbols[z1]}-{chemical_symbols[z2]}"
         print(f"[{index}/{len(element_pairs)}] {label}")
         if reference is None:
-            distances = np.linspace(
-                0.5, cutoff, NUM_POINTS
-            )
-            atoms_list = generated_atoms(
-                z1, z2, distances, model.get_fidelity_idx()
-            )
+            distances = np.linspace(0.5, cutoff, NUM_POINTS)
+            atoms_list = generated_atoms(z1, z2, distances, model.get_fidelity_idx())
             directions = np.tile((1.0, 0.0, 0.0), (len(distances), 1))
             reference_energies = None
             reference_forces = None

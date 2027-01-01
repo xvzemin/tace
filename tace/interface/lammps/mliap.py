@@ -13,6 +13,7 @@ import torch
 from ase.data import chemical_symbols
 
 from tace.models.lammps import use_lammps_mliap_data
+from tace.utils.precision import fixed_matmul
 
 try:
     from lammps.mliap.mliap_unified_abc import MLIAPUnified
@@ -23,7 +24,7 @@ except ImportError as error:
 
 
 class EdgeForcesWrapper(torch.nn.Module):
-    def __init__(self, model: torch.nn.Module, **kwargs):
+    def __init__(self, model: torch.nn.Module):
         super().__init__()
         model.lmp = True
         model.flags.compute_forces = False
@@ -31,11 +32,9 @@ class EdgeForcesWrapper(torch.nn.Module):
         model.flags.compute_virials = False
         model.flags.compute_edge_forces = True
 
-        self.model = model
+        self.model = model.eval().requires_grad_(False)
         self.register_buffer("cutoff", model.readout_fn.cutoff)
         self.register_buffer("atomic_numbers", model.readout_fn.atomic_numbers)
-        for p in self.model.parameters():
-            p.requires_grad = False
 
     def forward(
         self, data: Dict[str, torch.Tensor]
@@ -53,12 +52,18 @@ class EdgeForcesWrapper(torch.nn.Module):
 
 
 class TACELammpsCalc(MLIAPUnified):
-    """LAMMPS ML-IAP interface for eager TACE models."""
+    """Evaluate an eager TACE model with LAMMPS ML-IAP/Kokkos.
 
-    def __init__(self, model, **kwargs):
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Loaded TACE model with atomic energies and an interaction cutoff.
+    """
+
+    def __init__(self, model):
         super().__init__()
 
-        self.model = EdgeForcesWrapper(model, **kwargs)
+        self.model = EdgeForcesWrapper(model)
         self.element_types = [
             chemical_symbols[s] for s in model.readout_fn.atomic_numbers
         ]
@@ -67,7 +72,10 @@ class TACELammpsCalc(MLIAPUnified):
         self.nparams = 1
         self.ndescriptors = 1
 
-        self.dtype = model.readout_fn.cutoff.dtype
+        self.dtype = model.get_model_dtype()
+        self.tf32 = (
+            self.dtype == torch.float32 and torch.backends.cuda.matmul.allow_tf32
+        )
         self.device = torch.device("cpu")
         self.initialized = False
 
@@ -76,6 +84,15 @@ class TACELammpsCalc(MLIAPUnified):
         self._validate_lammps_data(data, device)
         self.device = device
         self.model = self.model.to(device)
+        if type(self) is TACELammpsCalc and device.type == "cuda":
+            from tace.execution.planner import enabled
+
+            if enabled():
+                from tace.execution.inference.lammps.distributed import lower_rank_local
+
+                self.regional_layers = lower_rank_local(
+                    self.model.model, backend="cuda"
+                )
         logging.info(f"TACE model initialized on device: {device}")
         self.initialized = True
 
@@ -104,7 +121,8 @@ class TACELammpsCalc(MLIAPUnified):
 
         batch = self._prepare_batch(data, nlocal, nghosts, species)
 
-        _, node_energy, pair_forces = self.model(batch)
+        with fixed_matmul(self.tf32), torch.enable_grad():
+            _, node_energy, pair_forces = self.model(batch)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
 
@@ -112,38 +130,61 @@ class TACELammpsCalc(MLIAPUnified):
 
     def _prepare_batch(self, data, nlocal, nghosts, species):
         if data.npairs:
-            edge_vector = torch.as_tensor(data.rij).to(self.device, self.dtype)
-            edge_index = torch.stack(
-                [
-                    torch.as_tensor(data.pair_j, dtype=torch.int64).to(self.device),
-                    torch.as_tensor(data.pair_i, dtype=torch.int64).to(self.device),
-                ],
-                dim=0,
+            edge_vector = torch.as_tensor(data.rij).to(self.device, torch.float64)
+            edge_index = torch.empty(
+                (2, data.npairs), dtype=torch.int64, device=self.device
             )
+            # Kokkos exposes separate int32 arrays. Widen into the final COO
+            # rows without first materializing two full-width temporaries.
+            edge_index[0].copy_(torch.as_tensor(data.pair_j))
+            edge_index[1].copy_(torch.as_tensor(data.pair_i))
         else:
             # ML-IAP exposes null edge arrays when there are no neighbors.
-            edge_vector = torch.empty(0, 3, dtype=self.dtype, device=self.device)
+            edge_vector = torch.empty(0, 3, dtype=torch.float64, device=self.device)
             edge_index = torch.empty(2, 0, dtype=torch.int64, device=self.device)
         edge_vector.requires_grad_(True)
-        return {
+        batch = {
             "edge_vector": edge_vector,
-            "node_attrs": torch.nn.functional.one_hot(
-                species.to(self.device), num_classes=self.num_species
-            ).to(self.dtype),
+            "node_type": species.to(self.device),
             "edge_index": edge_index,
             "batch": torch.zeros(nlocal, dtype=torch.int64, device=self.device),
             "ptr": torch.tensor([0, nlocal], dtype=torch.int64, device=self.device),
             "lmp_data": data,
             "natoms": (nlocal, nghosts),
         }
+        if edge_vector.is_cuda:
+            from tace.execution.inference.lammps.halo import (
+                HaloExchange,
+                device_communicator,
+            )
+
+            comm = device_communicator(edge_vector.device)
+            if comm is not None:
+                HaloExchange(comm, data, batch)
+        return batch
 
     @staticmethod
+    @torch.no_grad()
     def _update_lammps_data(data, node_energy, pair_forces, nlocal):
+        skip_energy = getattr(data, "eflag", None) == 0
+        needs_conversion = (
+            pair_forces.dtype != torch.float64 or not pair_forces.is_contiguous()
+        )
         pair_forces = pair_forces.to(dtype=torch.float64).contiguous()
-        node_energy = node_energy.to(dtype=torch.float64).contiguous()
-        eatoms = torch.as_tensor(data.eatoms)
-        eatoms.copy_(node_energy[:nlocal])
-        data.energy = node_energy[:nlocal].sum().item()
+        if pair_forces.is_neg():
+            # ML-IAP consumes data_ptr(), which does not carry PyTorch's sign bit.
+            pair_forces = pair_forces.resolve_neg()
+            needs_conversion = True
+        if not skip_energy:
+            # Unknown APIs and any global/per-atom request retain both tallies.
+            node_energy = node_energy.to(dtype=torch.float64).contiguous()
+            eatoms = torch.as_tensor(data.eatoms)
+            eatoms.copy_(node_energy[:nlocal])
+            data.energy = node_energy[:nlocal].sum().item()
+        elif needs_conversion and pair_forces.is_cuda and pair_forces.numel():
+            # The model has already synchronized, but the bridge conversion
+            # above can enqueue additional work after that barrier.
+            torch.cuda.current_stream(pair_forces.device).synchronize()
         if pair_forces.numel():
             data.update_pair_forces(pair_forces)
 
@@ -155,6 +196,23 @@ class TACELammpsCalc(MLIAPUnified):
 
 
 class TACEAOTILammpsCalc(TACELammpsCalc):
+    """Evaluate an AOTInductor package with LAMMPS ML-IAP/Kokkos.
+
+    Parameters
+    ----------
+    package_path : str or pathlib.Path
+        Exported LAMMPS package.
+    atomic_numbers : sequence of int
+        Atomic numbers in model order.
+    cutoff : float
+        Neighbor cutoff in angstroms.
+    dtype : torch.dtype
+        Model precision.
+    """
+
+    local_owners = False
+    single_threaded = False
+
     def __init__(
         self,
         package_path: Union[str, Path],
@@ -184,7 +242,7 @@ class TACEAOTILammpsCalc(TACELammpsCalc):
         return state
 
     def _initialize_device(self, data):
-        from tace.models.compile import load_lammps_aotinductor
+        from tace.execution.compile import load_lammps_aotinductor
 
         device = torch.as_tensor(data.elems).device
         self._validate_lammps_data(data, device)
@@ -193,7 +251,15 @@ class TACEAOTILammpsCalc(TACELammpsCalc):
             package_path = os.path.join(tmpdir, self.package_filename)
             with open(package_path, "wb") as package_file:
                 package_file.write(self.package_bytes)
-            self.model = load_lammps_aotinductor(package_path, device)
+            self.model = load_lammps_aotinductor(
+                package_path, device, single_threaded=self.single_threaded
+            )
+        if (
+            self.model.metadata.get("tace_lammps_local_owners") == "1"
+        ) != self.local_owners:
+            raise ValueError(
+                "LAMMPS wrapper and compiled package use different ghost layouts."
+            )
         logging.info(f"TACE AOTI model initialized on device: {device}")
         self.initialized = True
 
@@ -210,7 +276,7 @@ class TACEAOTILammpsCalc(TACELammpsCalc):
             torch.cuda.synchronize(self.device)
 
         batch = self._prepare_batch(data, nlocal, nghosts, species)
-        with use_lammps_mliap_data(data):
+        with use_lammps_mliap_data(batch["lmp_data"]):
             _, node_energy, pair_forces = self.model(batch)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)

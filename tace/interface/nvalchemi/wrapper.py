@@ -1,11 +1,8 @@
-"""NValCHEMI wrapper for an energy-based TACE model.
+################################################################################
+# Authors: Zemin Xu
+# License: MIT, see LICENSE.md
+################################################################################
 
-The numerical mapping in this file is intentionally small: eager TACE predicts
-the total energy, while forces and stress are obtained as conservative
-derivatives.
-"""
-
-import os
 from pathlib import Path
 from typing import Any
 
@@ -21,70 +18,36 @@ try:
         NeighborConfig,
         NeighborListFormat,
     )
-except ImportError as e:
+except ModuleNotFoundError as e:
+    if e.name not in {"nvalchemi", "nvalchemiops"}:
+        raise
     raise ImportError(
-        "The TACE NValCHEMI interface requires the optional "
-        "'nvalchemi-toolkit' and 'nvalchemi-toolkit-ops' dependencies. "
-        "Install them with "
-        "`pip install nvalchemi-toolkit nvalchemi-toolkit-ops`."
+        "Install the NVIDIA ALCHEMI Toolkit interface with `pip install tace[nvalchemi]`."
     ) from e
 
-from tace.foundations import resolve_model_path
-from tace.lightning import export_tace, load_tace
+from tace import export_tace, load_tace
+from tace.checkpoint.foundations import resolve_model_path
+from tace.execution.released import is_released
 from tace.models.adapter import TensorModel
 from tace.models.utils import compute_symmetric_displacement, stress_from_virials
-from tace.utils.env import select_acceleration
-
-
-def _enable_tace_acceleration(
-    *,
-    enable_oeq: bool,
-    enable_cue: bool,
-    enable_eqt: bool,
-    enable_compile: bool,
-    enable_eqx: bool,
-    force: bool = False,
-) -> None:
-    """Configure the supported TACE acceleration flags before model loading.
-
-    Operators select enabled backends in EQX, OEQ, EQT, CUEQ order.
-    AOTInductor is used for compiled deployment; CUE currently conflicts
-    with AOTI.
-    """
-
-    if enable_compile:
-        raise ValueError(
-            "In-process TACE compile is not supported by this wrapper. "
-            "Export an AOTI .pt2 package and load it with load_tace instead."
-        )
-    os.environ["TACE_USE_COMPILE"] = "0"
-
-    flags = {
-        "TACE_USE_OEQ": enable_oeq,
-        "TACE_USE_CUE": enable_cue,
-        "TACE_USE_EQT": enable_eqt,
-        "TACE_USE_COMPILE": False,
-        "TACE_USE_EQX": enable_eqx,
-    }
-    try:
-        from tace.utils.env import enable_acceleration
-    except ImportError:
-        for name, enabled in flags.items():
-            if enabled or force:
-                os.environ[name] = "1" if enabled else "0"
-    else:
-        enable_acceleration(
-            enable_oeq=enable_oeq,
-            enable_cue=enable_cue,
-            enable_eqt=enable_eqt,
-            enable_compile=False,
-            enable_eqx=enable_eqx,
-            force=force,
-        )
+from tace.utils.env import (
+    enable_acceleration,
+    execution_mode,
+    resolve_device,
+    select_acceleration,
+)
 
 
 class TACEWrapper(nn.Module, BaseModelMixin):
-    """Adapt TACE tensors and conservative derivatives to NValCHEMI."""
+    """Evaluate a TACE model on NVIDIA ALCHEMI Toolkit atomic data.
+
+    Parameters
+    ----------
+    model : TensorModel
+        Loaded model with an energy target.
+    fidelity_idx : int, optional
+        Default fidelity index.
+    """
 
     def __init__(self, model: TensorModel, fidelity_idx: int | None = None) -> None:
         super().__init__()
@@ -108,30 +71,20 @@ class TACEWrapper(nn.Module, BaseModelMixin):
                 f"[0, {num_fidelities - 1}]."
             )
 
-        # Eager derivatives are controlled here; AOTI uses its exported outputs.
-        if not self._is_aoti:
+        self._direct_outputs = self._is_aoti or is_released(model)
+        if not self._direct_outputs:
             self.model.reset_target_property(["energy"])
 
-        atomic_numbers = model.get_atomic_numbers()
-        node_emb = torch.zeros(
-            max(atomic_numbers) + 1, len(atomic_numbers), dtype=torch.float64
-        )
-        for index, atomic_number in enumerate(atomic_numbers):
-            node_emb[atomic_number, index] = 1.0
-        self.register_buffer(
-            "_node_emb",
-            node_emb.to(device=self._model_device, dtype=self._model_dtype),
-            persistent=False,
-        )
+        self.element = model.get_torch_element()
 
         self.model_config = ModelConfig(
             outputs=frozenset({"energy", "forces", "stress"}),
             active_outputs={"energy", "forces"},
             autograd_outputs=(
-                frozenset() if self._is_aoti else frozenset({"forces", "stress"})
+                frozenset() if self._direct_outputs else frozenset({"forces", "stress"})
             ),
             autograd_inputs=(
-                frozenset() if self._is_aoti else frozenset({"positions"})
+                frozenset() if self._direct_outputs else frozenset({"positions"})
             ),
             optional_inputs=frozenset(
                 {"cell", "pbc", "neighbor_list_shifts", "fidelity_idx"}
@@ -154,28 +107,20 @@ class TACEWrapper(nn.Module, BaseModelMixin):
         return self.model.get_cutoff()
 
     @property
-    def _model_dtype(self) -> torch.dtype:
-        return self.model.get_model_dtype()
-
-    @property
     def _model_device(self) -> torch.device:
         if self._is_aoti:
             return torch.device(self.model.compile_device)
         return next(self.model.parameters()).device
 
-    def _node_attrs(self, atomic_numbers: torch.Tensor) -> torch.Tensor:
+    def _node_type(self, atomic_numbers: torch.Tensor) -> torch.Tensor:
         z = atomic_numbers.long()
-        invalid_range = (z < 0) | (z >= self._node_emb.shape[0])
-        if invalid_range.any():
-            unsupported = torch.unique(z[invalid_range]).detach().cpu().tolist()
-            raise ValueError(f"TACE does not support atomic numbers {unsupported}.")
-
-        node_attrs = self._node_emb.index_select(0, z)
-        unsupported_mask = node_attrs.sum(dim=-1) == 0
+        size = self.element.lookup_table.numel()
+        node_type = self.element.z2idx(z.clamp(0, size - 1))
+        unsupported_mask = (z < 0) | (z >= size) | (node_type < 0)
         if unsupported_mask.any():
             unsupported = torch.unique(z[unsupported_mask]).detach().cpu().tolist()
             raise ValueError(f"TACE does not support atomic numbers {unsupported}.")
-        return node_attrs
+        return node_type
 
     def _prepare_input(
         self, data: AtomicData | Batch
@@ -184,14 +129,15 @@ class TACEWrapper(nn.Module, BaseModelMixin):
             data = Batch.from_data_list([data])
 
         model_device = self._model_device
-        same_cuda_type = data.positions.device.type == model_device.type == "cuda"
-        if data.positions.device != model_device and not same_cuda_type:
+        if model_device.type == "cuda" and model_device.index is None:
+            model_device = torch.device("cuda", torch.cuda.current_device())
+        if data.positions.device != model_device:
             raise ValueError(
                 f"Input is on {data.positions.device}, but TACE is on "
                 f"{model_device}. Move the Batch to the model device."
             )
 
-        dtype = self._model_dtype
+        dtype = torch.float64
         device = data.positions.device
         num_graphs = data.num_graphs
         requested = self.output_data()
@@ -199,19 +145,21 @@ class TACEWrapper(nn.Module, BaseModelMixin):
         need_stress = "stress" in requested
 
         # Clone only when this wrapper computes derivatives itself. In an
-        # Alchemi shared-autograd group, the pipeline owns the input leaves.
+        # NVIDIA ALCHEMI Toolkit shared-autograd group, the pipeline owns the input leaves.
         positions = data.positions.to(dtype=dtype)
-        if (need_forces or need_stress) and not self._is_aoti:
+        if (need_forces or need_stress) and not self._direct_outputs:
             positions = positions.clone().requires_grad_(True)
+        if self._direct_outputs:
+            positions = positions.detach()
         positions_leaf = positions
 
         edge_index = data.neighbor_list.long().T
         num_edges = edge_index.shape[1]
         edge_shifts_raw = getattr(data, "neighbor_list_shifts", None)
         edge_shifts = (
-            torch.zeros(num_edges, 3, dtype=dtype, device=device)
+            torch.zeros(num_edges, 3, dtype=torch.int64, device=device)
             if edge_shifts_raw is None
-            else edge_shifts_raw.to(device=device, dtype=dtype)
+            else edge_shifts_raw.to(device=device, dtype=torch.int64)
         )
 
         cell_raw = getattr(data, "cell", None)
@@ -243,17 +191,19 @@ class TACEWrapper(nn.Module, BaseModelMixin):
                 )
         num_fidelities = getattr(self.model, "num_fidelities", None)
         if (
-            num_fidelities is not None
+            fidelity_raw is not None
+            and num_fidelities is not None
             and ((fidelity < 0) | (fidelity >= num_fidelities)).any()
         ):
             raise ValueError(
                 f"fidelity_idx values must be in [0, {num_fidelities - 1}]."
             )
 
+        numbers = data.atomic_numbers.long()
         model_input = {
             "positions": positions,
-            "atomic_numbers": data.atomic_numbers.long(),
-            "node_attrs": self._node_attrs(data.atomic_numbers),
+            "atomic_numbers": numbers,
+            "node_type": self._node_type(numbers),
             "edge_index": edge_index,
             "edge_shifts": edge_shifts,
             "lattice": cell,
@@ -265,7 +215,7 @@ class TACEWrapper(nn.Module, BaseModelMixin):
         }
 
         displacement = None
-        if need_stress and not self._is_aoti:
+        if need_stress and not self._direct_outputs:
             displacement = compute_symmetric_displacement(model_input, num_graphs)
         return model_input, positions_leaf, displacement
 
@@ -279,7 +229,7 @@ class TACEWrapper(nn.Module, BaseModelMixin):
         need_stress = "stress" in requested
         if (
             not self._is_aoti
-            and (need_forces or need_stress)
+            and (self._direct_outputs or need_forces or need_stress)
             and not torch.is_grad_enabled()
         ):
             if torch.is_inference_mode_enabled():
@@ -298,13 +248,13 @@ class TACEWrapper(nn.Module, BaseModelMixin):
 
         mapped: dict[str, torch.Tensor] = {"energy": energy}
 
-        if self._is_aoti:
+        if self._direct_outputs:
             for output, needed in (("forces", need_forces), ("stress", need_stress)):
                 if needed:
                     value = raw_output.get(output)
                     if value is None:
                         raise ValueError(
-                            f"The AOTI package was not exported with {output}."
+                            f"The configured model does not return {output}."
                         )
                     mapped[output] = value
             return self.adapt_output(mapped, data)
@@ -345,41 +295,72 @@ class TACEWrapper(nn.Module, BaseModelMixin):
     def from_checkpoint(
         cls,
         checkpoint_path: str | Path,
-        device: str | torch.device = "cpu",
+        device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
         fidelity_idx: int | None = None,
         *,
         enable_oeq: bool = False,
         enable_cue: bool = False,
-        enable_eqt: bool = False,
-        enable_compile: bool = False,
-        enable_eqx: bool = False,
+        execution: str | None = None,
+        enable_eqx: bool | None = None,
+        enable_luna: bool = False,
     ) -> "TACEWrapper":
-        """Load TACE and expose it through the NValCHEMI model contract.
+        """Load a TACE model file or foundation model name.
 
-        Acceleration flags must be applied before ``load_tace`` constructs the
-        model, so they belong to this factory rather than ``__init__``.
+        Parameters
+        ----------
+        checkpoint_path : str or pathlib.Path
+            TACE parameters or an exported AOTInductor package.
+        device : str or torch.device, optional
+            Execution device.
+        dtype : torch.dtype, optional
+            Model precision.
+        fidelity_idx : int, optional
+            Fidelity head index.
+        enable_oeq, enable_cue, enable_eqx, enable_luna : bool, optional
+            Enable the corresponding acceleration backend.
+        execution : {"auto", "eager", "fused"}, optional
+            Execution from weights. Pass a ``.pt2`` package for compiled inference.
         """
 
         checkpoint_path = resolve_model_path(checkpoint_path)
-        _enable_tace_acceleration(
+        mode = execution_mode(execution)
+        package = checkpoint_path.suffix.lower() == ".pt2"
+        if mode == "compile" and not package:
+            raise ValueError(
+                "Use an exported .pt2 package for compiled NVIDIA ALCHEMI Toolkit inference."
+            )
+        enable_acceleration(
             enable_oeq=enable_oeq,
             enable_cue=enable_cue,
-            enable_eqt=enable_eqt,
-            enable_compile=enable_compile,
             enable_eqx=enable_eqx,
+            enable_luna=enable_luna,
         )
         if (
-            select_acceleration("eqx", "oeq", "cue", kernel="conv") == "cue"
-            and checkpoint_path.suffix.lower() == ".pt2"
+            select_acceleration("eqx", "luna", "oeq", "cue", kernel="conv") == "cue"
+            and package
         ):
             raise ValueError(
                 "TACE cuEquivariance (CUEQ) currently conflicts with AOTI."
             )
-        # Let TACE manage the dtype to avoid runtime dtype conversions,
-        # which are unsupported by AOTI and similar backends.
-        model = load_tace(checkpoint_path, device=device, dtype=dtype)
-        model.eval()
+        model = load_tace(
+            checkpoint_path,
+            device=resolve_device(device),
+            dtype=dtype,
+            execution="eager",
+        )
+        model.eval().requires_grad_(False)
+        if not package and not hasattr(model, "export_tf32") and mode != "eager":
+            from tace.execution.inference import prepare_inference
+            from tace.execution.released import supports_inference
+
+            if "energy" not in model.get_target_property():
+                raise ValueError(
+                    "This wrapper requires a checkpoint with an energy target."
+                )
+            if mode == "fused" or supports_inference(model):
+                model.reset_target_property(["energy", "forces", "stress"])
+                model = prepare_inference(model, execution="fused")
         wrapper = cls(model, fidelity_idx=fidelity_idx)
         wrapper.eval()
         return wrapper
@@ -390,6 +371,8 @@ class TACEWrapper(nn.Module, BaseModelMixin):
                 "An AOTI .pt2 package is already a compiled deployment artifact "
                 "and cannot be re-exported through TACEWrapper."
             )
+        if self._direct_outputs:
+            raise RuntimeError("Export the original eager weights, not the CUDA plan.")
         if as_state_dict:
             torch.save(self.model.state_dict(), path)
             return

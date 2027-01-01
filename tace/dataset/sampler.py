@@ -1,155 +1,293 @@
-# TODO not for users now
 ################################################################################
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
 
-import heapq
-import math
-from typing import Iterator, List, Optional
+from numbers import Integral
 
-import torch
-import torch.distributed as dist
-from torch.utils.data import BatchSampler, Dataset, Sampler
-from torch_geometric.data import Data
+import numpy as np
+import torch.distributed as distributed
+from torch.utils.data import DistributedSampler
 
 
-class EdgeBalancedBatchSampler(BatchSampler):
-    """
-    Batch sampler for Graph Datasets that balances batches by total number of edges.
+def validate_integer(value, name, minimum=None):
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise TypeError(f"{name} must be an integer")
+    value = int(value)
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}")
+    return value
 
-    Features:
-    - Builds global batches by max_edges_per_batch.
-    - Splits each batch across GPUs using Largest Processing Time (LPT) greedy algorithm.
-    - Supports single-GPU (non-DDP) and multi-GPU (DDP).
+
+def permutation(values, size, seed):
+    """Permute draw slots without allocating an epoch-sized index array."""
+    half = ((size - 1).bit_length() + 1) // 2
+    mask = np.uint64((1 << half) - 1)
+    keys = [
+        np.uint64((seed + (i + 1) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1))
+        for i in range(6)
+    ]
+
+    def feistel(x):
+        left, right = x >> half, x & mask
+        for key in keys:
+            mixed = right + key
+            mixed = (mixed ^ (mixed >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
+            mixed = (mixed ^ (mixed >> 27)) * np.uint64(0x94D049BB133111EB)
+            mixed ^= mixed >> 31
+            left, right = right, left ^ (mixed & mask)
+        return (left << half) | right
+
+    slots = feistel(values)
+    outside = slots >= size
+    while outside.any():
+        slots[outside] = feistel(slots[outside])
+        outside = slots >= size
+    return slots
+
+
+class EpochSampler(DistributedSampler):
+    """Distribute a shuffled global graph batch by atom and directed-edge load.
+
+    Parameters
+    ----------
+    global_batch : int, optional
+        Number of structures per batch across all ranks.
+    global_max_atoms : int, optional
+        Atom budget across all ranks, instead of a fixed structure count.
+    drop_last : bool, optional
+        Discard the incomplete global batch at the end of each epoch.
     """
 
     def __init__(
         self,
-        dataset: Dataset,
-        max_edges_per_batch: int,
-        shuffle: bool = True,
-        drop_last: bool = False,
-        seed: int = 42,
+        dataset,
+        *,
+        global_batch=None,
+        global_max_atoms=None,
+        num_replicas=None,
+        rank=None,
+        seed=0,
+        shuffle=True,
+        drop_last=False,
     ):
-        self.dataset = dataset
-        self.max_edges_per_batch = int(max_edges_per_batch)
-        self.shuffle = shuffle
-        self.drop_last = drop_last
-        self.seed = seed
-
-        # --- handle single GPU vs DDP ---
-        if dist.is_available() and dist.is_initialized():
-            self.rank = dist.get_rank()
-            self.world_size = dist.get_world_size()
+        initialized = distributed.is_available() and distributed.is_initialized()
+        if num_replicas is None:
+            num_replicas = distributed.get_world_size() if initialized else 1
+        if rank is None:
+            rank = distributed.get_rank() if initialized else 0
+        validate_integer(num_replicas, "num_replicas", 1)
+        validate_integer(rank, "rank", 0)
+        validate_integer(seed, "seed")
+        if not isinstance(shuffle, bool):
+            raise TypeError("shuffle must be a bool")
+        if not isinstance(drop_last, bool):
+            raise TypeError("drop_last must be a bool")
+        super().__init__(dataset, num_replicas, rank, shuffle, seed, drop_last)
+        if (global_batch is None) == (global_max_atoms is None):
+            raise ValueError("Set exactly one of global_batch and global_max_atoms.")
+        if global_batch is not None:
+            global_batch = validate_integer(global_batch, "global_batch", 1)
         else:
-            self.rank = 0
-            self.world_size = 1  # single GPU fallback
-
-        self.epoch = 0
-
-        # Lazy cache for edge counts
-        self._edge_counts_cache: List[Optional[int]] = [None] * len(dataset)
-
-    def set_epoch(self, epoch: int):
-        """Set current training epoch (affects shuffle)."""
-        self.epoch = epoch
-
-    def __iter__(self) -> Iterator[List[int]]:
-        indices = list(range(len(self.dataset)))
-        if self.shuffle:
-            g = torch.Generator()
-            g.manual_seed(self.seed + self.epoch)
-            indices = torch.randperm(len(indices), generator=g).tolist()
-
-        # Build global batches by max_edges_per_batch
-        global_batches = self._build_global_batches(indices)
-
-        for batch_indices in global_batches:
-            # Partition each global batch across GPUs using LPT
-            per_rank_batches = self._partition_lpt(batch_indices)
-
-            local_batch = per_rank_batches[self.rank]
-
-            if self.drop_last and len(local_batch) == 0:
-                continue
-
-            yield local_batch
-
-    def __len__(self) -> int:
-        total_edges = sum(self._edge_count(i) for i in range(len(self.dataset)))
-        return math.ceil(total_edges / self.max_edges_per_batch)
-
-    def _edge_count(self, idx: int) -> int:
-        """Lazy compute edge count with caching."""
-        if self._edge_counts_cache[idx] is None:
-            graph = self.dataset[idx]
-            if hasattr(graph, "edge_index"):
-                w = int(graph.edge_index.size(1))
-            elif hasattr(graph, "num_edges"):
-                w = int(graph.num_edges)
-            else:
-                raise AttributeError(
-                    f"Sample {idx} has no `edge_index` or `num_edges` attribute"
-                )
-            self._edge_counts_cache[idx] = w
-        return self._edge_counts_cache[idx]
-
-    def _build_global_batches(self, indices: List[int]) -> List[List[int]]:
-        """Accumulate samples into global batches by max_edges_per_batch."""
-        batches = []
-        current = []
-        current_edges = 0
-
-        for idx in indices:
-            w = self._edge_count(idx)
-
-            # handle huge graph
-            if w > self.max_edges_per_batch:
-                if not self.drop_last:
-                    batches.append([idx])
-                continue
-
-            if current_edges + w > self.max_edges_per_batch:
-                if current or not self.drop_last:
-                    batches.append(current)
-                current = []
-                current_edges = 0
-
-            current.append(idx)
-            current_edges += w
-
-        if current and not self.drop_last:
-            batches.append(current)
-
-        return batches
-
-    def _partition_lpt(self, batch_indices: List[int]) -> List[List[int]]:
-        """Partition a global batch into per-rank sub-batches using LPT greedy algorithm."""
-        batch_indices_sorted = sorted(
-            batch_indices, key=lambda i: self._edge_count(i), reverse=True
+            global_max_atoms = validate_integer(global_max_atoms, "global_max_atoms", 1)
+        self.global_batch = global_batch
+        self.global_max_atoms = global_max_atoms
+        self.plan = getattr(dataset, "sampling_plan", None) or (
+            (len(dataset), len(dataset)),
         )
-
-        # Heap: (load, rank_index)
-        heap = [(0, i) for i in range(self.world_size)]
-        heapq.heapify(heap)
-
-        buckets: List[List[int]] = [[] for _ in range(self.world_size)]
-        for idx in batch_indices_sorted:
-            load, rank_i = heapq.heappop(heap)
-            buckets[rank_i].append(idx)
-            load += self._edge_count(idx)
-            heapq.heappush(heap, (load, rank_i))
-
-        return buckets
-
-
-class ListDataset(Dataset):
-    def __init__(self, data_list):
-        self.data_list = data_list
+        self.dataset_size = sum(draws for _, draws in self.plan)
+        self.extra = getattr(dataset, "extra_per_batch", {})
+        self.extra_count = sum(self.extra.values())
+        if self.extra and global_batch is None:
+            raise ValueError(
+                "extra_per_batch requires global_batch, not global_max_atoms."
+            )
+        self.extra_sources = []
+        offset = 0
+        for i, (length, draws) in enumerate(self.plan):
+            if i in self.extra:
+                count = validate_integer(self.extra[i], "extra_per_batch", 1)
+                if draws or count > length:
+                    raise ValueError(
+                        "extra_per_batch requires a separate source with enough eligible structures"
+                    )
+                self.extra_sources.append((offset, length, count))
+            offset += length
+        if not self.dataset_size or sum(n for n, _ in self.plan) != len(dataset):
+            raise ValueError(
+                "Training requires a nonempty source plan covering the dataset"
+            )
+        self.consumed = 0
+        self.sizes = None
+        if (num_replicas > 1 or global_max_atoms is not None) and hasattr(
+            dataset, "get_sizes"
+        ):
+            self.sizes = dataset.get_sizes()
+            if self.sizes is not None and self.sizes.shape != (len(dataset), 2):
+                raise ValueError("Expected atom and edge counts for every graph")
+        if global_max_atoms is not None and self.sizes is None:
+            raise ValueError(
+                "global_max_atoms requires atom counts for every structure."
+            )
+        self.offsets = None
 
     def __len__(self):
-        return len(self.data_list)
+        if self.global_batch is not None:
+            full, tail = divmod(self.dataset_size, self.global_batch)
+            return full + int(bool(tail) and not self.drop_last)
+        if self.offsets is None:
+            self.offsets = np.fromiter(self.atom_offsets(), dtype=np.int64)
+        return len(self.offsets) - 1
 
-    def __getitem__(self, idx):
-        return self.data_list[idx]
+    def set_epoch(self, epoch):
+        if self.epoch != epoch:
+            self.epoch = validate_integer(epoch, "epoch", 0)
+            self.consumed = 0
+            self.offsets = None
+
+    def atom_offsets(self):
+        """Find contiguous batch boundaries without storing the epoch permutation."""
+        yield 0
+        budget = self.global_max_atoms
+        used = 0
+        chunk = 65536
+        for start in range(0, self.dataset_size, chunk):
+            stop = min(start + chunk, self.dataset_size)
+            idx = self.indices(np.arange(start, stop, dtype=np.uint64), self.epoch)
+            atoms = self.sizes[idx, 0]
+            if atoms.max() > budget:
+                i = int(atoms.argmax())
+                raise ValueError(
+                    f"Structure {idx[i]} has {atoms[i]} atoms, exceeding global_max_atoms={budget}."
+                )
+            # The previous batch may span a chunk boundary. Close it only
+            # when the next structure would exceed the budget.
+            prefix = np.cumsum(atoms, dtype=np.int64)
+            base = -used
+            while base + budget < prefix[-1]:
+                end = int(prefix.searchsorted(base + budget, side="right"))
+                yield start + end
+                base = int(prefix[end - 1]) if end else 0
+            used = int(prefix[-1]) - base
+        if not self.drop_last or used == budget:
+            yield self.dataset_size
+
+    def indices(self, positions, epoch):
+        slots = (
+            permutation(positions, self.dataset_size, self.seed + epoch)
+            if self.shuffle
+            else positions
+        )
+        if all(n == d for n, d in self.plan):
+            return slots.astype(np.int64)
+        result = np.empty(len(slots), dtype=np.int64)
+        start = offset = 0
+        for length, draws in self.plan:
+            if draws:
+                mask = (slots >= start) & (slots < start + draws)
+                result[mask] = (
+                    offset + (slots[mask] - start + (epoch * draws) % length) % length
+                )
+            offset += length
+            start += draws
+        return result
+
+    def partition(self, sizes, step):
+        """Place large graphs first, minimizing the increase in squared load."""
+        ranks = self.num_replicas
+        loads = [[0.0, 0.0] for _ in range(ranks)]
+        selected = []
+        rank = (self.rank + step) % ranks
+        normalized = sizes / np.maximum(sizes.sum(axis=0), 1)
+        cost = normalized.sum(axis=1)
+        order = np.argsort(-cost, kind="stable")
+        for i, (a, e) in zip(order, normalized[order].tolist()):
+            target = min(range(ranks), key=lambda g: loads[g][0] * a + loads[g][1] * e)
+            loads[target][0] += a
+            loads[target][1] += e
+            if target == rank:
+                selected.append(i)
+        return np.sort(selected).astype(np.int64, copy=False)
+
+    def __iter__(self):
+        for step in range(self.consumed, len(self)):
+            if self.global_batch is not None:
+                first = step * self.global_batch
+                stop = min(first + self.global_batch, self.dataset_size)
+            else:
+                first, stop = map(int, self.offsets[step : step + 2])
+            positions = np.arange(first, stop, dtype=np.uint64)
+            indices = self.indices(positions, self.epoch)
+            if self.extra_sources:
+                # Draw once globally, before assigning complete structures to ranks.
+                groups = [indices]
+                for offset, length, count in self.extra_sources:
+                    start = (self.epoch * len(self) + step) * count
+                    slots = np.arange(start, start + count, dtype=np.uint64) % length
+                    if self.shuffle:
+                        slots = permutation(
+                            slots, length, self.seed + self.epoch + offset + 1
+                        )
+                    groups.append(offset + slots.astype(np.int64))
+                indices = np.concatenate(groups)
+                width = self.global_batch + self.extra_count
+                positions = np.arange(len(indices), dtype=np.uint64) + step * width
+            if len(indices) < self.num_replicas:
+                # Ranks without a real graph participate with one masked copy.
+                loc = np.array([self.rank % len(indices)])
+            elif self.num_replicas > 1 and self.sizes is not None:
+                sizes = self.sizes[indices]
+                if self.extra_sources:
+                    # Curvature passes generally cost multiple force evaluations.
+                    sizes = sizes.astype(np.float64)
+                    sizes[stop - first :] *= 3
+                loc = self.partition(sizes, step)
+            else:
+                loc = slice(self.rank, None, self.num_replicas)
+            idx = indices[loc]
+            if self.rank >= len(indices):
+                idx = idx + len(self.dataset)
+            if getattr(self.dataset, "augmentations", ()):
+                epoch_size = self.dataset_size + (
+                    len(self) * self.extra_count if self.extra else 0
+                )
+                base = self.seed + self.epoch * epoch_size
+                yield [
+                    (i, (base + d) & ((1 << 64) - 1))
+                    for i, d in zip(idx.tolist(), positions[loc].tolist())
+                ]
+            else:
+                yield idx.tolist()
+
+    def advance(self):
+        if self.consumed >= len(self):
+            raise ValueError("No outstanding training batch")
+        self.consumed += 1
+
+    def state_dict(self):
+        return {
+            "dataset_fingerprint": getattr(self.dataset, "sample_fingerprint", None),
+            "plan": self.plan,
+            "extra_per_batch": self.extra,
+            "seed": self.seed,
+            "shuffle": self.shuffle,
+            "drop_last": self.drop_last,
+            "num_replicas": self.num_replicas,
+            "global_batch": self.global_batch,
+            "global_max_atoms": self.global_max_atoms,
+            "epoch": self.epoch,
+            "consumed": self.consumed,
+        }
+
+    def load_state_dict(self, state):
+        for key, value in self.state_dict().items():
+            if key not in ("epoch", "consumed") and (
+                key not in state or value != state[key]
+            ):
+                raise ValueError(f"Cannot restore epoch sampler with changed {key}")
+        epoch = validate_integer(state["epoch"], "epoch", 0)
+        consumed = validate_integer(state["consumed"], "consumed", 0)
+        self.set_epoch(epoch)
+        if consumed > len(self):
+            raise ValueError("Completed steps exceed epoch size")
+        self.consumed = consumed

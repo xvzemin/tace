@@ -1,0 +1,12 @@
+# Use the 3BPA CGTP training setup with a local O(2) interaction.
+defaults:
+  - o3@_global_
+  - _self_
+
+model:
+  config:
+    mmax: 3
+    atomic_basis:
+      type: uv_o2
+      edge_nonlinear: gate
+      scalar_act: [silu, tanh]

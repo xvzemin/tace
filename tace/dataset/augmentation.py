@@ -36,7 +36,9 @@ def validate_augmentations(
         try:
             augmentations = tuple(augmentations)
         except TypeError as exc:
-            raise TypeError("dataset.augmentation must be a string or a list") from exc
+            raise TypeError(
+                "dataset.filter.augmentation must be a string or a list"
+            ) from exc
 
     unknown = set(augmentations) - set(SUPPORTED_AUGMENTATIONS)
     if unknown:
@@ -45,11 +47,11 @@ def validate_augmentations(
             f"choose from {list(SUPPORTED_AUGMENTATIONS)}"
         )
     if len(augmentations) != len(set(augmentations)):
-        raise ValueError("dataset.augmentation must not contain duplicates")
+        raise ValueError("dataset.filter.augmentation must not contain duplicates")
     return augmentations
 
 
-def _first_tensor(data, names: tuple[str, ...]):
+def first_tensor(data, names: tuple[str, ...]):
     for name in names:
         value = getattr(data, name, None)
         if torch.is_tensor(value):
@@ -57,13 +59,15 @@ def _first_tensor(data, names: tuple[str, ...]):
     return None
 
 
-def _random_rotation(reference: torch.Tensor) -> torch.Tensor:
+def random_rotation(reference: torch.Tensor, generator=None) -> torch.Tensor:
     sample_dtype = (
         torch.float32
         if reference.dtype in (torch.float16, torch.bfloat16)
         else reference.dtype
     )
-    u1, u2, u3 = torch.rand(3, device=reference.device, dtype=sample_dtype)
+    u1, u2, u3 = torch.rand(
+        3, device=reference.device, dtype=sample_dtype, generator=generator
+    )
     two_pi = 2 * torch.pi
     qx = torch.sqrt(1 - u1) * torch.sin(two_pi * u2)
     qy = torch.sqrt(1 - u1) * torch.cos(two_pi * u2)
@@ -107,21 +111,67 @@ class AugmentedDataset(Dataset):
     def __len__(self):
         return len(self.dataset)
 
+    @property
+    def sample_fingerprint(self):
+        return self.augmentations, getattr(self.dataset, "sample_fingerprint", None)
+
+    @property
+    def sampling_plan(self):
+        return getattr(self.dataset, "sampling_plan", None)
+
+    @property
+    def extra_per_batch(self):
+        return getattr(self.dataset, "extra_per_batch", {})
+
+    @property
+    def mask_padding(self):
+        return getattr(self.dataset, "mask_padding", False)
+
     def __getitem__(self, index):
-        data = copy(self.dataset[index])
+        if isinstance(index, list):
+            return self.__getitems__(index)
+        return self.transform(self.dataset[index])
+
+    def __getitems__(self, indices):
+        if isinstance(indices[0], tuple):
+            indices, seeds = zip(*indices)
+        else:
+            seeds = [None] * len(indices)
+        graphs = (
+            self.dataset.__getitems__(indices)
+            if hasattr(self.dataset, "__getitems__")
+            else [self.dataset[index] for index in indices]
+        )
+        return [
+            self.transform(graph, seed)
+            for graph, seed in zip(graphs, seeds, strict=True)
+        ]
+
+    def get_sizes(self, indices=None):
+        """Return cached sizes; rotations and time reversal preserve topology."""
+        return self.dataset.get_sizes(indices)
+
+    def transform(self, graph, seed=None):
+        data = copy(graph)
+        reference = first_tensor(data, PROPERTIES)
+        if reference is None:
+            return data
+        generator = (
+            None
+            if seed is None
+            else torch.Generator(device=reference.device).manual_seed(seed)
+        )
 
         if "spin_rotation" in self.augmentations:
-            reference = _first_tensor(data, PROPERTIES)
-            if reference is not None:
-                rotation = _random_rotation(reference)
-                for name in PROPERTIES:
-                    value = getattr(data, name, None)
-                    if torch.is_tensor(value):
-                        setattr(data, name, value @ rotation.mT)
+            rotation = random_rotation(reference, generator)
+            for name in PROPERTIES:
+                value = getattr(data, name, None)
+                if torch.is_tensor(value):
+                    setattr(data, name, value @ rotation.mT)
 
         if "time_reversal" in self.augmentations:
-            reference = _first_tensor(data, PROPERTIES)
-            if reference is not None and torch.rand((), device=reference.device) < 0.5:
+            kwargs = {} if generator is None else {"generator": generator}
+            if torch.rand((), device=reference.device, **kwargs) < 0.5:
                 for name in PROPERTIES:
                     value = getattr(data, name, None)
                     if torch.is_tensor(value):

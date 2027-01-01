@@ -1,0 +1,7 @@
+defaults:
+  - o3@_global_
+  - _self_
+
+model:
+  config:
+    _target_: tace.models.CartesianTACE

@@ -3,15 +3,61 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""ASE optimization over positions, noncollinear moments, and the cell."""
-
 import time
 from typing import Dict, Optional
 
 import numpy as np
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.filters import FrechetCellFilter, OptimizableFilter
 from ase.optimize import FIRE
 from ase.optimize.optimize import DEFAULT_MAX_STEPS
+
+
+def relax_batch(
+    calculator, structures, *, batch_size, fmax=0.05, steps=200, relax_cell=False
+):
+    """Relax independent structures with ASE FIRE and refill finished batch slots.
+
+    Returns copies in input order with final single-point results. Each structure
+    has its own velocities, time step and optional Frechet cell filter.
+    """
+    if batch_size < 1 or steps < 0 or fmax <= 0:
+        raise ValueError(
+            "Expected positive batch_size and fmax, and nonnegative steps."
+        )
+    required = {"energy", "forces"}
+    if relax_cell:
+        required.add("stress")
+    if not required.issubset(calculator.target_property):
+        raise ValueError(f"Batch relaxation requires {sorted(required)}.")
+    pending = iter(structures)
+    results, active = [], []
+    while True:
+        while len(active) < batch_size:
+            source = next(pending, None)
+            if source is None:
+                break
+            atoms = source.copy()
+            if relax_cell and not atoms.pbc.all():
+                raise ValueError("Cell relaxation requires fully periodic structures.")
+            target = FrechetCellFilter(atoms) if relax_cell else atoms
+            optimizer = FIRE(target, logfile=None)
+            optimizer.fmax = fmax
+            active.append((atoms, optimizer))
+            results.append(atoms)
+        if not active:
+            return results
+        snapshots = calculator.calculate_batch(atoms for atoms, _ in active)
+        remaining = []
+        for (atoms, optimizer), snapshot in zip(active, snapshots, strict=True):
+            atoms.calc = SinglePointCalculator(atoms, **snapshot)
+            if optimizer.nsteps == steps or optimizer.converged():
+                optimizer.close()
+                continue
+            optimizer.step()
+            optimizer.nsteps += 1
+            remaining.append((atoms, optimizer))
+        active = remaining
 
 
 def _clip_rows(values: np.ndarray, maximum: Optional[float]) -> None:

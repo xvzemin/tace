@@ -3,43 +3,55 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-import copy
 import logging
 import warnings
 from pathlib import Path
 
 import hydra
-import yaml
+import torch
 from omegaconf import DictConfig, OmegaConf
 
-from tace.dataset.dataloader import build_atomsList, compute_statistics
-from tace.dataset.datamodule import build_datamodule
+from tace import load_tace
+from tace.checkpoint.io import create_model, resolve_model_class
 from tace.dataset.quantity import (
-    KEYS,
-    KeySpecification,
     get_embedding_property,
     get_target_property,
-    update_keyspec_from_kwargs,
 )
-from tace.dataset.statistics import missing_model_statistics
-from tace.lightning.lit_model import finetune, load_tace
-from tace.lightning.torch_model import create_model
-from tace.lightning.trainer import train
-from tace.utils.env import set_env
-from tace.utils.hydra_resolver import register_resolvers
+from tace.dataset.statistics import (
+    compute_statistics,
+    load_statistics,
+    prepare_atomic_energies,
+    resolve_atomic_references,
+)
+from tace.lightning.datamodule import build_datamodule
+from tace.lightning.trainer import check_training_entry, train
+from tace.training.finetune import finetune, resolve_finetune
+from tace.utils.cfg import deep_convert, save_full_cfg, training_cli
+from tace.utils.env import set_env, set_global_seed
 from tace.utils.logger import set_logger
-from tace.utils.utils import (
-    deep_convert,
-    save_full_cfg,
-    set_global_seed,
+from tace.utils.precision import (
+    configure_model_precision,
     set_precision,
+    torch_default_dtype,
 )
-
-register_resolvers()
 
 
 def initialize(cfg):
     cfg = deep_convert(cfg)
+    if cfg.get("resume_from_model") and cfg.get("finetune_from_model"):
+        raise ValueError("Choose either resume_from_model or finetune_from_model")
+    for key in ("resume_from_model", "finetune_from_model"):
+        if cfg.get(key):
+            path = Path(hydra.utils.to_absolute_path(str(Path(cfg[key]).expanduser())))
+            if key == "resume_from_model" or path.is_file():
+                cfg[key] = str(path)
+    if cfg.get("finetune_from_model"):
+        config = cfg.get("finetune")
+        if isinstance(config, str):
+            config = hydra.utils.to_absolute_path(config)
+        cfg["finetune"] = resolve_finetune(config)
+    elif cfg.get("finetune") and not cfg.get("resume_from_model"):
+        raise ValueError("finetune requires finetune_from_model.")
     set_logger(cfg["misc"].get("log_level", "info"))
     if cfg["misc"].get("ignore_warning", True):
         try:
@@ -49,10 +61,25 @@ def initialize(cfg):
             )
         except Exception:
             pass
-    save_full_cfg(cfg)
     set_env(cfg)
+    trainer = cfg.setdefault("trainer", {})
+    accelerator = trainer.get("accelerator", "auto")
+    cuda = accelerator in ("auto", "cuda", "gpu") and torch.cuda.is_available()
+    if accelerator == "auto" and not cuda:
+        trainer["accelerator"] = "cpu"
+    if cfg["misc"].get("device", "auto") == "auto":
+        cfg["misc"]["device"] = "cuda" if cuda else "cpu"
+    logging.debug("Data preparation device: %s", cfg["misc"]["device"])
     set_global_seed(cfg)
     set_precision(cfg)
+    config = cfg["model"]["config"]
+    _, is_tace_model = resolve_model_class(config)
+    if is_tace_model:
+        from tace.models.spherical.default import recursive_update
+
+        cfg["model"]["config"] = recursive_update(config, fill_defaults=False)
+        resolve_atomic_references(cfg["model"]["config"])
+    save_full_cfg(cfg)
     return cfg
 
 
@@ -69,113 +96,52 @@ def build(cfg: DictConfig):
     )
     target_property = get_target_property(cfg)
     embedding_property = get_embedding_property(cfg)
-    userKeys = copy.deepcopy(KEYS)
-    userKeys.update(cfg["dataset"].get("keys", {}))
-    keyspec = KeySpecification()
-    update_keyspec_from_kwargs(keyspec, userKeys)
-    fidelity = cfg["model"]["config"]["fidelity"]
 
-    # train from scratch, calculate statistics
+    # Resolve the effective element table before selecting normalization statistics.
     statistics = None
-    threeAtomsList = None
     datamodule = None
     if not (cfg.get("finetune_from_model", None) or cfg.get("resume_from_model", None)):
-        statistics_yaml = [
-            Path(".") / f"statistics_{idx}.yaml" for idx in range(len(fidelity))
-        ]
-        if all(yaml_file.exists() for yaml_file in statistics_yaml):
-            statistics = []
-            for yaml_file in statistics_yaml:
-                with open(yaml_file, "r") as f:
-                    statistics_data = yaml.safe_load(f)
-                    statistics.append(statistics_data)
-            missing_statistics = missing_model_statistics(
-                statistics,
-                cfg["model"]["config"],
-                target_property,
-                embedding_property,
-            )
-            if missing_statistics:
-                logging.info(
-                    "Cached statistics are missing %s; recomputing statistics",
-                    ", ".join(sorted(missing_statistics)),
-                )
-                statistics = None
-            else:
-                for idx, yaml_file in enumerate(statistics_yaml):
-                    logging.info(
-                        "Using '%s' for fidelity %s",
-                        yaml_file,
-                        fidelity[idx]["name"],
-                    )
-                atomic_numbers = statistics[0]["atomic_numbers"]
-        if statistics is None:
-            logging.info("Computing statistics information from scratch")
-            element, threeAtomsList, atomic_energies = build_atomsList(
-                cfg, target_property, embedding_property, keyspec
-            )
-            atomic_numbers = element.zs
-            datamodule = build_datamodule(
-                cfg,
-                atomic_numbers,
-                target_property,
-                embedding_property,
-                keyspec,
-                threeAtomsList,
-            )
-            datamodule.setup("fit")
+        datamodule = build_datamodule(cfg, None, target_property, embedding_property)
+        datamodule.setup("fit")
+        statistics = load_statistics(datamodule)
+        if not statistics or len(statistics) < len(cfg["model"]["config"]["fidelity"]):
+            logging.info("Computing statistics for the remaining training heads")
+            element, atomic_energies = prepare_atomic_energies(cfg, datamodule)
             statistics = compute_statistics(
-                cfg,
-                target_property,
-                embedding_property,
-                keyspec,
-                element,
-                threeAtomsList,
-                fidelity,
-                atomic_energies,
-                dataloader_train=datamodule.statistics_dataloader(),
+                cfg, datamodule, element, atomic_energies, statistics or ()
             )
-    # finetune or reusme, statistics is no need to recalculate
     if cfg.get("finetune_from_model", None):
         model = finetune(cfg)
         statistics = model.readout_fn.statistics
         atomic_numbers = statistics[0]["atomic_numbers"]
         _restore_loaded_model_config(cfg, model)
-        finetune_cfg = cfg.get("finetune", {})
-        if finetune_cfg:
-            logging.info("Using finetune_config from your main train config.")
-        else:
-            yaml_path = Path("finetune_config.yaml")
-            if yaml_path.exists():
-                logging.info(f"Using finetune_config from {yaml_path}.")
-                try:
-                    finetune_cfg = yaml.safe_load(yaml_path.read_text())
-                except Exception as e:
-                    logging.error(f"Failed to read {yaml_path}: {e}")
-            else:
-                logging.warning(
-                    f"{yaml_path} not found, skipping lora and parameter freezing."
-                )
-        cfg["finetune"] = finetune_cfg
     elif cfg.get("resume_from_model", None):
         model = load_tace(
             cfg["resume_from_model"],
             device="cpu",
             strict=True,
-            use_ema=True,
-            dtype=cfg["trainer"]["precision"],
+            use_ema=False,
+            execution="eager",
+            dtype=cfg["dtype"]["model"],
         )
         statistics = model.readout_fn.statistics
         atomic_numbers = statistics[0]["atomic_numbers"]
         _restore_loaded_model_config(cfg, model)
-        cfg["finetune"] = cfg.get("finetune", {})
+        restored = getattr(model, "finetune_config", None)
+        if cfg.get("finetune") and resolve_finetune(cfg["finetune"]) != restored:
+            raise ValueError(
+                "Resume must use the fine-tuning plan saved in the checkpoint."
+            )
+        cfg["finetune"] = restored
     else:  # From scratch
-        model = create_model(
-            cfg["model"]["config"],
-            statistics,
-            target_property,
-            embedding_property,
-        )
+        with torch_default_dtype(getattr(torch, cfg["dtype"]["model"])):
+            model = create_model(
+                cfg["model"]["config"],
+                statistics,
+                target_property,
+                embedding_property,
+            )
+    configure_model_precision(model, getattr(torch, cfg["dtype"]["model"]))
 
     if datamodule is None:
         datamodule = build_datamodule(
@@ -183,24 +149,23 @@ def build(cfg: DictConfig):
             atomic_numbers,
             target_property,
             embedding_property,
-            keyspec,
-            threeAtomsList,
         )
+        datamodule.setup("fit")
     return cfg, statistics, target_property, embedding_property, model, datamodule
 
 
-@hydra.main(version_base="1.3", config_path=str(Path.cwd()), config_name="tace")
+@training_cli
 def main(cfg: DictConfig):
+    check_training_entry(cfg)
     cfg, statistics, target_property, embedding_property, model, datamodule = build(cfg)
-    train_arguments = {
-        "cfg": cfg,
-        "statistics": statistics,
-        "target_property": target_property,
-        "embedding_property": embedding_property,
-        "model": model,
-        "datamodule": datamodule,
-    }
-    train(**train_arguments)
+    train(
+        cfg=cfg,
+        statistics=statistics,
+        model=model,
+        datamodule=datamodule,
+        target_property=target_property,
+        embedding_property=embedding_property,
+    )
 
 
 if __name__ == "__main__":

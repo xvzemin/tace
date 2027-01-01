@@ -3,82 +3,54 @@
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 <!-- [![Matbench Discovery](https://img.shields.io/badge/Matbench%20Discovery-SOTA-brightgreen?style=for-the-badge)](https://matbench-discovery.materialsproject.org/) -->
 
-# Tensor Atomic/Edge Cluster Expansion (TACE/TECE)
+# <img src="figures/logo.svg" width="60" alt=""> Tensor Atomic/Edge Cluster Expansion 
+
 
 TACE is designed with physical priors and strong inductive biases to enhance extrapolation capability. 
 It performs Atomic Cluster Expansion and Edge Cluster Expansion based on spherical tensors 
 or irreducible Cartesian tensors, with an optional attention architecture.
 
-## O(3) Cartesian Architecture
-
-<img src="fig/cartesian_arch.png" width="100%" align="center">
-
-```math
-(A\otimes_k^\delta B)_{\boldsymbol i\boldsymbol j}
-=\frac{1}{\sqrt{3^k}}\sum_{\boldsymbol a}
-A_{\boldsymbol i\boldsymbol a}B_{\boldsymbol a\boldsymbol j},
-\qquad l_3=l_1+l_2-2k,
-````
-
-```math
-(A\otimes_k^\epsilon B)_{\boldsymbol i w\boldsymbol j}
-=\frac{1}{\sqrt{2}}\frac{1}{\sqrt{3^k}}\sum_{\boldsymbol a,u,v}
-A_{\boldsymbol i u\boldsymbol a}\epsilon_{wuv}
-B_{\boldsymbol a v\boldsymbol j},
-\qquad l_3=l_1+l_2-2k-1.
-````
-
-## Time-reversal O(3) Spherical/O(2)/Magnetic Architecture
-
-The SO(2) implementation in TACE will be gradually replaced by an O(2) formulation 
-to ensure complete parity support for O(3). Backward compatibility will be maintained for the SO(2) implementation, 
-while backward compatibility for the O(2) implementation is not currently guaranteed.
-
-<img src="fig/o2.svg" width="100%" align="center">
-
-```math
-\left.(l,p,t)_{O(3)\times\mathbb Z_2^{\mathcal T}}
-\right\downarrow_{O(2)\times\mathbb Z_2^{\mathcal T}}
-=
-\underbrace{\bigl(0,p(-1)^l,t\bigr)}_{\text{1D},\,m=0}
-\oplus
-\underbrace{\bigoplus_{m=1}^{l}(m,0,t)}_{\text{2D},\,m>0}.
-````
+![TACE and TECE architecture with spherical and Cartesian O(3) and O(2) representations and time reversal](figures/arch.svg)
 
 ## Documentation
 
-[TACE DOCS](https://tace.readthedocs.io/en/latest/index.html)
+[Documentation](https://tace.readthedocs.io)
 
-## Foundation Model
+[Installation](docs/source/installation/index.rst)
 
-[HUGGING FACE](https://huggingface.co/xvzemin/tace-foundations/tree/main)
+[Prediction with ASE](docs/source/tutorials/deployment/ase.rst)
 
-[FOUNDATION MODEL DOCS](https://tace.readthedocs.io/en/latest/guide/foundation.html)
+[Training and datasets](docs/source/tutorials/training/index.rst)
 
-## Install, Train and Tutorial
+[Conversion between spherical and Cartesian spaces](docs/source/tutorials/training/conversion.rst)
 
-The docs contain a complete tutorial. 
+[Configuration reference](docs/source/tutorials/configuration/index.rst)
 
-We also provide complete input files and example scripts for training, ASE,
-TorchSim, LAMMPS, and other workflows in the
-[TACE examples](https://github.com/xvzemin/tace/tree/main/example).
+## Foundation models
+
+Start with `TACE-OAM-L` for the [ASE example](docs/source/tutorials/deployment/ase.rst).
+The [model guide](docs/source/tutorials/foundation.rst) lists the six published
+[checkpoints](https://huggingface.co/xvzemin/tace-foundations/tree/main) for
+TACE-7M, TACE-L and TECE-RRA.
+
+## Install and train
+
+Use Python 3.12 or 3.13. Linux supports the full workflow. Windows and
+Apple silicon macOS support basic PyTorch inference. See the
+[installation guide](docs/source/installation/index.rst) for device requirements.
 
 ```bash
-# Minimal install and training example
 git clone https://github.com/xvzemin/tace
 cd tace
-pip install . # or pip install tace
-cd example/train
+pip install .
+python examples/data/download_hae25.py
+cd examples/train/TACE
 tace-train -cn tace.yaml
 ```
 
 ## Fine-tuning
 
-- ✅ Full-parameter.
-
-- ✅ Freeze-parameter.
-
-- ✅ LoRA.
+See [FullFT, FreezeFT, LoRAFT and DoRAFT](docs/source/tutorials/training/fine_tuning.rst).
 
 ## Overview
 
@@ -86,7 +58,7 @@ Currently, the officially supported properties include:
 
 - Energy
 - Forces (conservative | direct)
-- Hessian (conservative, predict only)
+- Hessian (energy derivatives for prediction | [direct](docs/source/tutorials/extensions/hip_tace.rst) for training and prediction)
 - Stress (conservative | direct)
 - Virials (conservative | direct)
 - Charges (lagrangian or uniform_distribution)
@@ -102,10 +74,10 @@ Currently, the officially supported properties include:
 
 ## Plugins
 
-TACE currently supports the following plugin:
+TACE currently supports the following plugins:
 
 - **mTACE**    (Magnetic, with and without Spin-Orbit Coupling)
-- **TACE-LES** (Latent Ewald Summation)
+- **HIP-TACE** (Hessian Interatomic Potential)
 
 ## Interfaces
 
@@ -115,12 +87,9 @@ TACE currently supports the following plugin:
 
 - ✅ Supports integration with [TorchSim](https://torchsim.github.io/torch-sim/).
 
-- ✅ Supports integration with [NVIDIA NValCHEMI](https://github.com/NVIDIA/nvalchemi-toolkit).
+- ✅ Supports integration with [NVIDIA ALCHEMI Toolkit](https://github.com/NVIDIA/nvalchemi-toolkit).
 
 - ✅ Supports integration with [OpenMM-ML](https://github.com/openmm/openmm-ml) (OpenMM-ML -> ASE -> TACE).
-
-- ✅ Supports integration with [USPEX](https://uspex-team.org/)
-  (USPEX -> LAMMPS-ML-IAP -> TACE) (Python=3.9).
 
 ## Contact
 
@@ -136,17 +105,19 @@ For bugs or feature requests, please use the
   </tr>
   <tr>
     <td align="center">
-      <img src="fig/qq.jpg" alt="TACE QQ QR code" width="260">
+      <img src="figures/qq.jpg" alt="TACE QQ QR code" width="260">
     </td>
     <td align="center">
-      <img src="fig/discord.jpg" alt="TACE Discord QR code" width="260">
+      <img src="figures/discord.jpg" alt="TACE Discord QR code" width="260">
     </td>
   </tr>
 </table> -->
 
 ## Citing
 
-If you use TACE, please cite our papers:
+See the [citation guide](docs/source/tutorials/reference/citation.rst) for the papers to cite.
+
+If you use TACE/TECE, please cite our papers:
 
 ```bibtex
 @misc{xu2026spectralspatialtensoratomiccluster,
@@ -190,23 +161,25 @@ If you use cartnn, Cartesian-3j, cMACE, cNequIP, cAllegro, please cite our paper
 @inproceedings{xu2026a,
   title={A Cartesian-3j Framework for Machine Learning Interatomic Potentials},
   author={Zemin Xu and Chenyu Wu and Wenbo Xie and Peijun Hu},
-  booktitle={Forty-third International Conference on Machine Learning},
+  booktitle={Proceedings of the 43rd International Conference on Machine Learning},
+  series={Proceedings of Machine Learning Research},
+  volume={306},
+  pages={142308--142323},
   year={2026},
-  url={https://openreview.net/forum?id=9ZWK6gneWq}
+  url={https://proceedings.mlr.press/v306/xu26br.html}
 }
 ```
 
 ## Development
 
-Install the development tools and run the same formatting and lint checks used by
-pre-commit:
+Run both test suites from the repository root:
 
 ```bash
-pip install -e ".[dev]"
-ruff check --fix tace
-ruff format tace
-ruff check tace
-ruff format --check tace
+pip install -e ".[dev,spb,torchsim]"
+ruff check .
+ruff format --check .
+pytest tests -q
+pytest equivariantx/tests -q
 ```
 
 ## License
