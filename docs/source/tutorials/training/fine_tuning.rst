@@ -68,4 +68,4 @@ Merge adapters into the weights for deployment:
 
    tace-finetune -m checkpoints_epoch/last.ckpt --merge -o merged.pt
 
-Keep the original :doc:`checkpoint <checkpoints>` to resume training.
+Keep the original checkpoint to :ref:`resume training <resume-training>`.

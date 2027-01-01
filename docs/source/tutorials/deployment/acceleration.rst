@@ -6,6 +6,33 @@ Acceleration
 
 .. tip::
 
+   Choose the inference engine that best fits your workflow.
+
+.. only:: html
+
+   .. container:: tace-route-map
+
+      .. image:: /_static/inference.svg
+         :class: inference dark-light
+         :alt: Inference. ASE is the first choice for non-batched workflows.
+               TorchSim automatically sizes batches with one worker per GPU.
+               LAMMPS splits one MD simulation across GPUs. NVIDIA ALCHEMI
+               Toolkit supports multi-GPU batch and long-range
+               electrostatics. OpenMM supports full ML and hybrid ML/MM
+               simulations via OpenMM-ML.
+
+.. only:: not html
+
+   **Inference**
+
+   * **ASE:** First choice for non-batched workflows.
+   * **TorchSim:** Automatic batch sizing with one worker per GPU.
+   * **LAMMPS:** Multi-GPU MD with MPI.
+   * **NVIDIA ALCHEMI Toolkit:** Multi-GPU batch and long-range electrostatics.
+   * **OpenMM:** Full ML or hybrid ML/MM simulations via OpenMM-ML.
+
+.. tip::
+
    Start with the defaults. EquivariantX (EQX) accelerates individual
    operations. ``TACE_EXECUTION=auto`` chooses how to run the model.
 

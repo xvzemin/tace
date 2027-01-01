@@ -18,7 +18,7 @@ change. Both representations must support the same coupling paths.
 
 The result is an independent model. To convert your own model, replace
 ``"TACE-OAM-L"`` with a ``.pt`` or ``.ckpt`` path. Convert before
-:doc:`compiling for inference <checkpoints>`.
+:ref:`compiling for inference <tace-export-tutorial>`.
 
 ``tace-convert-cgtp`` changes the convolution implementation, not the
 representation space.

@@ -104,6 +104,7 @@ wandb = ["wandb"]
 dev = [
     "pytest",
     "ruff>=0.16,<0.17",
+    "sphinx-autobuild",
     # Keep in sync with docs/requirements.txt.
     "sphinx",
     "sphinx-copybutton",
