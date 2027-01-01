@@ -38,7 +38,12 @@ def num_params(model) -> int:
 
 def log_parameters(model) -> None:
     """Log trainable parameter counts for the model and each parameter tensor."""
-    logging.info("Trainable parameters: %s", f"{num_params(model):,}")
+    if hasattr(model, "finetune_config"):
+        from tace.training.finetune import finetune_summary
+
+        logging.info("Fine-tuning parameters:\n%s", finetune_summary(model))
+    else:
+        logging.info("Trainable parameters: %s", f"{num_params(model):,}")
     if not logging.getLogger().isEnabledFor(logging.DEBUG):
         return
     for name, param in model.named_parameters():

@@ -147,6 +147,7 @@ Optional installation
       * :ref:`DFT-D3 <install-d3>`
       * :ref:`Vesin neighbor lists <install-vesin>`
       * :ref:`Weights & Biases <install-tracking>`
+      * :ref:`TensorBoard <install-tensorboard>`
       * :ref:`Developer tools <install-dev>`
       * :ref:`build-docs`
 
@@ -324,14 +325,25 @@ TACE includes ``matscipy`` for CPU neighbor lists. To use
 .. pip-install:: nl
 
 .. _install-tracking:
+.. _experiment-tracking:
 
-Experiment tracking
-^^^^^^^^^^^^^^^^^^^
+Weights & Biases
+^^^^^^^^^^^^^^^^
 
 To track runs with `Weights & Biases <https://docs.wandb.ai/>`__, install
-the optional logger and select it in the :ref:`logger configuration <config-logger>`.
+the optional package and :ref:`configure the logger <config-logger>`.
 
 .. pip-install:: wandb
+
+.. _install-tensorboard:
+
+TensorBoard
+^^^^^^^^^^^
+
+To visualize training metrics locally, install the optional TensorBoard
+package and :ref:`configure the logger <config-logger>`.
+
+.. pip-install:: tensorboard
 
 .. _build-docs:
 

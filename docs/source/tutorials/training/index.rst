@@ -138,7 +138,6 @@ and run ``tace-train -cn tace.yaml`` again:
 
    resume_from_model: checkpoints_epoch/last.ckpt
    finetune_from_model: null
-   finetune: null
 
 To start a new run from existing weights, see :doc:`fine_tuning`.
 
@@ -245,6 +244,7 @@ Load ``model.pt`` in the :doc:`ASE calculator <../deployment/ase>`:
    print(atoms.get_potential_energy())
 
 .. toctree::
+   :hidden:
    :maxdepth: 1
 
    ../configuration/index

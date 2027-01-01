@@ -101,6 +101,8 @@ matpes = ["pyarrow"]
 
 wandb = ["wandb"]
 
+tensorboard = ["tensorboard"]
+
 dev = [
     "pytest",
     "ruff>=0.16,<0.17",

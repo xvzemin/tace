@@ -54,20 +54,23 @@ class FreezeFT:
 
 
 METHODS = {"full": FullFT, "freeze": FreezeFT, "lora": LoRAFT, "dora": DoRAFT}
+FINETUNE_CONFIG = Path("finetune_config.yaml")
 
-DEFAULT_FINETUNE = {
-    "rules": [
-        {"target": "interaction", "type": "lora", "rank": 4, "alpha": 8},
-        {"target": "product", "type": "dora", "rank": 8, "alpha": 16},
-        {"target": "readout", "type": "full"},
-    ]
-}
+DEFAULT_FINETUNE = {"rules": [{"target": "*", "type": "full"}]}
 
 LAYER_TARGETS = {
     "interaction": "interactions",
     "product": "products",
     "edge_update": "edge_updates",
 }
+
+
+def load_finetune_config(directory=Path(".")):
+    """Read the training directory's plan, or fine-tune the full model."""
+    path = directory / FINETUNE_CONFIG
+    if path.exists():
+        return resolve_finetune(path), str(path)
+    return resolve_finetune(None), "FullFT (default)"
 
 
 def resolve_finetune(config):
@@ -125,6 +128,33 @@ def targets(model, target, layers):
                 yield name, module
 
 
+def finetune_summary(model):
+    """Show the active rules and trainable counts relative to the base weights."""
+
+    def counts(module):
+        trained = base = 0
+        for name, param in module.named_parameters():
+            if param.requires_grad:
+                trained += param.numel()
+            if "ft_adapters" not in name.split("."):
+                base += param.numel()
+        return trained, base
+
+    lines = [
+        yaml.safe_dump(model.finetune_config, sort_keys=False).rstrip(),
+        f"{'Module':42} {'Trainable':>14} {'Base':>14}",
+    ]
+    for target in ("node_embedding", "edge_embedding", *LAYER_TARGETS, "readout"):
+        for name, layer in targets(model, target, None):
+            trained, base = counts(layer)
+            lines.append(f"{name:42} {trained:14,d} {base:14,d}")
+    trained, base = counts(model)
+    lines.append(
+        f"Trainable parameters: {trained:,} / {base:,} base ({trained / base:.2%})"
+    )
+    return "\n".join(lines)
+
+
 def adapter_options(rule):
     rank = rule.get("rank", 4)
     alpha = rule.get("alpha", rank)
@@ -149,7 +179,7 @@ def build_finetune_plan(model, config=None):
     model : torch.nn.Module
         Eager model with its original parameter storage.
     config : dict or path, optional
-        Method or target rules. Defaults to mixed fine-tuning.
+        Method or target rules. Defaults to full fine-tuning.
 
     Returns
     -------

@@ -44,26 +44,43 @@ Use ``misc`` for the experiment name, seeds and
 Logger
 ------
 
-Set ``logger._target_`` to a `Lightning logger <https://lightning.ai/docs/pytorch/stable/extensions/logging.html>`__
-or use a list for multiple loggers. Track ``train/loss_step``,
-``train/loss_epoch`` and ``val/loss`` alongside the :ref:`metrics <config-metric>`.
+Track ``train/loss_step``, ``train/loss_epoch`` and ``val/loss`` alongside
+the :ref:`validation metrics <config-metric>`.
 
-.. dropdown:: TensorBoard and Weights & Biases
+.. tab-set::
 
-   Install TensorBoard and :ref:`Weights & Biases <install-tracking>`.
-   In offline mode W&B stores the run locally. Use ``trainer/global_step``
-   as its step axis.
+   .. tab-item:: Lightning
 
-   .. code-block:: yaml
+      Omit ``logger``. Lightning writes logs to ``lightning_logs/`` using
+      TensorBoard if available, or CSV otherwise. No extra installation is required.
 
-      logger:
-        - _target_: lightning.pytorch.loggers.TensorBoardLogger
-          save_dir: logs
-          name: tace
-        - _target_: lightning.pytorch.loggers.WandbLogger
-          project: tace
-          save_dir: logs
-          log_model: false
+   .. tab-item:: W&B
+
+      Install :ref:`Weights & Biases <install-tracking>`. The example uses
+      ``WANDB_MODE: offline`` to keep runs local.
+
+      .. code-block:: yaml
+
+         logger:
+           _target_: lightning.pytorch.loggers.WandbLogger
+           project: ${misc.project_name}
+           save_dir: wandb_logs
+           log_model: false
+
+   .. tab-item:: TensorBoard
+
+      Install :ref:`TensorBoard <install-tensorboard>` and choose a log directory:
+
+      .. code-block:: yaml
+
+         logger:
+           _target_: lightning.pytorch.loggers.TensorBoardLogger
+           save_dir: tb_logs
+           name: ${misc.project_name}
+
+      .. code-block:: bash
+
+         tensorboard --logdir tb_logs
 
 .. _config-callbacks:
 
@@ -85,6 +102,4 @@ Resume training
 ---------------
 
 :ref:`Resume from a full checkpoint <resume-training>` to restore training
-and sampler state. For the same batch order, keep the data, sampling settings
-and device count unchanged. Use ``limit_train_batches: 1.0`` and
-``overfit_batches: 0``.
+and sampler state.

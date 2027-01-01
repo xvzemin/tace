@@ -63,6 +63,7 @@ Documentation
          * :ref:`DFT-D3 <install-d3>`
          * :ref:`Vesin neighbor lists <install-vesin>`
          * :ref:`Weights & Biases <install-tracking>`
+         * :ref:`TensorBoard <install-tensorboard>`
          * :ref:`Developer tools <install-dev>`
          * :ref:`build-docs`
 

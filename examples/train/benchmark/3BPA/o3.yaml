@@ -42,8 +42,8 @@ scheduler:
   factor: 0.8
   patience: 50
 
-# Replace the inherited E/F/S composite because this benchmark trains E/F only.
-synth_metric: "${oc.create:{monitor_metric_name: val/forces_rmse}}"
+synth_metric:
+  monitor_metric_name: val/forces_rmse
 
 loss:
   terms:

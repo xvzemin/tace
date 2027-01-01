@@ -8,9 +8,8 @@ defaults:
 resume_from_model: null
 
 # Local .pt or .ckpt file, or a model name such as TACE-OAM-L.
+# Full fine-tuning by default. Put custom rules in finetune_config.yaml beside this file.
 finetune_from_model: null
-
-finetune: null # fine-tuning plan or YAML path; requires finetune_from_model
 
 misc:
   project_name: Example
@@ -20,7 +19,8 @@ misc:
   env: # https://tace.readthedocs.io/en/latest/tutorials/reference/environment_variables.html
     WANDB_MODE: offline
 
-# Optional Weights & Biases logger.
+# Omit logger for Lightning defaults or uncomment one of the optional loggers below.
+# Weights & Biases
 # logger:
 #   _target_: lightning.pytorch.loggers.WandbLogger
 #   project: ${misc.project_name}
@@ -30,6 +30,12 @@ misc:
 #   # tags: ["baseline", "v0.0.1"]
 #   # group: "experiments"
 #   save_dir: wandb_logs
+
+# TensorBoard
+# logger:
+#   _target_: lightning.pytorch.loggers.TensorBoardLogger
+#   save_dir: tb_logs
+#   name: ${misc.project_name}
 
 trainer:
   # Graph construction and statistics follow the training devices.
@@ -252,8 +258,8 @@ scheduler:
   #   frequency: 1
 
 synth_metric:
-  # Relative weights of the labelled validation metrics. This score is not the training loss.
-  monitor_metric_name: val/synth_metric # shared by callbacks and the scheduler
+  monitor_metric_name: val/synth_metric # set to val_loss to monitor val/loss directly
+  # The weights below apply only to val/synth_metric.
   # MAE
   val/energy_mae: 1.0
   val/energy_per_atom_mae: 5.0

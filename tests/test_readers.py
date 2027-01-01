@@ -275,7 +275,10 @@ def test_omol_isolated_reference_states(tmp_path):
     assert batch.energy.tolist() == [refs[z] for z in batch.atomic_numbers.tolist()]
 
 
-def test_isolated_errors_are_separate_from_validation(tmp_path):
+@pytest.mark.parametrize(
+    "monitor", ["val/synth_metric", "val_loss", "val/loss", "val/energy_mae"]
+)
+def test_isolated_errors_are_separate_from_validation(tmp_path, monitor):
     from lightning.pytorch import Trainer
 
     from tace.lightning.model import LightningWrapperModel
@@ -305,7 +308,7 @@ def test_isolated_errors_are_separate_from_validation(tmp_path):
             "_target_": "tace.training.loss.WeightedSumLoss",
             "terms": [{"type": "mae_energy"}],
         },
-        "synth_metric": {"val/energy_mae": 1.0},
+        "synth_metric": {"monitor_metric_name": monitor, "val/energy_mae": 1.0},
     }
     trainer = Trainer(
         accelerator="cpu",
@@ -321,7 +324,12 @@ def test_isolated_errors_are_separate_from_validation(tmp_path):
     assert metrics["val/HHe.isolated/energy_mae"] == 2000
     assert metrics["val/HHe.isolated/energy_rmse"] == pytest.approx(math.sqrt(5) * 1000)
     assert metrics["val/energy_mae"] == metrics["val/pairs/energy_mae"] == 4000
-    assert metrics["val/loss"] == metrics["val/synth_metric"] == 4
+    assert metrics["val/loss"] == 4
+    assert ("val/synth_metric" in metrics) == (monitor == "val/synth_metric")
+    assert trainer.callback_metrics[monitor] == (
+        4000 if monitor == "val/energy_mae" else 4
+    )
+    assert "val_loss" not in trainer.logged_metrics
 
 
 def test_archive_prefetch_cleanup(tmp_path):

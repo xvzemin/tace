@@ -194,18 +194,8 @@ def l2mae_born_effective_charges(pred, label, element_weights=None):
 
 
 @register_loss
-def l2mae_final_collinear_magmoms(pred, label, element_weights=None):
-    return l2mae(pred, label, "final_collinear_magmoms", element_weights)
-
-
-@register_loss
 def l2mae_abs_final_collinear_magmoms(pred, label, element_weights=None):
     return l2mae(pred, label, "abs_final_collinear_magmoms", element_weights)
-
-
-@register_loss
-def l2mae_final_noncollinear_magmoms(pred, label, element_weights=None):
-    return l2mae(pred, label, "final_noncollinear_magmoms", element_weights)
 
 
 @register_loss
@@ -216,23 +206,3 @@ def l2mae_collinear_magnetic_forces(pred, label, element_weights=None):
 @register_loss
 def l2mae_noncollinear_magnetic_forces(pred, label, element_weights=None):
     return l2mae(pred, label, "noncollinear_magnetic_forces", element_weights)
-
-
-@register_loss
-def l2mae_total_collinear_magmom(pred, label):
-    return l2mae(pred, label, "total_collinear_magmom")
-
-
-@register_loss
-def l2mae_per_atom_total_collinear_magmom(pred, label):
-    return l2mae(pred, label, "total_collinear_magmom", per_atom=True)
-
-
-@register_loss
-def l2mae_total_noncollinear_magmom(pred, label):
-    return l2mae(pred, label, "total_noncollinear_magmom")
-
-
-@register_loss
-def l2mae_per_atom_total_noncollinear_magmom(pred, label):
-    return l2mae(pred, label, "total_noncollinear_magmom", per_atom=True)

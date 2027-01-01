@@ -103,17 +103,10 @@ class LightningWrapperModel(L.LightningModule):
                     else None,
                 ),
             )
-        synth_metric = cfg.get("synth_metric", None)
-        if synth_metric:
-            total = sum(
-                [v for k, v in synth_metric.items() if k != "monitor_metric_name"]
-            )
-            if total:
-                synth_metric = {
-                    k: (v / total if k != "monitor_metric_name" else v)
-                    for k, v in synth_metric.items()
-                }
-        self.synth_metric = synth_metric
+        self.metric_weights = dict(cfg.get("synth_metric") or {})
+        self.monitor_metric_name = self.metric_weights.pop(
+            "monitor_metric_name", "val/synth_metric" if self.metric_weights else None
+        )
 
     def prediction_inputs(self, batch, stage):
         data = self.model.prepare_property_data(batch)
@@ -288,31 +281,35 @@ class LightningWrapperModel(L.LightningModule):
                 sync_dist=self.sync_dist,
             )
 
-        if prefix == "val":
-            if self.synth_metric is not None:
-                weights = {
-                    k: v
-                    for k, v in self.synth_metric.items()
-                    if k != "monitor_metric_name"
-                }
-                for key in self.val_metrics.keys:
-                    for reduction in ("mae", "rmse"):
-                        name = f"val/{key}_{reduction}"
-                        if name not in metrics:
-                            weights.pop(name, None)
-                total = sum(weights.values())
-                if not total:
-                    raise ValueError("No labeled validation targets for synth_metric")
-                weights = {k: v / total for k, v in weights.items()}
-                synth_metric = sum(metrics[k] * v * 0.001 for k, v in weights.items())
-                self.log(
-                    f"{prefix}/synth_metric",
-                    synth_metric,
-                    sync_dist=self.sync_dist,
-                    reduce_fx="mean",
-                    on_epoch=True,
-                    add_dataloader_idx=True,
-                )
+        if prefix != "val":
+            return
+        if self.monitor_metric_name == "val_loss":
+            # Expose the reduced loss to callbacks without duplicating logger output.
+            self.log(
+                "val_loss",
+                self.trainer.callback_metrics["val/loss"],
+                logger=False,
+                batch_size=1,
+            )
+        elif self.monitor_metric_name == "val/synth_metric":
+            weights = self.metric_weights.copy()
+            for key in self.val_metrics.keys:
+                for reduction in ("mae", "rmse"):
+                    name = f"val/{key}_{reduction}"
+                    if name not in metrics:
+                        weights.pop(name, None)
+            total = sum(weights.values())
+            if not total:
+                raise ValueError("No labeled validation targets for synth_metric")
+            synth_metric = sum(
+                metrics[k] * (v / total) * 0.001 for k, v in weights.items()
+            )
+            self.log(
+                "val/synth_metric",
+                synth_metric,
+                sync_dist=self.sync_dist,
+                on_epoch=True,
+            )
 
     def on_train_epoch_end(self):
         self.log_position(on_step=False)

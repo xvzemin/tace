@@ -21,17 +21,12 @@ dataset:
   valid_dataloader:
     global_batch: 256
 
-synth_metric: null
+synth_metric:
+  monitor_metric_name: val_loss
 
 callbacks:
-  early_stopping:
-    monitor: val/loss
   checkpoint_epoch:
     filename: DirectHessian-{epoch}-{step}
-
-scheduler:
-  extra:
-    monitor: val/loss
 
 loss:
   terms:

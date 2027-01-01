@@ -28,6 +28,7 @@ def test_hea25_training_recipe():
     target = runpy.run_path(str(script))["DATA_DIR"] / "HEA25.extxyz"
     assert Path(cfg.dataset.sources.default.train).expanduser() == target
     assert cfg.model.config.product_basis.type == "nl_cgtp"
+    assert "finetune" not in cfg
 
 
 @pytest.mark.parametrize(

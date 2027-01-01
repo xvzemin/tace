@@ -205,21 +205,9 @@ def huber_born_effective_charges(pred, label, delta=0.01, element_weights=None):
 
 
 @register_loss
-def huber_final_collinear_magmoms(pred, label, delta=0.01, element_weights=None):
-    return huber(pred, label, "final_collinear_magmoms", element_weights, delta=delta)
-
-
-@register_loss
 def huber_abs_final_collinear_magmoms(pred, label, delta=0.01, element_weights=None):
     return huber(
         pred, label, "abs_final_collinear_magmoms", element_weights, delta=delta
-    )
-
-
-@register_loss
-def huber_final_noncollinear_magmoms(pred, label, delta=0.01, element_weights=None):
-    return huber(
-        pred, label, "final_noncollinear_magmoms", element_weights, delta=delta
     )
 
 
@@ -233,23 +221,3 @@ def huber_noncollinear_magnetic_forces(pred, label, delta=0.01, element_weights=
     return huber(
         pred, label, "noncollinear_magnetic_forces", element_weights, delta=delta
     )
-
-
-@register_loss
-def huber_total_collinear_magmom(pred, label, delta=0.01):
-    return huber(pred, label, "total_collinear_magmom", delta=delta)
-
-
-@register_loss
-def huber_per_atom_total_collinear_magmom(pred, label, delta=0.01):
-    return huber(pred, label, "total_collinear_magmom", per_atom=True, delta=delta)
-
-
-@register_loss
-def huber_total_noncollinear_magmom(pred, label, delta=0.01):
-    return huber(pred, label, "total_noncollinear_magmom", delta=delta)
-
-
-@register_loss
-def huber_per_atom_total_noncollinear_magmom(pred, label, delta=0.01):
-    return huber(pred, label, "total_noncollinear_magmom", per_atom=True, delta=delta)

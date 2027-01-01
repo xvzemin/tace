@@ -1910,6 +1910,44 @@ def test_foundation_cli_exports(
     foundation_model[1].assert_called_once()
 
 
+def test_finetune_preview_and_training(foundation_model, monkeypatch, capsys, caplog):
+    from tace.scripts import finetune as cli
+    from tace.training.finetune import finetune, load_finetune_config
+    from tace.utils.logger import log_parameters
+
+    path, _ = foundation_model
+    monkeypatch.chdir(path.parent)
+    args = ["tace-finetune", "-m", str(path)]
+    config = path.parent / "finetune_config.yaml"
+    monkeypatch.setattr(sys, "argv", args)
+    cli.main()
+    preview = capsys.readouterr().out
+    assert "type: full" in preview
+    assert "Trainable parameters:" in preview
+    assert not config.exists()
+
+    monkeypatch.setattr(sys, "argv", [*args, "--type", "lora"])
+    cli.main()
+    assert "type: lora" in config.read_text(encoding="utf-8")
+    assert "Trainable parameters:" not in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", args)
+    config.write_text("type: lora\nrank: 0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="rank must be a positive integer"):
+        cli.main()
+    config.write_text("type: lora\nrank: 1\n", encoding="utf-8")
+    cli.main()
+    preview = capsys.readouterr().out
+    assert "rank: 1" in preview
+    plan, _ = load_finetune_config(path.parent)
+    model = finetune({"finetune_from_model": str(path), "finetune": plan})
+    with caplog.at_level("INFO"):
+        log_parameters(model)
+    report = caplog.messages[-1].split("\n", 1)[1]
+    assert "representation.interactions.0" in report
+    assert "Trainable parameters:" in report
+    assert report in preview
+
+
 def test_mixed_finetune_freeze_and_merge(precision_model, tmp_path):
     from equivariantx.nn import DoRAFT, LoRAFT
     from tace.training.finetune import apply_finetune, merge_finetune
@@ -1982,11 +2020,8 @@ def test_foundation_ase_and_finetune(foundation_model):
     )
     assert model.training
     assert model.get_model_dtype() == torch.float64
-    assert [r["type"] for r in model.finetune_config["rules"]] == [
-        "lora",
-        "dora",
-        "full",
-    ]
+    assert model.finetune_config == {"rules": [{"target": "*", "type": "full"}]}
+    assert not any("ft_adapters" in name for name, _ in model.named_parameters())
     foundation_model[1].assert_called_once()
 
 

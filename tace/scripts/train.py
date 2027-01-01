@@ -9,6 +9,7 @@ from pathlib import Path
 
 import hydra
 import torch
+from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
 from tace import load_tace
@@ -25,7 +26,7 @@ from tace.dataset.statistics import (
 )
 from tace.lightning.datamodule import build_datamodule
 from tace.lightning.trainer import check_training_entry, train
-from tace.training.finetune import finetune, resolve_finetune
+from tace.training.finetune import FINETUNE_CONFIG, finetune, load_finetune_config
 from tace.utils.cfg import deep_convert, save_full_cfg, training_cli
 from tace.utils.env import set_env, set_global_seed, training_devices
 from tace.utils.logger import set_logger
@@ -45,14 +46,18 @@ def initialize(cfg):
             path = Path(hydra.utils.to_absolute_path(str(Path(cfg[key]).expanduser())))
             if key == "resume_from_model" or path.is_file():
                 cfg[key] = str(path)
-    if cfg.get("finetune_from_model"):
-        config = cfg.get("finetune")
-        if isinstance(config, str):
-            config = hydra.utils.to_absolute_path(config)
-        cfg["finetune"] = resolve_finetune(config)
-    elif cfg.get("finetune") and not cfg.get("resume_from_model"):
-        raise ValueError("finetune requires finetune_from_model.")
+    if "finetune" in cfg:
+        raise ValueError(
+            f"Put fine-tuning rules in {FINETUNE_CONFIG}, not in the training YAML."
+        )
     set_logger(cfg["misc"].get("log_level", "info"))
+    cfg["finetune"] = None
+    if cfg.get("finetune_from_model"):
+        directory = Path(hydra.utils.to_absolute_path("."))
+        if HydraConfig.initialized():
+            directory /= Path(HydraConfig.get().job.config_name).parent
+        cfg["finetune"], source = load_finetune_config(directory)
+        logging.info("Fine-tuning: %s", source)
     if cfg["misc"].get("ignore_warning", True):
         try:
             warnings.simplefilter("ignore", FutureWarning)
@@ -76,7 +81,6 @@ def initialize(cfg):
 
         cfg["model"]["config"] = recursive_update(config, fill_defaults=False)
         resolve_atomic_references(cfg["model"]["config"])
-    save_full_cfg(cfg)
     return cfg
 
 
@@ -94,10 +98,22 @@ def build(cfg: DictConfig):
     target_property = get_target_property(cfg)
     embedding_property = get_embedding_property(cfg["model"]["config"], target_property)
 
-    # Resolve the effective element table before selecting normalization statistics.
-    statistics = None
-    datamodule = None
-    if not (cfg.get("finetune_from_model", None) or cfg.get("resume_from_model", None)):
+    model = None
+    if cfg.get("finetune_from_model"):
+        model = finetune(cfg)
+    elif cfg.get("resume_from_model"):
+        model = load_tace(
+            cfg["resume_from_model"],
+            device="cpu",
+            strict=True,
+            use_ema=False,
+            execution="eager",
+            dtype=cfg["dtype"]["model"],
+        )
+        cfg["finetune"] = getattr(model, "finetune_config", None)
+    save_full_cfg(cfg)
+
+    if model is None:
         datamodule = build_datamodule(cfg, None, target_property, embedding_property)
         datamodule.setup("fit")
         statistics = load_statistics(datamodule)
@@ -107,30 +123,6 @@ def build(cfg: DictConfig):
             statistics = compute_statistics(
                 cfg, datamodule, element, atomic_energies, statistics or ()
             )
-    if cfg.get("finetune_from_model", None):
-        model = finetune(cfg)
-        statistics = model.readout_fn.statistics
-        atomic_numbers = statistics[0]["atomic_numbers"]
-        _restore_loaded_model_config(cfg, model)
-    elif cfg.get("resume_from_model", None):
-        model = load_tace(
-            cfg["resume_from_model"],
-            device="cpu",
-            strict=True,
-            use_ema=False,
-            execution="eager",
-            dtype=cfg["dtype"]["model"],
-        )
-        statistics = model.readout_fn.statistics
-        atomic_numbers = statistics[0]["atomic_numbers"]
-        _restore_loaded_model_config(cfg, model)
-        restored = getattr(model, "finetune_config", None)
-        if cfg.get("finetune") and resolve_finetune(cfg["finetune"]) != restored:
-            raise ValueError(
-                "Resume must use the fine-tuning plan saved in the checkpoint."
-            )
-        cfg["finetune"] = restored
-    else:  # From scratch
         with torch_default_dtype(getattr(torch, cfg["dtype"]["model"])):
             model = create_model(
                 cfg["model"]["config"],
@@ -138,16 +130,17 @@ def build(cfg: DictConfig):
                 target_property,
                 embedding_property,
             )
-    configure_model_precision(model, getattr(torch, cfg["dtype"]["model"]))
-
-    if datamodule is None:
+    else:
+        statistics = model.readout_fn.statistics
+        _restore_loaded_model_config(cfg, model)
         datamodule = build_datamodule(
             cfg,
-            atomic_numbers,
+            statistics[0]["atomic_numbers"],
             target_property,
             embedding_property,
         )
         datamodule.setup("fit")
+    configure_model_precision(model, getattr(torch, cfg["dtype"]["model"]))
     return cfg, statistics, target_property, embedding_property, model, datamodule
 
 
