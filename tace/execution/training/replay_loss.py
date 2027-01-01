@@ -220,10 +220,8 @@ def _loss_signature(loss):
         or len(loss._buffers)
     ):
         raise ValueError(
-            "Bucketed loss requires the original stateless NormalLoss in training mode."
+            "Bucketed loss requires the original stateless WeightedSumLoss in training mode."
         )
-    names = tuple(loss.loss_function_name)
-    weights = tuple(loss.loss_property_weights)
 
     def freeze(k, v):
         if type(v) in (bool, int, float, str, type(None)):
@@ -236,22 +234,16 @@ def _loss_signature(loss):
             return tuple(v)
         raise ValueError(f"Unsupported bucketed loss configuration: {k}.")
 
-    kwargs = tuple(
-        tuple(sorted((k, freeze(k, v)) for k, v in kw.items()))
-        for kw in loss.loss_function_kwargs
-    )
-    if not (len(names) == len(weights) == len(kwargs)) or any(
-        type(x) not in (int, float) for x in weights
-    ):
-        raise ValueError(
-            "Bucketed loss requires scalar configuration and one coefficient per term."
+    if any(type(term.weight) not in (int, float) for term in loss.terms):
+        raise ValueError("Bucketed loss requires scalar coefficients.")
+    return tuple(loss.properties), tuple(
+        (
+            term.type,
+            term.weight,
+            tuple(sorted((k, freeze(k, v)) for k, v in term.options.items())),
+            LOSS_FN.get(term.type),
         )
-    return (
-        tuple(loss.loss_property),
-        names,
-        weights,
-        kwargs,
-        tuple(LOSS_FN.get(n) for n in names),
+        for term in loss.terms
     )
 
 
@@ -445,7 +437,7 @@ class BucketedTrainingLoss:
         Training-mode TACE execution model on one CUDA device.
     optimizer : torch.optim.Optimizer
         Optimizer owning the trainable parameters.
-    objective : NormalLoss
+    objective : WeightedSumLoss
         Training loss over energy and forces, optionally stress.
     capacity : sequence
         Maximum real atoms, edges and optionally structures, or a sequence
@@ -482,7 +474,7 @@ class BucketedTrainingLoss:
         self._steps = {}
         self._group = _replay_ddp_group() if ddp else None
         self.targets = _validate_model(
-            model, properties=getattr(objective, "loss_property", ())
+            model, properties=getattr(objective, "properties", ())
         )
         PaddedEFSLoss(objective, _ddp=ddp)
         self.model, self.optimizer, self.objective = model, optimizer, objective
@@ -547,7 +539,7 @@ class BucketedTrainingLoss:
         cached = self._steps.get(capacity)
         ddp = self._group is not None
         if cached is None:
-            targets = _validate_model(self.model, properties=loss_fn.loss_property)
+            targets = _validate_model(self.model, properties=loss_fn.properties)
             objective = PaddedEFSLoss(loss_fn, _ddp=ddp)
         else:
             targets = self.targets
@@ -773,7 +765,7 @@ class OnlineTrainingLoss:
             return None
         try:
             group = _replay_ddp_group() if ddp else None
-            _validate_model(model, properties=getattr(objective, "loss_property", ()))
+            _validate_model(model, properties=getattr(objective, "properties", ()))
             signature = _loss_signature(objective)
             PaddedEFSLoss(objective, _ddp=ddp)
         except (AttributeError, ValueError):

@@ -8,6 +8,7 @@ is shared across devices. See `Lightning Trainer
 <https://lightning.ai/docs/pytorch/stable/common/trainer.html>`__ for other options.
 
 .. dropdown:: Example: trainer
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: trainer
@@ -22,6 +23,7 @@ Set ``dtype``, not ``trainer.precision``. Graph data and geometry stay in float6
 * ``matmul``: IEEE or TF32 for FP32 matrix multiplications.
 
 .. dropdown:: Example: dtype
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: dtype
@@ -35,6 +37,7 @@ Use ``misc`` for the experiment name, seeds and
 :doc:`environment variables <../reference/environment_variables>`.
 
 .. dropdown:: Example: misc
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: misc
@@ -75,6 +78,7 @@ For early stopping or checkpoint selection, choose a
 :ref:`checkpoints-and-export` for epoch and step intervals.
 
 .. dropdown:: Example: callbacks
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: callbacks

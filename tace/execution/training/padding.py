@@ -101,11 +101,11 @@ def pad_batch(batch, node_multiple, edge_multiple, *, cutoff=6.0):
 
 def padded_force_loss(loss):
     """Exclude trailing padding from the per-atom L2 force loss."""
-    if not {"l2mae_forces", "l2mae_free_forces"}.intersection(loss.loss_function_name):
-        raise ValueError("Padding requires the original L2MAE force objective")
-    for name, kwargs in zip(
-        loss.loss_function_name, loss.loss_function_kwargs, strict=True
+    if not any(
+        term.type in ("l2mae_forces", "l2mae_free_forces") for term in loss.terms
     ):
-        if name == "l2mae_forces":
-            kwargs["padded"] = True
+        raise ValueError("Padding requires the original L2MAE force objective")
+    for term in loss.terms:
+        if term.type == "l2mae_forces":
+            term.options["padded"] = True
     return loss

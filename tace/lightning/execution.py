@@ -179,7 +179,7 @@ def _default_reducer(ddp, module):
 def _agree_ddp_replay(trainer, objective, step, remaining):
     # Vote once, before the first training batch. Every rank must either use
     # the common labelled-count reduction or leave it to the ordinary loss.
-    mode = 0 if step is None else 1 + int("stress" in objective.loss_property)
+    mode = 0 if step is None else 1 + int("stress" in objective.properties)
     val = trainer.num_val_batches if trainer.enable_validation else []
     if len(val) > 1:
         mode = 0

@@ -142,7 +142,7 @@ class CompileTensorModel(GraphTensorModel):
             key, width = ("hessian", 3) if probes is None else ("hvp", probes.shape[-1])
             result[key] = result["energy"].reshape(-1)[:0].reshape(0, 3, width)
             return result
-        if "hvp_delta" in data:
+        if "hvp_displacement" in data:
             result = self._compiled_forward(data)
             geometry = (
                 hessian_subgraph(self, data) if "hessian_graphs" in data else data
@@ -151,7 +151,7 @@ class CompileTensorModel(GraphTensorModel):
                 self,
                 geometry,
                 data["hvp_directions"],
-                data["hvp_delta"],
+                data["hvp_displacement"],
                 lambda batch: self._compiled_forward(batch)["forces"],
             )
             return result
@@ -190,14 +190,14 @@ class CompileTensorModel(GraphTensorModel):
         ----------
         data : dict
             Batched graph inputs and labels.
-        loss_fn : NormalLoss or UncertaintyLoss
+        loss_fn : WeightedSumLoss or UncertaintyLoss
             Training loss, including property weights.
         """
         from .joint import joint_training
 
         if self.flags.compute_hessian:
-            if getattr(loss_fn, "hvp_delta", None) is not None:
-                data = dict(data, hvp_delta=loss_fn.hvp_delta)
+            if getattr(loss_fn, "hvp_displacement", None) is not None:
+                data = dict(data, hvp_displacement=loss_fn.hvp_displacement)
             output = self(data)
             return output, loss_fn(output, data)
         data = self.prepare_property_data(data)

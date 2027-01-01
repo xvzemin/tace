@@ -953,7 +953,7 @@ def _pack(
         for key in (_SPIN, _MAG_FORCE):
             result[key] = cat(key, batch[key].new_zeros(extra, 3))
     if joint:
-        # Native NormalLoss averages E and F over the padded lengths while
+        # Native WeightedSumLoss averages E and F over the padded lengths while
         # S is normalized by the number of positive-weight real structures.
         # Undo only those two denominator changes, keeping the dummy at zero.
         real = lattice.new_ones(graphs + 1)
@@ -1159,12 +1159,12 @@ def pack_efs_training_batch(
 
 
 class PaddedEFSLoss(torch.nn.Module):
-    """Apply the original NormalLoss terms, correcting only their denominators."""
+    """Apply the original WeightedSumLoss terms, correcting only their denominators."""
 
     def __init__(self, objective, *, _ddp=False):
         from omegaconf import ListConfig
 
-        from tace.training.loss import BUILTIN_LOSSES, NormalLoss
+        from tace.training.loss import BUILTIN_LOSSES, WeightedSumLoss
         from tace.training.loss.registry import LOSS_FN
 
         from ..fusion.matching import custom_forward
@@ -1174,8 +1174,8 @@ class PaddedEFSLoss(torch.nn.Module):
         if _ddp:
             _replay_ddp_group()
         if (
-            type(objective) is not NormalLoss
-            or set(objective.loss_property)
+            type(objective) is not WeightedSumLoss
+            or set(objective.properties)
             not in ({"energy", "forces"}, {"energy", "forces", "stress"})
             or custom_forward(objective)
             # Even a world-size-one process group runs all_reduce inside
@@ -1187,15 +1187,16 @@ class PaddedEFSLoss(torch.nn.Module):
             )
         ):
             raise ValueError(
-                "Replay requires an unmodified E/F or E/F/S NormalLoss and single-device or explicitly bound NCCL execution"
+                "Replay requires an unmodified E/F or E/F/S WeightedSumLoss and single-device or explicitly bound NCCL execution"
             )
         terms = []
         axes = {"energy": 0, "per_atom_energy": 0, "forces": 1}
-        stress = "stress" in objective.loss_property
+        stress = "stress" in objective.properties
         if stress:
             axes.update(stress=2, voigt_stress=2)
         self._ddp_stress = _ddp and stress
-        for i, name in enumerate(objective.loss_function_name):
+        for i, term in enumerate(objective.terms):
+            name = term.type
             kind, _, field = name.partition("_")
             free = field == "free_forces"
             if free:
@@ -1205,7 +1206,7 @@ class PaddedEFSLoss(torch.nn.Module):
             native = BUILTIN_LOSSES[name]
             if LOSS_FN.get(name) is not native:
                 raise ValueError(f"Replaced E/F/S replay loss: {name}")
-            kwargs = dict(objective.loss_function_kwargs[i])
+            kwargs = term.options.copy()
             weights = kwargs.pop("element_weights", None)
             table = None
             if weights is not None:
@@ -1267,7 +1268,7 @@ class PaddedEFSLoss(torch.nn.Module):
             # Huber E/F applies sample weights *inside* its transition. Alter
             # the final mean, never its inputs. Positive stress counts are unchanged.
             scale = 1 if "fixed" in labels else scales[axis].to(term.dtype)
-            loss += term * self.objective.loss_property_weights[i] * scale
+            loss += term * self.objective.terms[i].weight * scale
         return loss
 
 
@@ -1369,16 +1370,13 @@ class BucketedEFSTrainingStep:
             objective = partial(_efs_loss, microbatches=microbatches)
         if joint:
             from tace.execution.compile.wrapper import CompileTensorModel
-            from tace.training.loss.normal import NormalLoss
+            from tace.training.loss import WeightedSumLoss
 
             model = CompileTensorModel(model.readout_fn).train()
-            targets = ["energy", "forces"] + (
-                ["stress"] if "stress" in self.targets else []
-            )
             names = ["mse_per_atom_energy", "mse_forces"] + (
                 ["mse_stress"] if "stress" in self.targets else []
             )
-            objective = NormalLoss(targets, names, [1.0] * len(targets)).train()
+            objective = WeightedSumLoss([{"type": name} for name in names]).train()
         self.step = FixedShapeTrainingStep(
             model,
             optimizer,

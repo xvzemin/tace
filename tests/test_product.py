@@ -162,7 +162,7 @@ def test_joint_cartesian_nonlinear_training_efs(monkeypatch):
     from tace.execution.compile.aot import synthetic_graph_sample
     from tace.models.adapter import TensorModel
     from tace.models.spherical.default import DEFAULT_MODEL_CONFIG
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     torch.manual_seed(17)
     monkeypatch.setenv("TACE_USE_EQX", "0")
@@ -190,10 +190,12 @@ def test_joint_cartesian_nonlinear_training_efs(monkeypatch):
     model = create_model(deepcopy(config), stats, keys, []).cuda().train()
     model.load_state_dict(ref.state_dict(), strict=True)
     model.readout_fn.compile_backend = "inductor"
-    loss_fn = NormalLoss(
-        keys,
-        ["mae_per_atom_energy", "l2mae_forces", "mae_voigt_stress"],
-        [1.0, 2.0, 3.0],
+    loss_fn = WeightedSumLoss(
+        [
+            {"type": "mae_per_atom_energy"},
+            {"type": "l2mae_forces", "weight": 2.0},
+            {"type": "mae_voigt_stress", "weight": 3.0},
+        ],
     ).cuda()
     data = synthetic_graph_sample(model)
     data["entropy"] = data["positions"].new_ones(2)

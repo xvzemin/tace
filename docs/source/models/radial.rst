@@ -54,6 +54,7 @@ degree-zero eigenvalue rounded up. At 6 Å the default ``jn`` counts through
 degree 3 are ``[8, 7, 7, 6]``.
 
 .. dropdown:: 3BPA radial basis examples
+   :open:
 
    These files inherit the :doc:`3BPA configuration </tutorials/configuration/index>`:
 

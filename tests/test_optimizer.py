@@ -73,7 +73,7 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
             )
             self.zbl = ZBLBasis("c2poly", trainable=True)
             self.attenuation = Attenuation()
-            self.loss_fn = UncertaintyLoss(["energy"], ["mse_energy"], [1.0])
+            self.loss_fn = UncertaintyLoss([{"type": "mse_energy"}])
             self.activation = torch.nn.PReLU(2)
             self.temperature_logit = torch.nn.Parameter(torch.ones(2))
             self.bias = torch.nn.ParameterDict(

@@ -84,19 +84,16 @@ def cgtp_recipe(model, *, scheduled):
 def capture_supported(cfg, strategy):
     trainer = cfg.get("trainer", {})
     loss = cfg.get("loss", {})
-    targets = tuple(loss.get("loss_property", ()))
-    names = tuple(loss.get("loss_function_name", ()))
-    stress = targets == ("energy", "forces", "stress")
+    names = tuple(term["type"] for term in loss.get("terms", ()))
     return (
         strategy in ("auto", "tace.lightning.strategy.SimpleDDPStrategy")
         and trainer.get("accumulate_grad_batches", 1) == 1
         and not trainer.get("inference_mode", True)
-        and loss.get("_target_") == "tace.training.loss.NormalLoss"
-        and (stress or targets == ("energy", "forces"))
-        and len(names) == len(targets)
+        and loss.get("_target_") == "tace.training.loss.WeightedSumLoss"
+        and len(names) in (2, 3)
         and names[0] == "mae_per_atom_energy"
         and names[1] in ("l2mae_forces", "l2mae_free_forces")
-        and (not stress or names[2] == "mae_voigt_stress")
+        and (len(names) == 2 or names[2] == "mae_voigt_stress")
         and resolve_precision(cfg, training=True).autocast is None
     )
 
@@ -106,7 +103,10 @@ def compile_supported(cfg, model):
     if (
         cfg.get("trainer", {}).get("fast_dev_run")
         or cfg.get("loss", {}).get("_target_")
-        not in ("tace.training.loss.NormalLoss", "tace.training.loss.UncertaintyLoss")
+        not in (
+            "tace.training.loss.WeightedSumLoss",
+            "tace.training.loss.UncertaintyLoss",
+        )
         or not supports_compilation(model)
     ):
         return False

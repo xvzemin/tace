@@ -64,12 +64,10 @@ class GraphDataModule(LightningDataModule):
         self._elements_ready = False
         self.target_property = target_property
         loss = cfg.get("loss") or {}
-        self.hvp_k, delta = hvp_options(
-            loss.get("loss_function_name", ()), loss.get("loss_function_kwargs")
-        )
+        self.hvp_num_vectors, displacement = hvp_options(loss.get("terms", ()))
         if "hessian" not in target_property:
-            self.hvp_k = None
-        check_finite_difference(cfg["model"]["config"], delta)
+            self.hvp_num_vectors = None
+        check_finite_difference(cfg["model"]["config"], displacement)
         self.train_dataset = self.val_dataset = self.test_dataset = None
         self._epoch_dataloader = None
         self._epoch_dataloader_state = None
@@ -363,7 +361,8 @@ class GraphDataModule(LightningDataModule):
                 yield (
                     f"{head}.isolated",
                     collate_graphs(
-                        dataset[indices], hvp_k=0 if self.hvp_k is not None else None
+                        dataset[indices],
+                        hvp_num_vectors=0 if self.hvp_num_vectors is not None else None,
                     ),
                 )
 
@@ -380,7 +379,7 @@ class GraphDataModule(LightningDataModule):
             self.cfg["dataset"]["train_dataloader"],
             dataset,
             training=True,
-            hvp_k=self.hvp_k,
+            hvp_num_vectors=self.hvp_num_vectors,
             seed=self.cfg.get("misc", {}).get("global_seed", 42),
         )
         if self._epoch_dataloader_state is not None:
@@ -432,7 +431,7 @@ class GraphDataModule(LightningDataModule):
         return build_graph_dataloader(
             self.cfg["dataset"]["valid_dataloader"],
             self.val_dataset if self.val_dataset is not None else [],
-            hvp_k=self.hvp_k,
+            hvp_num_vectors=self.hvp_num_vectors,
         )
 
     def test_dataloader(self):
@@ -441,7 +440,7 @@ class GraphDataModule(LightningDataModule):
         return build_graph_dataloader(
             self.cfg["dataset"]["test_dataloader"],
             self.test_dataset if self.test_dataset is not None else [],
-            hvp_k=self.hvp_k,
+            hvp_num_vectors=self.hvp_num_vectors,
         )
 
 

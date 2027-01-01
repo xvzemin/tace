@@ -201,10 +201,8 @@ def test_oam_validation_capture_lifetime(monkeypatch, keep_programs):
             "model": {"config": {}},
             "misc": {},
             "loss": {
-                "_target_": "tace.training.loss.normal.NormalLoss",
-                "loss_property": ["energy"],
-                "loss_function_name": ["mse_per_atom_energy"],
-                "loss_property_weights": [1.0],
+                "_target_": "tace.training.loss.WeightedSumLoss",
+                "terms": [{"type": "mse_per_atom_energy"}],
             },
         },
         model,
@@ -564,15 +562,17 @@ def test_tace_execution_replay_across_validation(monkeypatch):
     from tace.lightning.callbacks import EMACallback
     from tace.lightning.datamodule import GraphDataModule
     from tace.lightning.execution import ExecutionCallback
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     callback = ExecutionCallback()
     wrapper = torch.nn.Module()
     model = wrapper.model = torch.nn.Linear(2, 1)
-    objective = wrapper.loss_fn = NormalLoss(
-        ["energy", "forces", "stress"],
-        ["mse_per_atom_energy", "mse_forces", "mse_stress"],
-        [1.0] * 3,
+    objective = wrapper.loss_fn = WeightedSumLoss(
+        [
+            {"type": "mse_per_atom_energy"},
+            {"type": "mse_forces"},
+            {"type": "mse_stress"},
+        ],
     )
     optimizer = torch.optim.AdamW(model.parameters())
     step = OnlineTrainingLoss(
@@ -789,7 +789,7 @@ def test_tace_execution_ddp_auto_admission(monkeypatch):
 
     model = torch.nn.Linear(2, 1)
     optimizer = torch.optim.AdamW(model.parameters())
-    objective = SimpleNamespace(loss_property=("energy", "forces", "stress"))
+    objective = SimpleNamespace(properties=("energy", "forces", "stress"))
     wrapped = SimpleNamespace(model=model, loss_fn=objective)
     strategy = DDPStrategy(parallel_devices=[torch.device("cuda:0")])
     ddp = DistributedDataParallel.__new__(DistributedDataParallel)

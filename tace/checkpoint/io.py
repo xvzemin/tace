@@ -94,10 +94,7 @@ def create_model(
         from tace.dataset.quantity import get_embedding_property
 
         model_config["embedding_property"] = get_embedding_property(
-            {
-                "model": {"config": model_config},
-                "loss": {"loss_property": target_property},
-            }
+            model_config, model_config["target_property"]
         )
     try:
         return wrapper_cls(model_cls(**model_config))

@@ -166,7 +166,7 @@ def test_online_regional_stress_capacities(online_training_case):
         _loss_signature,
         _scaled_workspace,
     )
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     def record(policy, shape, probes, live=()):
         for _ in range(probes):
@@ -177,10 +177,8 @@ def test_online_regional_stress_capacities(online_training_case):
         return cap
 
     model, _, ef, opt = online_training_case
-    objective = NormalLoss(
-        ["energy", "forces", "stress"],
-        ["mse_energy", "mse_forces", "mse_stress"],
-        [1, 1, 1],
+    objective = WeightedSumLoss(
+        [{"type": "mse_energy"}, {"type": "mse_forces"}, {"type": "mse_stress"}],
     )
     adapter = OnlineTrainingLoss(
         model, opt, objective, _loss_signature(objective), "regional_cgtp", None
@@ -250,16 +248,14 @@ def test_online_replay_validation_pool_and_bindings(online_training_case, monkey
     from threading import get_ident
 
     from tace.execution.training import replay_loss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model, _, ef, optimizer = online_training_case
-    objective = NormalLoss(
-        ["energy", "forces", "stress"],
-        ["mse_energy", "mse_forces", "mse_stress"],
-        [1] * 3,
+    objective = WeightedSumLoss(
+        [{"type": "mse_energy"}, {"type": "mse_forces"}, {"type": "mse_stress"}],
     )
     model.flags = SimpleNamespace()
-    model.get_target_property = lambda: objective.loss_property
+    model.get_target_property = lambda: objective.properties
     model.get_embedding_property = lambda: []
     stream = object()
     runner = SimpleNamespace(
@@ -302,9 +298,9 @@ def test_online_replay_validation_pool_and_bindings(online_training_case, monkey
     with monkeypatch.context() as change:
         change.setattr(runner, "_stream", object())
         assert not auto.can_resume(model, optimizer, objective)
-    objective.loss_property_weights[0] = 2
+    objective.terms[0].weight = 2
     assert not auto.can_resume(model, optimizer, objective)
-    objective.loss_property_weights[0] = 1
+    objective.terms[0].weight = 1
     assert auto.can_resume(model, optimizer, objective)
     model.scale.data = model.scale.detach().clone()
     assert not auto.can_resume(model, optimizer, objective)
@@ -312,12 +308,14 @@ def test_online_replay_validation_pool_and_bindings(online_training_case, monkey
 
 def test_online_replay_factory_declines_native_cpu_model():
     from tace.execution.training.replay_loss import OnlineTrainingLoss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model = torch.nn.Linear(2, 2)
     model.weight.grad = torch.ones_like(model.weight)
     optimizer = torch.optim.AdamW(model.parameters())
-    objective = NormalLoss(["energy", "forces"], ["mse_energy", "mse_forces"], [1, 2])
+    objective = WeightedSumLoss(
+        [{"type": "mse_energy"}, {"type": "mse_forces", "weight": 2}]
+    )
     original_grad = model.weight.grad
     assert OnlineTrainingLoss.try_create(model, optimizer, objective) is None
     assert model.weight.grad is original_grad and not optimizer.state
@@ -383,7 +381,7 @@ def online_training_case(monkeypatch):
     from tace.execution import planner
     from tace.execution.training import replay_loss
     from tace.execution.training.buckets import UnsupportedReplayBatch
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     class Model(torch.nn.Module):
         def __init__(self):
@@ -423,7 +421,7 @@ def online_training_case(monkeypatch):
     model = Model()
     _, batch = _weighted_sample()
     raw = batch.copy()
-    obj = NormalLoss(["energy", "forces"], ["mse_energy", "mse_forces"], [1, 2])
+    obj = WeightedSumLoss([{"type": "mse_energy"}, {"type": "mse_forces", "weight": 2}])
     opt = torch.optim.AdamW(model.parameters())
     # Substitute the CUDA-only model match and recording, not the admission,
     # loss signature, shape policy or native fallback.
@@ -448,7 +446,7 @@ def test_online_ddp_counts_before_fallback_and_replay(
     online_training_case, monkeypatch, stress, regional
 ):
     from tace.execution.training import replay_loss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model, raw, objective, opt = online_training_case
     group = object()
@@ -466,10 +464,13 @@ def test_online_ddp_counts_before_fallback_and_replay(
 
     monkeypatch.setattr(dist, "all_reduce", reduce)
     if stress:
-        objective = NormalLoss(
-            ["energy", "forces", "stress", "stress"],
-            ["mse_energy", "mae_forces", "mse_stress", "huber_voigt_stress"],
-            [1, 2, 3, 4],
+        objective = WeightedSumLoss(
+            [
+                {"type": "mse_energy"},
+                {"type": "mae_forces", "weight": 2},
+                {"type": "mse_stress", "weight": 3},
+                {"type": "huber_voigt_stress", "weight": 4},
+            ],
         )
     create = replay_loss.OnlineTrainingLoss.try_create
     if regional:
@@ -479,7 +480,7 @@ def test_online_ddp_counts_before_fallback_and_replay(
             staticmethod(lambda m: "regional_cgtp"),
         )
         monkeypatch.setattr(
-            model, "get_target_property", lambda: objective.loss_property, raising=False
+            model, "get_target_property", lambda: objective.properties, raising=False
         )
     assert create(model, opt, objective) is None
     step = create(model, opt, objective, ddp=True)
@@ -509,7 +510,7 @@ def test_online_ddp_counts_before_fallback_and_replay(
         )
         torch.testing.assert_close(step(forged, objective)[1], loss)
         assert calls[-1] == 0 and len(calls) == 7
-    objective.loss_property_weights[0] += 1
+    objective.terms[0].weight += 1
     with pytest.raises(ValueError, match="original loss configuration"):
         step(raw, objective)
     monkeypatch.setattr(replay_loss, "_replay_ddp_group", lambda: object())
@@ -547,7 +548,7 @@ def test_online_replay_fallback_preserves_loss_and_does_not_hide_kernel_errors(
     with pytest.raises(ValueError, match="kernel failure"):
         auto({**raw, "failure": True}, obj)
     assert model.calls == before
-    obj.loss_property_weights[0] = 3.0
+    obj.terms[0].weight = 3.0
     pred, loss = auto(raw, obj)
     assert runner.cleared and auto.runner is None
     expected = model(raw)
@@ -978,7 +979,7 @@ def test_regional_weighted_training_loss(monkeypatch, kind, update, stress, forc
     from weakref import ref
 
     from tace.execution.training.replay_loss import BucketedTrainingLoss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     for flag in ACCELERATION_ENV.values():
         monkeypatch.setenv(flag, "0")
@@ -1001,11 +1002,12 @@ def test_regional_weighted_training_loss(monkeypatch, kind, update, stress, forc
     model = optimize(host, task="training", backend="cuda")
     assert model.readout_fn.representation._tace_execution_regional
     assert model.readout_fn.representation.reciprocal_radial == (update == "identity")
-    objective = NormalLoss(
-        targets,
-        ["mse_per_atom_energy", force_loss, "mse_voigt_stress"][: len(targets)],
-        [0.6, 0.4, 0.2][: len(targets)],
-        [{}, {"element_weights": [0.4, 1.4]}, {}][: len(targets)],
+    objective = WeightedSumLoss(
+        [
+            {"type": "mse_per_atom_energy", "weight": 0.6},
+            {"type": force_loss, "weight": 0.4, "element_weights": [0.4, 1.4]},
+            {"type": "mse_voigt_stress", "weight": 0.2},
+        ][: len(targets)]
     )
     optimizer = torch.optim.SGD(model.parameters(), lr=1e-4)
     capacity = (7, 8192 if kind == "cartesian_uv" else 15, 3)
@@ -1184,7 +1186,7 @@ def test_regional_weighted_training_loss(monkeypatch, kind, update, stress, forc
             if q.grad is not None:
                 torch.testing.assert_close(p.grad, q.grad, rtol=4e-4, atol=4e-6)
         del a, b
-        objective.loss_property_weights[0] *= 1.5
+        objective.terms[0].weight *= 1.5
         for batch in (second, first):
             _, loss = replay(batch, objective)
             torch.testing.assert_close(
@@ -1204,34 +1206,31 @@ def test_regional_weighted_training_loss(monkeypatch, kind, update, stress, forc
 def test_weighted_efs_preserves_native_terms_and_gradients_on_cpu(
     family, dtype, stress
 ):
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model, b = _weighted_sample()
     b["fixed"] = torch.tensor([True, False, False, True, True, False])
     for key, value in b.items():
         if torch.is_tensor(value) and value.is_floating_point():
             b[key] = value.to(dtype)
-    names = ["energy", "per_atom_energy", "forces"]
+    terms = [
+        {"type": f"{family}_energy", "weight": 0.3},
+        {"type": f"{family}_per_atom_energy", "weight": 0.2},
+        {"type": f"{family}_forces", "weight": 1.5, "element_weights": [0.3, 2.1]},
+    ]
+    if family == "l2mae":
+        terms[2]["padded"] = True
     if stress:
-        names.extend(["stress", "voigt_stress"])
-    objective = NormalLoss(
-        ["energy", "energy", "forces", "stress", "stress"][: len(names)] + ["forces"],
-        [f"{family}_{p}" for p in names] + ["huber_free_forces"],
-        [0.3, 0.2, 1.5, 0.6, 0.4][: len(names)] + [0.8],
-        [
-            {},
-            {},
-            {
-                "element_weights": [0.3, 2.1],
-                **({"padded": True} if family == "l2mae" else {}),
-            },
-            {},
-            {},
-        ][: len(names)]
-        + [{"huber_delta": 1.1}],
-    )
+        terms.extend(
+            [
+                {"type": f"{family}_stress", "weight": 0.6},
+                {"type": f"{family}_voigt_stress", "weight": 0.4},
+            ]
+        )
+    terms.append({"type": "huber_free_forces", "weight": 0.8, "delta": 1.1})
+    objective = WeightedSumLoss(terms)
     padded_loss = PaddedEFSLoss(objective)
-    assert objective.loss_function_kwargs[2]["element_weights"] == [0.3, 2.1]
+    assert objective.terms[2].options["element_weights"] == [0.3, 2.1]
     assert padded_loss.element_weights_2.dtype == torch.float64
     assert not padded_loss.element_weights_2.requires_grad
     params = torch.tensor([0.45, 1.23], dtype=dtype, requires_grad=True)
@@ -1275,7 +1274,7 @@ def test_weighted_efs_preserves_native_terms_and_gradients_on_cpu(
 def test_packaged_bucket_preserves_weighted_loss_and_real_prediction_rows(monkeypatch):
     from tace.execution.compile import training as aoti
     from tace.lightning.execution import _packaged_loss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     stub, batch = _weighted_sample()
     model = torch.nn.Module()
@@ -1283,7 +1282,13 @@ def test_packaged_bucket_preserves_weighted_loss_and_real_prediction_rows(monkey
     model.prepare_property_data = dict
     model.weight = torch.nn.Parameter(torch.tensor(0.7))
     terms = ["mse_per_atom_energy", "huber_forces", "mae_stress"]
-    normal = NormalLoss(["energy", "forces", "stress"], terms, [1, 2, 3])
+    normal = WeightedSumLoss(
+        [
+            {"type": terms[0]},
+            {"type": terms[1], "weight": 2},
+            {"type": terms[2], "weight": 3},
+        ]
+    )
     with pytest.raises(ValueError, match="Cartesian UV"):
         aoti._bucket_objective(model, normal)
     with pytest.raises(ValueError, match="one"):
@@ -1338,7 +1343,7 @@ def test_packaged_bucket_preserves_weighted_loss_and_real_prediction_rows(monkey
         torch.testing.assert_close(loss, expected_loss)
         torch.testing.assert_close(model.weight.grad, expected_grad)
     assert capture == [False, True] and len(calls) == 1
-    normal.loss_property_weights[0] = 4.0
+    normal.terms[0].weight = 4.0
     with pytest.raises(ValueError, match="objective changed"):
         compute(batch, normal)
 
@@ -1387,7 +1392,7 @@ def test_graph_capacity_preserves_real_components_and_replay_shapes():
 def test_weighted_efs_rejects_custom_inputs_and_objectives_on_cpu(monkeypatch):
     from tace.execution.training.buckets import UnsupportedReplayBatch
     from tace.execution.training.replay_loss import _loss_signature
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
     from tace.training.loss.registry import LOSS_FN
 
     model, data = _weighted_sample()
@@ -1408,17 +1413,18 @@ def test_weighted_efs_rejects_custom_inputs_and_objectives_on_cpu(monkeypatch):
     with pytest.raises(UnsupportedReplayBatch, match="geometry or label shape"):
         pack_efs_training_batch(model, {**b, "energy": b["energy"][:, None]}, 8, 18)
     names = ["mse_energy", "huber_forces", "mae_stress"]
-    obj = NormalLoss(
-        ["energy", "forces", "stress"],
-        names,
-        [1.0, 1.0, 1.0],
-        [{}, {"element_weights": [1.0, 2.0]}, {}],
+    obj = WeightedSumLoss(
+        [
+            {"type": names[0]},
+            {"type": names[1], "element_weights": [1.0, 2.0]},
+            {"type": names[2]},
+        ],
     )
     initial = _loss_signature(obj)
-    obj.loss_property_weights[0] = 2.0
+    obj.terms[0].weight = 2.0
     reweighted = _loss_signature(obj)
     assert reweighted != initial
-    obj.loss_function_kwargs[1]["element_weights"][1] = 0.25
+    obj.terms[1].options["element_weights"][1] = 0.25
     changed_elements = _loss_signature(obj)
     assert changed_elements != reweighted
     with (
@@ -1433,27 +1439,24 @@ def test_weighted_efs_rejects_custom_inputs_and_objectives_on_cpu(monkeypatch):
             PaddedEFSLoss(obj)
     with pytest.raises(ValueError, match="constant numeric"):
         PaddedEFSLoss(
-            NormalLoss(
-                ["energy", "forces", "stress"],
-                names,
-                [1, 1, 1],
-                [{}, {"element_weights": [torch.tensor(0.7, requires_grad=True)]}, {}],
+            WeightedSumLoss(
+                [
+                    {"type": names[0]},
+                    {
+                        "type": names[1],
+                        "element_weights": [torch.tensor(0.7, requires_grad=True)],
+                    },
+                    {"type": names[2]},
+                ],
             )
         )
-    with pytest.raises(ValueError, match="Unsupported"):
-        PaddedEFSLoss(
-            NormalLoss(
-                ["energy", "forces", "stress"], names[:2] + ["mse_virials"], [1] * 3
-            )
-        )
-    with pytest.raises(ValueError, match="Unsupported"):
-        PaddedEFSLoss(
-            NormalLoss(["energy", "forces"], ["mse_energy", "mse_stress"], [1, 1])
-        )
-    with pytest.raises(ValueError, match="cover"):
-        PaddedEFSLoss(
-            NormalLoss(["energy", "forces"], ["mse_energy", "mae_energy"], [1, 1])
-        )
+    for invalid in (
+        ["mse_energy", "mse_forces", "mse_virials"],
+        ["mse_energy", "mse_stress"],
+        ["mse_energy", "mae_energy"],
+    ):
+        with pytest.raises(ValueError, match="E/F"):
+            PaddedEFSLoss(WeightedSumLoss([{"type": name} for name in invalid]))
 
 
 @pytest.mark.parametrize(
@@ -1549,15 +1552,18 @@ def test_ddp_bucket_requires_nccl_and_global_counts(monkeypatch, world_size):
         BucketedTrainingLoss,
         _validate_model,
     )
+    from tace.training.loss import WeightedSumLoss
     from tace.training.loss.common import prepare_tensor_loss_counts
-    from tace.training.loss.normal import NormalLoss
     from tace.training.loss.registry import LOSS_FN
 
     model, data = _weighted_sample()
-    obj = NormalLoss(
-        ["energy", "forces", "forces", "stress"],
-        ["mse_energy", "huber_forces", "mse_forces", "mae_voigt_stress"],
-        [1.0, 1.3, 0.732, 0.4],
+    obj = WeightedSumLoss(
+        [
+            {"type": "mse_energy"},
+            {"type": "huber_forces", "weight": 1.3},
+            {"type": "mse_forces", "weight": 0.732},
+            {"type": "mae_voigt_stress", "weight": 0.4},
+        ],
     )
     with pytest.raises(ValueError, match="NCCL"):
         BucketedTrainingLoss(model, None, obj, (10, 12), ddp=True)
@@ -1605,10 +1611,10 @@ def test_ddp_bucket_requires_nccl_and_global_counts(monkeypatch, world_size):
             {**pred, "scalar_descriptor": unused}, {**packed, "lattice": unused}
         )
     expected = sum(
-        LOSS_FN[name](pred, packed) * weight * packed["_efs_term_scales"][axis]
-        for name, weight, axis in zip(
-            obj.loss_function_name, obj.loss_property_weights, (0, 1, 1, 2), strict=True
-        )
+        LOSS_FN[term.type](pred, packed)
+        * term.weight
+        * packed["_efs_term_scales"][axis]
+        for term, axis in zip(obj.terms, (0, 1, 1, 2), strict=True)
     )
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     torch.testing.assert_close(
@@ -1649,7 +1655,7 @@ def test_ddp_bucket_requires_nccl_and_global_counts(monkeypatch, world_size):
             16,
             _global_stress=True,
         )
-    sourced = prepare_tensor_loss_counts(sourced, obj.loss_property)
+    sourced = prepare_tensor_loss_counts(sourced, obj.properties)
     actual = pack_efs_training_batch(
         model, sourced, 8, 16, max_graphs=4, _global_stress=True
     )
@@ -1662,7 +1668,7 @@ def test_ddp_bucket_requires_nccl_and_global_counts(monkeypatch, world_size):
     torch.testing.assert_close(loss(predict(staged), staged), obj(predict(raw), shared))
     assert calls == [(4,)]
     calls.clear()
-    ef = NormalLoss(["energy", "forces"], ["mse_energy", "huber_forces"], [1.0, 1.0])
+    ef = WeightedSumLoss([{"type": "mse_energy"}, {"type": "huber_forces"}])
     packed = pack_efs_training_batch(model, data, 8, 16, stress=False)
     torch.testing.assert_close(
         PaddedEFSLoss(ef, _ddp=True)(predict(packed), packed), ef(predict(raw), raw)
@@ -1676,7 +1682,7 @@ def test_ddp_bucket_requires_nccl_and_global_counts(monkeypatch, world_size):
 )
 def test_ddp_bucket_rejects_disconnected_parameters(monkeypatch, tmp_path):
     from tace.execution.training.replay_loss import BucketedTrainingLoss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     for flag in ACCELERATION_ENV.values():
         monkeypatch.setenv(flag, "0")
@@ -1689,10 +1695,8 @@ def test_ddp_bucket_rejects_disconnected_parameters(monkeypatch, tmp_path):
         "unused", torch.nn.Parameter(torch.zeros(1, device="cuda"))
     )
     opt = torch.optim.SGD(model.parameters(), lr=1e-4)
-    loss = NormalLoss(
-        ["energy", "forces", "stress"],
-        ["mse_energy", "mse_forces", "mse_stress"],
-        [1.0] * 3,
+    loss = WeightedSumLoss(
+        [{"type": "mse_energy"}, {"type": "mse_forces"}, {"type": "mse_stress"}],
     )
     _, sample = _weighted_sample()
     data = {k: v.cuda() for k, v in sample.items() if torch.is_tensor(v)}

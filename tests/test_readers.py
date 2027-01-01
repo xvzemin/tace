@@ -304,10 +304,8 @@ def test_isolated_errors_are_separate_from_validation(tmp_path):
             },
         },
         "loss": {
-            "_target_": "tace.training.loss.normal.NormalLoss",
-            "loss_property": ["energy"],
-            "loss_function_name": ["mae_energy"],
-            "loss_property_weights": [1.0],
+            "_target_": "tace.training.loss.WeightedSumLoss",
+            "terms": [{"type": "mae_energy"}],
         },
         "synth_metric": {"val/energy_mae": 1.0},
     }
@@ -590,16 +588,14 @@ def test_pft_with_cached_replay(tmp_path):
             global_batch=2,
         )
     cfg["loss"] = {
-        "loss_property": ["hessian"],
-        "loss_function_name": ["mae_hvp_hessian"],
-        "loss_function_kwargs": [{"delta": 0.003}],
+        "terms": [{"type": "mae_hvp_hessian", "displacement": 0.003}],
     }
     cfg["model"]["config"]["dropout"] = {"stochastic_depth": 0.1}
     with pytest.raises(ValueError, match="stochastic_depth"):
         build_datamodule(cfg, [1], [*targets, "hessian"], [])
     cfg["model"]["config"]["dropout"]["stochastic_depth"] = 0.0
     module = build_datamodule(cfg, [1], [*targets, "hessian"], [])
-    assert module.hvp_k == 1
+    assert module.hvp_num_vectors == 1
     module.setup("fit")
     replay, phonons = next(iter(module.train_dataloader()))
     assert replay.energy_weight.item() == 1 and phonons.energy_weight.item() == 0

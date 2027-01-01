@@ -26,16 +26,16 @@ class StatisticsDataset(GraphDatasetLMDB):
         return decode_array_record(value, self.kind, self.fields)
 
 
-def project_hessian(graph, k):
+def project_hessian(graph, num_vectors):
     """Project a labeled graph before packing, leaving the cache unchanged."""
     n = graph["num_nodes"]
     blocks = graph["hessian"].reshape(n, n, 3, 3)
-    directions = blocks.new_empty(n, 3, k).bernoulli_(0.5)
+    directions = blocks.new_empty(n, 3, num_vectors).bernoulli_(0.5)
     directions.mul_(2).sub_(1)
     return directions, torch.einsum("ijab,jbk->iak", blocks, directions)
 
 
-def pack_hessians(batch, samples, k):
+def pack_hessians(batch, samples, num_vectors):
     """Keep only labeled structures in the curvature branch of a training batch."""
     valid = batch.hessian_weight.reshape(-1) > 0
     indices = valid.nonzero().flatten()
@@ -52,14 +52,16 @@ def pack_hessians(batch, samples, k):
                 batch[f"replay_{key}"] = (~mask).nonzero().flatten()
 
     labeled = [samples[i] for i in indices.tolist()]
-    if k:
-        products = [project_hessian(g, k) for g in labeled]
+    if num_vectors:
+        products = [project_hessian(g, num_vectors) for g in labeled]
         if products:
             directions, targets = zip(*products)
             batch["hvp_directions"] = torch.cat(directions)
             batch["hvp"] = torch.cat(targets)
         else:
-            batch["hvp_directions"] = batch["hvp"] = batch.positions.new_empty(0, 3, k)
+            batch["hvp_directions"] = batch["hvp"] = batch.positions.new_empty(
+                0, 3, num_vectors
+            )
     else:
         batch["hessian"] = (
             torch.cat([g["hessian"] for g in labeled])
@@ -68,9 +70,9 @@ def pack_hessians(batch, samples, k):
         )
 
 
-def collate_graphs(samples, *, rules=None, exclude_keys=(), hvp_k=None):
+def collate_graphs(samples, *, rules=None, exclude_keys=(), hvp_num_vectors=None):
     if isinstance(samples[0], dict) and "num_nodes" in samples[0]:
-        if hvp_k is not None:
+        if hvp_num_vectors is not None:
             # Ordinary replay graphs can come from stores built with E/F/S only.
             if any("hessian_weight" not in g for g in samples):
                 samples = [
@@ -87,7 +89,7 @@ def collate_graphs(samples, *, rules=None, exclude_keys=(), hvp_k=None):
             batch = GraphBatch.from_graphs(
                 samples, rules=rules, exclude_keys=(*exclude_keys, "hessian")
             )
-            pack_hessians(batch, samples, hvp_k)
+            pack_hessians(batch, samples, hvp_num_vectors)
             return batch
         return GraphBatch.from_graphs(samples, rules=rules, exclude_keys=exclude_keys)
     return default_collate(samples)
@@ -110,7 +112,9 @@ def evaluation_batches(samples, *, rules=None, exclude_keys=()):
 
     def pack(indices):
         graphs = [samples[i] for i in indices]
-        batch = collate_graphs(graphs, rules=rules, exclude_keys=exclude_keys, hvp_k=0)
+        batch = collate_graphs(
+            graphs, rules=rules, exclude_keys=exclude_keys, hvp_num_vectors=0
+        )
         batch._input_order = indices
         return batch
 
@@ -152,7 +156,7 @@ class GraphDataLoader(DataLoader):
         Per-field concatenation and index offsets.
     exclude_keys : iterable of str, optional
         Fields to skip during batching.
-    hvp_k : int, optional
+    hvp_num_vectors : int, optional
         Training projections per labeled structure, or zero for full labels.
         Evaluation ignores the projection count and groups full labels separately.
         None leaves ordinary batches and unlabeled inference unchanged.
@@ -160,7 +164,9 @@ class GraphDataLoader(DataLoader):
         Arguments to :class:`torch.utils.data.DataLoader`.
     """
 
-    def __init__(self, dataset, *, rules=None, exclude_keys=(), hvp_k=None, **kwargs):
+    def __init__(
+        self, dataset, *, rules=None, exclude_keys=(), hvp_num_vectors=None, **kwargs
+    ):
         source = getattr(dataset, "dataset", dataset)
         device = getattr(source, "device", None)
         if device is not None and torch.device(device).type == "cuda":
@@ -169,16 +175,16 @@ class GraphDataLoader(DataLoader):
         self.rules = rules
         self.exclude_keys = tuple(exclude_keys)
         collate = collate_graphs
-        if hvp_k is not None and not isinstance(self, EpochDataLoader):
+        if hvp_num_vectors is not None and not isinstance(self, EpochDataLoader):
             collate = partial(
                 evaluation_batches, rules=rules, exclude_keys=self.exclude_keys
             )
-        elif rules is not None or self.exclude_keys or hvp_k is not None:
+        elif rules is not None or self.exclude_keys or hvp_num_vectors is not None:
             collate = partial(
                 collate_graphs,
                 rules=rules,
                 exclude_keys=self.exclude_keys,
-                hvp_k=hvp_k,
+                hvp_num_vectors=hvp_num_vectors,
             )
         if isinstance(self, EpochDataLoader) and getattr(
             dataset, "extra_global_batch", None
@@ -247,11 +253,13 @@ class EpochDataLoader(GraphDataLoader):
         self.sampler.load_state_dict(state["sampler"])
 
 
-def build_graph_dataloader(config, dataset, *, training=False, seed=0, hvp_k=None):
+def build_graph_dataloader(
+    config, dataset, *, training=False, seed=0, hvp_num_vectors=None
+):
     """Build a loader without bypassing batched dataset reads."""
     config = dict(config)
-    if hvp_k is not None:
-        config["hvp_k"] = hvp_k
+    if hvp_num_vectors is not None:
+        config["hvp_num_vectors"] = hvp_num_vectors
     global_batch = config.pop("global_batch", None)
     global_max_atoms = config.pop("global_max_atoms", None)
     if (

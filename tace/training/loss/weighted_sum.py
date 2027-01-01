@@ -3,10 +3,7 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from typing import Any
-
 import torch
-from omegaconf import ListConfig
 
 from .common import (
     hessian_errors,
@@ -14,81 +11,41 @@ from .common import (
     reduce_hessian,
     shared_loss_counts,
 )
-from .registry import LOSS_FN, hvp_options, prepare_loss_function_kwargs
+from .registry import LOSS_FN, hvp_options, parse_terms
 
 
-class NormalLoss(torch.nn.Module):
+class WeightedSumLoss(torch.nn.Module):
     """Sum independently weighted loss terms, including repeated properties."""
 
-    def __init__(
-        self,
-        loss_property: list[str],
-        loss_function_name: list[str],
-        loss_property_weights: list[float],
-        loss_function_kwargs: list[dict[str, Any]] | None = None,
-        normalize: bool = False,
-    ):
+    def __init__(self, terms):
         super().__init__()
-        terms = (loss_property, loss_function_name, loss_property_weights)
-        if not all(isinstance(values, (list, ListConfig)) for values in terms):
-            raise TypeError("Loss properties, functions and weights must be lists.")
-        if not loss_property or any(
-            len(values) != len(loss_property) for values in terms
-        ):
-            raise ValueError(
-                "Provide one loss_property, loss_function_name and loss_property_weights "
-                "entry per term. Repeat the property for multiple losses."
-            )
-        self.loss_property = list(loss_property)
-        self.loss_function_name = list(loss_function_name)
-        self.count_properties = list(dict.fromkeys(self.loss_property))
-        if any(name.endswith("_free_forces") for name in self.loss_function_name):
+        self.terms = parse_terms(terms)
+        self.properties = list(dict.fromkeys(term.target for term in self.terms))
+        self.count_properties = self.properties.copy()
+        if any(term.type.endswith("_free_forces") for term in self.terms):
             self.count_properties.append("free_forces")
-        self.loss_function_kwargs = prepare_loss_function_kwargs(
-            loss_function_name, loss_function_kwargs
-        )
-        self.hvp_k, self.hvp_delta = hvp_options(
-            self.loss_function_name, self.loss_function_kwargs
-        )
-        if self.hvp_k and any(
-            (prop == "hessian") != name.endswith("_hvp_hessian")
-            for prop, name in zip(self.loss_property, self.loss_function_name)
-        ):
-            raise ValueError(
-                "Use projected losses only for hessian and do not mix them with "
-                "full Hessian losses."
-            )
-        self.loss_property_weights = list(loss_property_weights)
-        if normalize:
-            normalizer = sum(loss_property_weights)
-            if normalizer <= 0:
-                raise ValueError("Normalized loss weights must have a positive sum.")
-            self.loss_property_weights = [w / normalizer for w in loss_property_weights]
+        self.hvp_num_vectors, self.hvp_displacement = hvp_options(terms)
 
     def weighted_term(self, i, loss, label):
-        return loss * self.loss_property_weights[i]
+        return loss * self.terms[i].weight
 
     def forward(self, pred, label):
         label = prepare_source_labels(label, self.count_properties)
         total_loss = 0.0
-        for i, func_name in enumerate(self.loss_function_name):
-            kwargs = self.loss_function_kwargs[i]
-            loss = LOSS_FN[func_name](pred, label, **kwargs)
+        for i, term in enumerate(self.terms):
+            loss = LOSS_FN[term.type](pred, label, **term.options)
             total_loss += self.weighted_term(i, loss, label)
         return total_loss
 
+    def term_weight(self, i):
+        return self.terms[i].weight
+
     def __repr__(self):
-        task_strs = [
-            f"  - {p:<12} | weight={w:>7.3f} | fn={fn} | kwargs={kwargs}"
-            for p, fn, w, kwargs in zip(
-                self.loss_property,
-                self.loss_function_name,
-                self.loss_property_weights,
-                self.loss_function_kwargs,
-            )
-        ]
-        tasks_info = "\n".join(task_strs)
-        return f"{self.__class__.__name__}(\n{tasks_info}\n)"
+        lines = []
+        for i, term in enumerate(self.terms):
+            options = "".join(f", {k}={v}" for k, v in term.options.items())
+            lines.append(f"  {term.type}(weight={self.term_weight(i):.5g}{options})")
+        return f"{self.__class__.__name__}(\n" + "\n".join(lines) + "\n)"
 
 
 class HessianReduction:
@@ -100,11 +57,11 @@ class HessianReduction:
         size = len(label["ptr"]) - 1
         self.moments = self.target.new_zeros((3, size, 3), dtype=torch.float64)
         self.terms = {}
-        for i, name in enumerate(objective.loss_function_name):
-            if objective.loss_property[i] != "hessian":
+        for i, term in enumerate(objective.terms):
+            if term.target != "hessian":
                 continue
-            kind, _, suffix = name.partition("_")
-            options = objective.loss_function_kwargs[i]
+            kind, _, suffix = term.type.partition("_")
+            options = term.options
             block = (
                 suffix.removesuffix("_hessian")
                 if suffix.endswith("diagonal_hessian")
@@ -140,7 +97,7 @@ class HessianReduction:
         for kind, block, options, sums in self.terms.values():
             if kind in ("mae", "mse"):
                 continue
-            penalty = hessian_errors(error, kind, options.get("huber_delta", 0.01))
+            penalty = hessian_errors(error, kind, options.get("delta", 0.01))
             if block != "all":
                 penalty = penalty.masked_fill(
                     ~diagonal if block == "diagonal" else diagonal, 0
@@ -175,7 +132,7 @@ def evaluate_hessian(model, batches, objective, meter):
 
     device = meter.moments.device
     counts = shared_loss_counts(batches, objective.count_properties, device)
-    losses = meter.moments.new_zeros(len(objective.loss_property))
+    losses = meter.moments.new_zeros(len(objective.terms))
 
     def score(batch):
         label = {
@@ -190,13 +147,11 @@ def evaluate_hessian(model, batches, objective, meter):
         with torch.enable_grad():
             output = model(dict(label, _hessian_consumer=reducer))
         meter.update(output, label, hessian_moments=reducer.moments)
-        for i, name in enumerate(objective.loss_function_name):
+        for i, term in enumerate(objective.terms):
             if i in reducer.terms:
                 losses[i] += reducer.loss(i, label)
             else:
-                losses[i] += LOSS_FN[name](
-                    output, label, **objective.loss_function_kwargs[i]
-                )
+                losses[i] += LOSS_FN[term.type](output, label, **term.options)
 
     with hessian_evaluation(model, device) as replay:
         for batch in batches:

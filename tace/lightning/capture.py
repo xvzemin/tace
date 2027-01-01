@@ -74,11 +74,11 @@ class CapturedTrainingModule(LightningWrapperModel):
         if self.canonical_model is not None:
             return
         if (
-            type(self.loss_fn).__name__ != "NormalLoss"
+            type(self.loss_fn).__name__ != "WeightedSumLoss"
             or next(self.loss_fn.parameters(), None) is not None
         ):
             raise ValueError(
-                "This production entry uses the original parameter-free NormalLoss"
+                "This production entry uses the original parameter-free WeightedSumLoss"
             )
         require_tensors((*self.model.parameters(), *self.model.buffers()))
         original = self.model
@@ -131,10 +131,7 @@ class CapturedTrainingModule(LightningWrapperModel):
         loss = self.training_loss
         key = (
             id(loss),
-            tuple(loss.loss_property),
-            tuple(loss.loss_function_name),
-            tuple(loss.loss_property_weights),
-            repr(loss.loss_function_kwargs),
+            repr(loss.terms),
             tuple((id(p), p.requires_grad) for p in self.model.parameters()),
         )
         cached = cache.get("oam_training_programs")

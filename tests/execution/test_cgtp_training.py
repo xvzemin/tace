@@ -42,7 +42,7 @@ from tace.execution.fusion.cgtp.program import (
 from tace.execution.training.workspace import (
     GradientWorkspace,
 )
-from tace.training.loss.normal import NormalLoss
+from tace.training.loss import WeightedSumLoss
 from tests.testing import radial_schedule
 
 
@@ -457,7 +457,7 @@ def test_capture_reuses_warmup_and_tracks_live_inputs(
     monkeypatch.setattr(joint, "JointTraining", ExplicitProgram)
     capture = CapturedTraining(
         adapter,
-        NormalLoss(["energy"], ["mse_energy"], [1.0]),
+        WeightedSumLoss([{"type": "mse_energy"}]),
         workspace,
         maximum=2,
         shared_graph_plan=False,
@@ -560,7 +560,7 @@ def test_capture_releases_pool_before_compiling_partial_batch(monkeypatch, cache
     monkeypatch.setattr(joint, "JointTraining", ExplicitProgram)
     capture = CapturedTraining(
         adapter,
-        NormalLoss(["energy"], ["mse_energy"], [1.0]),
+        WeightedSumLoss([{"type": "mse_energy"}]),
         workspace,
         shared_graph_plan=False,
         defer_new_shapes=True,
@@ -619,10 +619,8 @@ def test_split_joint_batch_preserves_loss_and_gradients(monkeypatch):
     weight = torch.nn.Parameter(torch.tensor(0.3))
     gradients = GradientWorkspace([weight])
     objective = padded_force_loss(
-        NormalLoss(
-            ["energy", "forces"],
-            ["mae_per_atom_energy", "l2mae_free_forces"],
-            [1.0, 1.0],
+        WeightedSumLoss(
+            [{"type": "mae_per_atom_energy"}, {"type": "l2mae_free_forces"}],
         )
     )
 
@@ -1083,10 +1081,12 @@ def test_conversion_checkpoint_and_mixed_derivatives(
             compiled = CgtpTrainingModel.from_tace(
                 CompileTensorModel(source.readout_fn)
             )
-            loss_fn = NormalLoss(
-                targets,
-                ["mae_per_atom_energy", "l2mae_forces", "mae_voigt_stress"],
-                [1.0, 2.0, 3.0],
+            loss_fn = WeightedSumLoss(
+                [
+                    {"type": "mae_per_atom_energy"},
+                    {"type": "l2mae_forces", "weight": 2.0},
+                    {"type": "mae_voigt_stress", "weight": 3.0},
+                ],
             ).cuda()
             batch = dict(data)
             batch["entropy"] = batch["positions"].new_ones(2)
@@ -2126,10 +2126,10 @@ def test_padded_force_objective(dtype, name):
     )
     from tace.training.loss.registry import LOSS_FN
 
-    loss = NormalLoss(["forces"], [name], [1.0], [{"element_weights": [0.7, 1.3]}])
+    loss = WeightedSumLoss([{"type": name, "element_weights": [0.7, 1.3]}])
     fn = LOSS_FN[name]
     padded = padded_force_loss(deepcopy(loss))
-    assert padded.loss_function_name == loss.loss_function_name and LOSS_FN[name] is fn
+    assert padded.terms[0].type == loss.terms[0].type and LOSS_FN[name] is fn
     x = torch.tensor(
         [[1, -2, 3], [2, 4, -3], [0, 0, 0], [0, 0, 0]], dtype=dtype, requires_grad=True
     )

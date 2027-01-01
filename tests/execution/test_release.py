@@ -41,8 +41,8 @@ def test_release_hessian_training(checkpoint, schedule):
     from tace.dataset.quantity import KeySpecification
     from tace.execution.planner import prepare
     from tace.training.finetune import finetune
-    from tace.training.loss import NormalLoss
-    from tace.training.loss.normal import evaluate_hessian
+    from tace.training.loss import WeightedSumLoss
+    from tace.training.loss.weighted_sum import evaluate_hessian
     from tace.training.metrics import SourceMetrics
 
     path = Path.home() / ".cache" / "tace" / f"{checkpoint}.pt"
@@ -54,7 +54,7 @@ def test_release_hessian_training(checkpoint, schedule):
             "finetune_from_model": str(path),
             "finetune": {"type": "full"},
             "dtype": {"model": "float32", "matmul": "ieee"},
-            "loss": {"loss_property": targets},
+            "loss": {"terms": [{"type": f"mse_{p}"} for p in targets]},
         }
     ).to("cuda")
     assert "hessian" in model.readout_fn.model_config["target_property"]
@@ -82,8 +82,8 @@ def test_release_hessian_training(checkpoint, schedule):
             )
         )
     torch.manual_seed(43)
-    batch = collate_graphs(structures, hvp_k=1).to("cuda")
-    objective = NormalLoss(["hessian"], ["mse_hvp_hessian"], [1.0])
+    batch = collate_graphs(structures, hvp_num_vectors=1).to("cuda")
+    objective = WeightedSumLoss([{"type": "mse_hvp_hessian"}])
 
     def evaluate(network):
         output = network(batch)
@@ -94,22 +94,22 @@ def test_release_hessian_training(checkpoint, schedule):
             [g.flatten() for g in grads if g is not None]
         )
 
-    for delta in (None, 0.003):
-        if delta:
-            batch["hvp_delta"] = delta
+    for displacement in (None, 0.003):
+        if displacement:
+            batch["hvp_displacement"] = displacement
         expected = evaluate(model)
         for actual, reference in zip(evaluate(fused), expected, strict=True):
             assert (
                 torch.linalg.vector_norm(actual - reference)
-                < (1e-4 if delta else 1e-5) * reference.norm()
+                < (1e-4 if displacement else 1e-5) * reference.norm()
             )
 
     # Force a coordinate sweep on the CUDA replay path, with ordinary graphs
     # in the same sampler step but outside the differentiated batch.
     samples = [structures[0], *([structures[1]] * 3)]
-    full = collate_graphs(samples, hvp_k=0).to("cuda")
+    full = collate_graphs(samples, hvp_num_vectors=0).to("cuda")
     pred = fused.eval()(full)
-    expected = NormalLoss(["hessian"], ["mse_hessian"], [1.0])(pred, full)
+    expected = WeightedSumLoss([{"type": "mse_hessian"}])(pred, full)
     reference = SourceMetrics("val", [], ["hessian"]).cuda()
     reference.update(pred, full)
     actual = SourceMetrics("val", [], ["hessian"]).cuda()
@@ -1216,11 +1216,11 @@ def test_oam_l_bucket_is_disconnected_and_ignores_padding_in_loss(stress):
     ref = ref + (pred["forces"][:2] - data["forces"]).square().mean()
     if stress:
         ref = ref + (pred["stress"][:1] - data["stress"]).square().mean()
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     targets = ["energy", "forces"] + (["stress"] if stress else [])
     names = ["mse_per_atom_energy", "mse_forces"] + (["mse_stress"] if stress else [])
-    normal = NormalLoss(targets, names, [1.0] * len(names))
+    normal = WeightedSumLoss([{"type": name} for name in names])
     normalized = normal(pred, _pack(data, 4, 9, 1, stress, joint=True))
     torch.testing.assert_close(normalized, ref, atol=1e-12, rtol=1e-12)
     torch.testing.assert_close(val, ref, atol=1e-12, rtol=1e-12)
@@ -1517,7 +1517,7 @@ def test_bucketed_loss_rejects_cross_node_head_and_tracks_objective():
         _loss_signature,
     )
     from tace.models.spherical.readout import ScalarReadout
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     head = ScalarReadout(0, 1, [4], False, 2, 1, True, "4x0e", "1x0e")
     from equivariantx.o3 import Linear
@@ -1527,15 +1527,16 @@ def test_bucketed_loss_rejects_cross_node_head_and_tracks_objective():
     assert not _local_readout(head, Linear)
     glu = ScalarReadout(0, 1, [4], False, 2, 1, True, "4x0e", "1x0e", "glu")
     assert _local_readout(glu, Linear)
-    obj = NormalLoss(
-        ["energy", "forces", "stress"],
-        ["mse_energy", "mae_forces", "mae_voigt_stress"],
-        [1.0, 2.0, 3.0],
-        [{}, {"element_weights": [0.5, 0.8]}, {}],
+    obj = WeightedSumLoss(
+        [
+            {"type": "mse_energy"},
+            {"type": "mae_forces", "weight": 2.0, "element_weights": [0.5, 0.8]},
+            {"type": "mae_voigt_stress", "weight": 3.0},
+        ],
     )
     weights = OmegaConf.create([0.5, 0.8])
     before = _loss_signature(obj)
-    obj.loss_function_kwargs[1]["element_weights"] = weights
+    obj.terms[1].options["element_weights"] = weights
     assert _loss_signature(obj) == before
     weights[0] = 0.9
     assert _loss_signature(obj) != before
@@ -1546,7 +1547,7 @@ def test_release_bucketed_loss_delayed_backward_and_binding():
     from tace import load_tace
     from tace.execution.planner import optimize_model as optimize
     from tace.execution.training.replay_loss import BucketedTrainingLoss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     path = Path.home() / ".cache" / "tace" / "TACE-OAM-7M.pt"
     if not path.is_file():
@@ -1564,11 +1565,12 @@ def test_release_bucketed_loss_delayed_backward_and_binding():
     params = tuple(p for p in model.parameters() if p.requires_grad)
     ref = tuple(p for p in native.parameters() if p.requires_grad)
     opt = torch.optim.SGD(params, lr=1e-4)
-    objective = NormalLoss(
-        targets,
-        ["mse_per_atom_energy", "mae_forces", "mae_voigt_stress"],
-        [0.6, 0.4, 0.2],
-        [{}, {"element_weights": [0.8] * 89}, {}],
+    objective = WeightedSumLoss(
+        [
+            {"type": "mse_per_atom_energy", "weight": 0.6},
+            {"type": "mae_forces", "weight": 0.4, "element_weights": [0.8] * 89},
+            {"type": "mae_voigt_stress", "weight": 0.2},
+        ],
     )
     with (
         params[0].register_hook(lambda g: g * 2),
@@ -1634,8 +1636,8 @@ def test_release_bucketed_loss_delayed_backward_and_binding():
     with pytest.raises(ValueError, match="changed"):
         bucket(a, objective)
     model.readout_fn.cutoff = old
-    objective.loss_property_weights[0] *= 1.5
-    objective.loss_function_kwargs[1]["element_weights"][a["node_type"][0].item()] = 0.5
+    objective.terms[0].weight *= 1.5
+    objective.terms[1].options["element_weights"][a["node_type"][0].item()] = 0.5
     assert bucket(a, objective)[1].item() == pytest.approx(
         objective(native(a), a).item(), rel=3e-4, abs=4e-4
     )
@@ -1800,7 +1802,7 @@ def test_oam_l_microbatch_uses_full_efs_denominators_and_one_update(joint):
     from tace.execution.training.buckets import (
         BucketedEFSTrainingStep,
     )
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     a, b = _batch(), _batch()
     for k in ("positions", "forces", "atomic_numbers", "batch"):
@@ -1830,10 +1832,12 @@ def test_oam_l_microbatch_uses_full_efs_denominators_and_one_update(joint):
     expected.backward()
     baseline.step()
     grad = torch.zeros_like(theta)
-    normal = NormalLoss(
-        ["energy", "forces", "stress"],
-        ["mse_per_atom_energy", "mse_forces", "mse_stress"],
-        [1.0] * 3,
+    normal = WeightedSumLoss(
+        [
+            {"type": "mse_per_atom_energy"},
+            {"type": "mse_forces"},
+            {"type": "mse_stress"},
+        ],
     )
 
     def replay(d):

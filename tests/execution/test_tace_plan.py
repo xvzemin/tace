@@ -174,7 +174,7 @@ def test_cuda_compile_policy(monkeypatch):
     monkeypatch.setattr(_triton, "has_triton", lambda: True)
     model = make_model()
     assert model.readout_fn.compile_backend == "inductor"
-    cfg = {"loss": {"_target_": "tace.training.loss.NormalLoss"}}
+    cfg = {"loss": {"_target_": "tace.training.loss.WeightedSumLoss"}}
     assert policy.training_mode(cfg, model) == "compile"
     model.reset_target_property(["energy", "forces"])
     assert policy.training_mode(dict(cfg, dtype={"matmul": "ieee"}), model) == "compile"

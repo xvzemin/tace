@@ -8,8 +8,9 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import wraps
-from typing import Any, Callable, Iterable, Union
+from typing import Any, Callable, Iterable
 
 import torch
 from omegaconf import ListConfig
@@ -152,70 +153,80 @@ def format_unknown_loss_error(unknown_loss_names: Iterable[str]) -> str:
     )
 
 
-def validate_loss_function_names(loss_function_names: Iterable[str]) -> None:
-    unknown = [
-        loss_name for loss_name in loss_function_names if loss_name not in LOSS_FN
-    ]
-    if unknown:
-        raise ValueError(format_unknown_loss_error(unknown))
+@dataclass
+class LossTerm:
+    """A registered penalty, its prediction target and its fixed settings."""
+
+    type: str
+    target: str
+    weight: float
+    options: dict[str, Any]
 
 
-def hvp_options(names, options):
-    """Resolve the shared directions and displacement for one model evaluation."""
-    projection = None
-    for i, name in enumerate(names):
-        if not name.endswith("_hvp_hessian"):
-            continue
-        kwargs = (options[i] if options else None) or {}
-        k = kwargs.get("k", 1)
-        delta = kwargs.get("delta")
-        if type(k) is not int or k < 1:
-            raise ValueError(f"{name} requires a positive integer k.")
-        if delta is not None and (
-            type(delta) not in (float, int) or not math.isfinite(delta) or delta <= 0
-        ):
-            raise ValueError(
-                "delta must be a finite positive displacement in angstrom."
-            )
-        if projection is not None and projection != (k, delta):
-            raise ValueError("HVP losses must share k and delta.")
-        projection = (k, delta)
-    return projection or (0, None)
-
-
-def prepare_loss_function_kwargs(
-    loss_function_names: Iterable[str],
-    loss_function_kwargs: Union[list[dict[str, Any]], ListConfig, None],
-) -> list[dict[str, Any]]:
-    loss_function_names = list(loss_function_names)
-    validate_loss_function_names(loss_function_names)
-
-    if loss_function_kwargs is None:
-        loss_function_kwargs = [{} for _ in loss_function_names]
-    if not isinstance(loss_function_kwargs, (list, ListConfig)):
-        raise TypeError("loss_function_kwargs must be a list of mappings.")
-    if len(loss_function_kwargs) != len(loss_function_names):
-        raise ValueError(
-            "loss_function_kwargs and loss_function_name must have the same length."
-        )
-
-    prepared = []
-    for loss_name, kwargs in zip(loss_function_names, loss_function_kwargs):
-        if kwargs is None:
-            kwargs = {}
-        if not isinstance(kwargs, Mapping):
-            raise TypeError(f"Parameters for {loss_name!r} must be a mapping.")
-        kwargs = dict(kwargs)
-        if loss_property_name(loss_name) in ("hessian", "direct_hessian"):
-            if kwargs.get("reduction", "structure") not in ("structure", "component"):
-                raise ValueError(
-                    "Hessian reduction must be 'structure' or 'component'."
-                )
+def parse_terms(terms) -> list[LossTerm]:
+    """Resolve flat loss entries without modifying the configuration."""
+    if not isinstance(terms, (list, ListConfig)) or not terms:
+        raise ValueError("loss.terms must be a nonempty list of mappings.")
+    parsed = []
+    for i, term in enumerate(terms):
+        if not isinstance(term, Mapping) or not isinstance(term.get("type"), str):
+            raise ValueError(f"loss.terms[{i}] requires a loss type.")
+        options = dict(term)
+        name = options.pop("type")
+        if name not in LOSS_FN:
+            raise ValueError(format_unknown_loss_error([name]))
+        target = loss_property_name(name)
+        if target not in PROPERTIES:
+            raise ValueError(f"Cannot infer a registered property from loss {name!r}.")
+        weight = options.pop("weight", 1.0)
+        if type(weight) not in (int, float) or not math.isfinite(weight):
+            raise ValueError(f"{name} requires a finite numeric weight.")
+        if target in ("hessian", "direct_hessian") and options.get(
+            "reduction", "structure"
+        ) not in ("structure", "component"):
+            raise ValueError("Hessian reduction must be 'structure' or 'component'.")
         try:
-            inspect.signature(LOSS_FN[loss_name]).bind(None, None, **kwargs)
+            inspect.signature(LOSS_FN[name]).bind(None, None, **options)
         except TypeError as error:
             raise ValueError(
-                f"Invalid parameters for loss function {loss_name!r}: {error}"
+                f"Invalid parameters for loss function {name!r}: {error}"
             ) from error
-        prepared.append(kwargs)
-    return prepared
+        if name.startswith("huber_"):
+            delta = options.get("delta", 0.01)
+            if (
+                type(delta) not in (float, int)
+                or not math.isfinite(delta)
+                or delta <= 0
+            ):
+                raise ValueError(f"{name} requires a finite positive delta.")
+        parsed.append(LossTerm(name, target, weight, options))
+    return parsed
+
+
+def hvp_options(terms):
+    """Resolve the shared vectors and displacement for one model evaluation."""
+    projection = None
+    for term in terms:
+        name = term["type"]
+        if not name.endswith("_hvp_hessian"):
+            continue
+        num_vectors = term.get("num_vectors", 1)
+        displacement = term.get("displacement")
+        if type(num_vectors) is not int or num_vectors < 1:
+            raise ValueError(f"{name} requires a positive integer num_vectors.")
+        if displacement is not None and (
+            type(displacement) not in (float, int)
+            or not math.isfinite(displacement)
+            or displacement <= 0
+        ):
+            raise ValueError("displacement must be finite and positive in angstrom.")
+        if projection is not None and projection != (num_vectors, displacement):
+            raise ValueError("HVP losses must share num_vectors and displacement.")
+        projection = (num_vectors, displacement)
+    if projection and any(
+        loss_property_name(term["type"]) == "hessian"
+        and not term["type"].endswith("_hvp_hessian")
+        for term in terms
+    ):
+        raise ValueError("Do not mix projected and full Hessian losses.")
+    return projection or (0, None)

@@ -365,7 +365,7 @@ def _bucket_objective(model, objective):
         type(host) is CartesianTACE
         and getattr(host.representation, "_tace_execution_regional", False)
         and all(type(m) is UvO2Interaction for m in host.representation.interactions)
-        and _validate_model(model, properties=getattr(objective, "loss_property", ()))
+        and _validate_model(model, properties=getattr(objective, "properties", ()))
         == ("energy", "forces", "stress")
     ):
         raise ValueError(
@@ -833,7 +833,7 @@ def load_training(path, *, device_index=-1, replay_inputs=None):
 
 
 def distributed_training_inputs(model, objective, batch):
-    """Prepare a supported NormalLoss for globally averaged joint training.
+    """Prepare a supported WeightedSumLoss for globally averaged joint training.
 
     Supports energy/force MAE and MSE, free-atom force losses, stress and
     magnetic-force MSE, and direct-Hessian MAE, MSE, L2MAE and Huber losses
@@ -852,17 +852,14 @@ def distributed_training_inputs(model, objective, batch):
     import torch.distributed as dist
 
     from tace.execution.training.buckets import prepare_training_data
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     # Ordinary E/F terms must allow rank-size scaling via the label weights.
     # Free-atom losses already have a global denominator, including Huber.
     supported = {
         "energy": {"mse_per_atom_energy", "mse_energy", "mae_energy"},
         "forces": {"mse_forces", "mae_forces"}
-        | {
-            f"{kind}_free_forces"
-            for kind in ("mse", "mae", "l2mae", "huber", "huber_conditional")
-        },
+        | {f"{kind}_free_forces" for kind in ("mse", "mae", "l2mae", "huber")},
         "stress": {"mse_stress", "mse_voigt_stress"},
         "noncollinear_magnetic_forces": {"mse_noncollinear_magnetic_forces"},
         "direct_hessian": {
@@ -876,13 +873,8 @@ def distributed_training_inputs(model, objective, batch):
     mean_count = {"energy": 0, "forces": 1, "noncollinear_magnetic_forces": 1}
     contract = None
     error = None
-    if (
-        type(objective) is NormalLoss
-        and len(objective.loss_property) == len(objective.loss_function_name)
-        and all(
-            fn in supported.get(key, ())
-            for key, fn in zip(objective.loss_property, objective.loss_function_name)
-        )
+    if type(objective) is WeightedSumLoss and all(
+        term.type in supported.get(term.target, ()) for term in objective.terms
     ):
         # Prepare locally before *any* label-count collective. A missing graph
         # field, label or weight on one rank must not strand its peers.
@@ -897,15 +889,15 @@ def distributed_training_inputs(model, objective, batch):
                 "edge_index",
                 "edge_shifts",
                 "entropy",
-                *objective.loss_property,
-                *(f"{k}_weight" for k in objective.loss_property),
+                *objective.properties,
+                *(f"{k}_weight" for k in objective.properties),
             }
-            if "noncollinear_magnetic_forces" in objective.loss_property:
+            if "noncollinear_magnetic_forces" in objective.properties:
                 required.add("initial_noncollinear_magmoms")
             if "free_forces" in objective.count_properties:
                 required.add("fixed")
                 if {"mse_forces", "mae_forces"}.intersection(
-                    objective.loss_function_name
+                    term.type for term in objective.terms
                 ):
                     required.add("source_idx")
             missing = required.difference(data)
@@ -918,11 +910,9 @@ def distributed_training_inputs(model, objective, batch):
                 or data["batch"].shape != (atoms,)
             ):
                 raise ValueError("Expected one boolean fixed flag per atom")
-            if "direct_hessian" in objective.loss_property:
-                for key, kwargs in zip(
-                    objective.loss_property, objective.loss_function_kwargs
-                ):
-                    if key == "direct_hessian" and kwargs.get(
+            if "direct_hessian" in objective.properties:
+                for term in objective.terms:
+                    if term.target == "direct_hessian" and term.options.get(
                         "reduction", "structure"
                     ) not in ("structure", "component"):
                         raise ValueError(
@@ -954,15 +944,15 @@ def distributed_training_inputs(model, objective, batch):
                 and data["entropy"].shape == (structures,)
                 and all(
                     data[f"{k}_weight"].shape == (structures,)
-                    for k in objective.loss_property
+                    for k in objective.properties
                 )
                 and all(
                     data[f"{k}_weight"].dtype in (torch.float32, torch.float64)
-                    for k in objective.loss_property
+                    for k in objective.properties
                     if k in mean_count
                 )
                 and (
-                    "noncollinear_magnetic_forces" not in objective.loss_property
+                    "noncollinear_magnetic_forces" not in objective.properties
                     or data["initial_noncollinear_magmoms"].shape
                     == data["noncollinear_magnetic_forces"].shape
                     == (atoms, 3)
@@ -975,10 +965,7 @@ def distributed_training_inputs(model, objective, batch):
             ):
                 params, buffers = _training_state(model, objective)
                 contract = (
-                    tuple(objective.loss_property),
-                    tuple(objective.loss_function_name),
-                    tuple(objective.loss_property_weights),
-                    objective.loss_function_kwargs,
+                    objective.terms,
                     tuple(
                         sorted(
                             k for k, v in data.items() if isinstance(v, torch.Tensor)
@@ -1003,7 +990,7 @@ def distributed_training_inputs(model, objective, batch):
     ]
     if failures or any(s != contract for s, _, _ in reports):
         raise ValueError(
-            "Expected matching supported NormalLoss terms, complete nonempty shards "
+            "Expected matching supported WeightedSumLoss terms, complete nonempty shards "
             "and FP32/FP64 energy/force label weights on all ranks; "
             + ("; ".join(failures) or "rank contracts differ")
         )
@@ -1018,7 +1005,7 @@ def distributed_training_inputs(model, objective, batch):
     for key, i in mean_count.items():
         if key == "forces" and "free_forces" in objective.count_properties:
             continue
-        if key in objective.loss_property and not (
+        if key in objective.properties and not (
             "source_idx" in data and key in ("energy", "forces")
         ):
             scale = (sizes[i] * world) / sum(

@@ -103,7 +103,7 @@ class TensorModel(torch.nn.Module):
     def _evaluate(self, data, *, budget=0, tile=0, curvature=True):
         if (
             "replay_graphs" in data
-            and "hvp_delta" not in data
+            and "hvp_displacement" not in data
             and self.flags.compute_hessian
             and not (budget or tile or self.get_embedding_property())
             and set(self.get_target_property())
@@ -115,7 +115,9 @@ class TensorModel(torch.nn.Module):
             data["_bounded"] = True
         # Stress preparation replaces positions and cells with their strained views.
         original = (
-            data.copy() if "hvp_delta" in data or "hessian_graphs" in data else data
+            data.copy()
+            if "hvp_displacement" in data or "hessian_graphs" in data
+            else data
         )
         graph = self.prepare_graph(data)
         if tile:
@@ -137,8 +139,10 @@ class TensorModel(torch.nn.Module):
     ) -> Dict[str, torch.Tensor]:
         """Prepare element indices, FP64 physical inputs, and property-specific data."""
         data = dict(data.items())
-        if self.training and "hvp_delta" in data:
-            check_finite_difference(self.readout_fn.model_config, data["hvp_delta"])
+        if self.training and "hvp_displacement" in data:
+            check_finite_difference(
+                self.readout_fn.model_config, data["hvp_displacement"]
+            )
         if "node_type" not in data:
             numbers = self.readout_fn.atomic_numbers.to(data["atomic_numbers"].device)
             indices = torch.searchsorted(numbers, data["atomic_numbers"])

@@ -555,7 +555,7 @@ print(json.dumps(history))
     ],
 )
 def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     for variable in ACCELERATION_ENV.values():
         monkeypatch.setenv(variable, "0")
@@ -613,7 +613,12 @@ def test_regional_aoti_live_joint_training(tmp_path, monkeypatch, basis):
         properties.append("direct_hessian")
         loss_functions.append("mse_direct_hessian")
         weights.append(3.0)
-    obj = NormalLoss(properties, loss_functions, weights).train()
+    obj = WeightedSumLoss(
+        [
+            {"type": name, "weight": weight}
+            for name, weight in zip(loss_functions, weights, strict=True)
+        ]
+    ).train()
     batch = graph("cuda")
     if basis == "cgtp":
         del batch["fidelity_idx"]  # The export sample deliberately has no head IDs.
@@ -837,7 +842,7 @@ def test_hip_pair_table_free_joint_keeps_rowwise(monkeypatch):
 @pytest.mark.parametrize("package", [False, True], ids=["eager", "aoti"])
 def test_hip_rowwise_two_adamw_steps(tmp_path, monkeypatch, package):
     """Same signed block labels and two live AdamW updates; the AOTI graph owns no optimizer."""
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     for flag in ACCELERATION_ENV.values():
         monkeypatch.setenv(flag, "0")
@@ -861,10 +866,13 @@ def test_hip_rowwise_two_adamw_steps(tmp_path, monkeypatch, package):
     ]
     keys = ("energy", "forces", "stress", "direct_hessian")
     obj = (
-        NormalLoss(
-            list(keys),
-            ["mse_per_atom_energy", "mse_forces", "mse_stress", "mse_direct_hessian"],
-            [1.0, 2.0, 15.0, 3.0],
+        WeightedSumLoss(
+            [
+                {"type": "mse_per_atom_energy"},
+                {"type": "mse_forces", "weight": 2.0},
+                {"type": "mse_stress", "weight": 15.0},
+                {"type": "mse_direct_hessian", "weight": 3.0},
+            ],
         )
         .cuda()
         .train()

@@ -9,7 +9,7 @@ import torch.distributed as dist
 
 from tace.execution.compile import training as aoti
 from tace.models.adapter import TensorModel
-from tace.training.loss.normal import NormalLoss
+from tace.training.loss import WeightedSumLoss
 
 
 @pytest.mark.parametrize("num_graphs", [1, 2])
@@ -69,15 +69,13 @@ class PairEnergy(torch.nn.Module):
 
 
 def objective():
-    return NormalLoss(
-        PairEnergy.target_property,
+    return WeightedSumLoss(
         [
-            "mse_per_atom_energy",
-            "mse_forces",
-            "mse_stress",
-            "mse_noncollinear_magnetic_forces",
+            {"type": "mse_per_atom_energy"},
+            {"type": "mse_forces", "weight": 0.7},
+            {"type": "mse_stress", "weight": 4.0},
+            {"type": "mse_noncollinear_magnetic_forces", "weight": 2.5},
         ],
-        [1.0, 0.7, 4.0, 2.5],
     )
 
 
@@ -315,11 +313,15 @@ def _gloo_checks(rank, rendezvous):
     try:
         model = Prepared()
         hip = _hip_shard(rank, (1.0, 0.0, 1.0))
-        split = NormalLoss(
-            ["direct_hessian"] * 2,
-            ["huber_diagonal_direct_hessian", "l2mae_off_diagonal_direct_hessian"],
-            [1.0, 0.5],
-            [{}, {"reduction": "component"}],
+        split = WeightedSumLoss(
+            [
+                {"type": "huber_diagonal_direct_hessian"},
+                {
+                    "type": "l2mae_off_diagonal_direct_hessian",
+                    "weight": 0.5,
+                    "reduction": "component",
+                },
+            ],
         )
         prepared, _, _ = aoti.distributed_training_inputs(model, split, hip)
         assert prepared["_valid_direct_hessian_diagonal_pair_count"] == 2 + 4
@@ -327,20 +329,22 @@ def _gloo_checks(rank, rendezvous):
         pred = {"direct_hessian": torch.zeros_like(hip["direct_hessian"])}
         torch.testing.assert_close(split(pred, prepared), split(pred, hip))
         hip["fixed"] = torch.arange(len(hip["positions"])) < 2
-        free = NormalLoss(["forces"], ["l2mae_free_forces"], [1.0])
+        free = WeightedSumLoss([{"type": "l2mae_free_forces"}])
         prepared, _, _ = aoti.distributed_training_inputs(model, free, hip)
         assert prepared["_valid_free_forces_count"] == 5
         torch.testing.assert_close(prepared["forces_weight"], hip["forces_weight"])
         hip["source_idx"] = torch.zeros_like(hip["ptr"][:-1])
-        mixed = NormalLoss(
-            ["energy", "forces", "forces"],
-            ["mse_energy", "mae_forces", "mse_free_forces"],
-            [1.0, 2.0, 0.5],
+        mixed = WeightedSumLoss(
+            [
+                {"type": "mse_energy"},
+                {"type": "mae_forces", "weight": 2.0},
+                {"type": "mse_free_forces", "weight": 0.5},
+            ],
         )
         prepared, _, _ = aoti.distributed_training_inputs(model, mixed, hip)
         pred = {key: torch.zeros_like(hip[key]) for key in ("energy", "forces")}
         torch.testing.assert_close(mixed(pred, prepared), mixed(pred, hip))
-        objective = NormalLoss(["forces"], ["mse_forces"], [1.0])
+        objective = WeightedSumLoss([{"type": "mse_forces"}])
         shard = batch([2], 0, "cpu")
         # 2**24+1 does not fit in FP32. Only tensor metadata is needed for
         # normalization; test the real integer arithmetic without a huge allocation.
@@ -380,7 +384,7 @@ def _gloo_checks(rank, rendezvous):
                 model, objective, {**shard, "fail": True} if rank == 1 else shard
             )
         prop = "noncollinear_magnetic_forces"
-        spin_loss = NormalLoss([prop], ["mse_" + prop], [1.0])
+        spin_loss = WeightedSumLoss([{"type": "mse_" + prop}])
         for key in (prop, "initial_noncollinear_magmoms"):
             spin_batch = batch([2], 0, "cpu")
             if rank == 1:
@@ -428,14 +432,15 @@ def _hip_shard(rank, weights, device="cpu"):
 
 def _hip_objective(reduction, mae=False):
     if mae:
-        return NormalLoss(
-            ["energy", "forces", "direct_hessian"],
-            ["mae_energy", "mae_forces", "mae_direct_hessian"],
-            [1.0, 10.0, 25.0],
-            [{}, {}, {"reduction": reduction}],
+        return WeightedSumLoss(
+            [
+                {"type": "mae_energy"},
+                {"type": "mae_forces", "weight": 10.0},
+                {"type": "mae_direct_hessian", "weight": 25.0, "reduction": reduction},
+            ],
         )
-    return NormalLoss(
-        ["direct_hessian"], ["mse_direct_hessian"], [2.3], [{"reduction": reduction}]
+    return WeightedSumLoss(
+        [{"type": "mse_direct_hessian", "weight": 2.3, "reduction": reduction}]
     )
 
 
@@ -461,7 +466,7 @@ def _hip_worker(rank, directory, mae):
     torch.cuda.set_device(device)
     records = torch.load(directory / "hip.pt", weights_only=True, map_location=device)
     host = physics_model("direct_hessian").to(device).train()
-    host.reset_target_property(_hip_objective("component", mae).loss_property)
+    host.reset_target_property(_hip_objective("component", mae).properties)
     host.load_state_dict(records["state"])
     opt = _hip_optimizer(host) if mae else None
     model = optimize(host, backend="torch", task="training")
@@ -553,7 +558,7 @@ def _hip_worker(rank, directory, mae):
             with pytest.raises(ValueError, match="rank 1: unsupported objective"):
                 aoti.distributed_training_inputs(
                     model,
-                    NormalLoss([k], [fn], [1.0]) if rank else obj,
+                    WeightedSumLoss([{"type": fn}]) if rank else obj,
                     shard,
                 )
     finally:
@@ -573,7 +578,7 @@ def test_distributed_hip_against_global_native(tmp_path, monkeypatch, mae):
     torch.set_default_dtype(torch.float64)
     torch.manual_seed(271)
     host = physics_model("direct_hessian").train()
-    host.reset_target_property(_hip_objective("component", mae).loss_property)
+    host.reset_target_property(_hip_objective("component", mae).properties)
     initial = {n: t.clone() for n, t in host.state_dict().items()}
     opt = _hip_optimizer(host) if mae else None
     cases = []

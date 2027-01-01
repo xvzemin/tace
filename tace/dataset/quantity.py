@@ -876,10 +876,11 @@ class KeySpecification(dict):
 
 
 def get_target_property(cfg: Dict) -> List[str]:
-    loss_property = cfg["loss"].get("loss_property", None)
-    assert isinstance(loss_property, list)
-    assert set(loss_property).issubset(list(PROPERTIES))
-    return list(dict.fromkeys(loss_property))
+    """Infer ordered model targets from the registered training penalties."""
+    from tace.training.loss.registry import parse_terms
+
+    terms = parse_terms(cfg["loss"]["terms"])
+    return list(dict.fromkeys(term.target for term in terms))
 
 
 def representation_inputs(config: Dict) -> List[str]:
@@ -898,9 +899,9 @@ def representation_inputs(config: Dict) -> List[str]:
     return inputs
 
 
-def get_embedding_property(cfg: Dict) -> List[str]:
+def get_embedding_property(model_config: Dict, target_property: List[str]) -> List[str]:
     embedding_property = []
-    for target in get_need_property(get_target_property(cfg), training=True):
+    for target in get_need_property(target_property, training=True):
         required = (
             PROPERTIES[target]["must_be_with"]
             + PROPERTIES[target]["requires_grad_with"]
@@ -912,7 +913,7 @@ def get_embedding_property(cfg: Dict) -> List[str]:
                 and p not in embedding_property
             ):
                 embedding_property.append(p)
-    for name in representation_inputs(cfg["model"]["config"]):
+    for name in representation_inputs(model_config):
         if name not in embedding_property:
             embedding_property.append(name)
     return embedding_property

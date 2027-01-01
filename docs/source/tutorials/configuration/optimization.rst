@@ -20,6 +20,7 @@ checkpoint selection, early stopping or scheduling. It does not change
 the training loss.
 
 .. dropdown:: Example: synth_metric
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: synth_metric
@@ -36,6 +37,7 @@ such as ``lr`` and ``weight_decay``. The base configuration uses
 overrides the optimizer in the :doc:`3BPA configuration <index>` with hybrid Muon.
 
 .. dropdown:: Example: optimizer
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: optimizer
@@ -51,6 +53,7 @@ Set ``scheduler._target_`` to the schedule and ``extra.interval`` to
 set ``extra.monitor`` to a logged validation metric.
 
 .. dropdown:: Example: scheduler
+   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: scheduler

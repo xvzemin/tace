@@ -120,7 +120,11 @@ def resolve_precision(cfg: dict, *, training: bool = False) -> PrecisionPolicy:
             raise ValueError("dtype.matmul conflicts with TACE_USE_TF32.")
         options["matmul"] = tf32_mode
     if options.get("matmul") is None:
-        hessian = "hessian" in (cfg.get("loss") or {}).get("loss_property", ())
+        hessian = False
+        if training and (cfg.get("loss") or {}).get("terms"):
+            from tace.dataset.quantity import get_target_property
+
+            hessian = "hessian" in get_target_property(cfg)
         options["matmul"] = (
             "tf32"
             if training and not hessian and options.get("autocast") is None

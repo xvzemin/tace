@@ -3,10 +3,10 @@
 Loss functions
 ==============
 
-In the ``loss`` section of
-:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`,
-match each property with a function, a weight and an argument dictionary
-in the same order. Use ``{}`` for defaults. Repeat a property to combine losses.
+Add one entry per loss to ``loss.terms`` in
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
+Each ``type`` identifies the target property. Set ``weight`` (default 1.0)
+and any options on the same entry. Multiple terms can target the same property.
 
 For example, :download:`examples/train/benchmark/3BPA/o3.yaml <../../../../examples/train/benchmark/3BPA/o3.yaml>`
 weights the force loss ten times as heavily as the energy loss:
@@ -34,7 +34,7 @@ of :math:`(3,4,0)` on one atom gives ``mae_forces`` of :math:`7/3` but
      - Vector norm :math:`\lVert\mathbf r\rVert_2` or matrix Frobenius norm. For scalars this equals MAE.
    * - ``huber``
      - :math:`r^2/2` for :math:`|r|\leq\delta`, otherwise :math:`\delta(|r|-\delta/2)`.
-       Set ``huber_delta`` to change :math:`\delta` (default 0.01).
+       Set ``delta`` to change the threshold (default 0.01).
 
 The last part of the name is the :doc:`property <../reference/properties>`.
 For example, ``mse_per_atom_energy`` divides each structure's energy error by
@@ -42,36 +42,31 @@ its atom count **before** squaring. Use ``mse_energy`` for total energies.
 
 .. dropdown:: Weights and optional arguments
 
-   * ``tace.training.loss.NormalLoss`` sums the weighted terms. Set
-     ``normalize: true`` to divide the weights by their sum.
+   * ``tace.training.loss.WeightedSumLoss`` sums the weighted terms.
    * ``tace.training.loss.UncertaintyLoss`` learns a weight for each term.
      Set ``loss._target_`` to this class and supply positive initial weights.
    * Set ``loss_weights`` on a :doc:`dataset source <dataset>` to change
      how much its labels contribute without changing the sampling rate.
    * For atom-level losses, ``element_weights`` takes one value per model
      element in increasing atomic-number order. For example, use
-     ``{huber_delta: 0.02, element_weights: [1.0, 2.0]}`` for
-     ``huber_forces`` in a two-element model.
+     ``{type: huber_forces, delta: 0.02, element_weights: [1.0, 2.0]}``
+     in a two-element model.
 
 Force losses
 ------------
 
-Keep ``forces`` in ``loss_property``. Use ``l2mae_forces`` for all atoms or
+Use ``l2mae_forces`` for all atoms or
 ``l2mae_free_forces`` to average over labeled free atoms only.
 TACE marks an atom as ``fixed`` if explicitly flagged or if ASE constraints
 or ``move_mask`` block all three axes. If no atom is free, the free-force
 loss is zero. Energy and stress losses are unchanged.
 
-.. dropdown:: Conditional Huber and direct-force regularization
+.. dropdown:: Direct-force regularization
 
-   * ``huber_conditional_forces`` reduces the Huber threshold for large
-     reference forces. At force norms of 100, 200 and 300 eV/Å, the factor
-     applied to ``huber_delta`` changes from 1 to 0.7, 0.4 and 0.1, respectively.
-   * ``huber_conditional_free_forces`` applies the same rule to free atoms only.
-   * ``mse_curl_direct_forces`` penalizes a sampled difference between
-     transposed entries of the force Jacobian. Use it alongside a
-     ``direct_forces`` loss, not as a replacement for force labels.
-     Positions must require gradients before the forward pass.
+   ``mse_curl_direct_forces`` penalizes a sampled difference between
+   transposed entries of the force Jacobian. Use it alongside a
+   ``direct_forces`` loss, not as a replacement for force labels.
+   Positions must require gradients before the forward pass.
 
 .. _conservative-hessians:
 
@@ -93,19 +88,19 @@ in eV/Å². Missing labels do not contribute.
 .. dropdown:: Train with Hessian–vector products (HVPs)
 
    Compare the action of the Hessian on random directions instead of
-   building the full predicted matrix during training. In ``tace.yaml``,
-   keep ``loss._target_`` and replace the four lists:
+   building the full predicted matrix during training:
 
    .. code-block:: yaml
 
       loss:
-        loss_property: [energy, forces, hessian]
-        loss_function_name: [mse_per_atom_energy, mae_forces, mse_hvp_hessian]
-        loss_property_weights: [1.0, 1.0, 1.0]
-        loss_function_kwargs: [{}, {}, {k: 1, delta: null}]
+        _target_: tace.training.loss.WeightedSumLoss
+        terms:
+          - {type: mse_per_atom_energy, weight: 1.0}
+          - {type: mae_forces, weight: 1.0}
+          - {type: mse_hvp_hessian, weight: 1.0, num_vectors: 1, displacement: null}
 
-   ``k`` is the number of random sign directions per structure. Use
-   ``delta: null`` for automatic differentiation or a positive step in Å
+   ``num_vectors`` sets the number of random sign vectors per structure (default 1).
+   Use ``displacement: null`` (default) for automatic differentiation or a positive step in Å
    for centered force differences. The latter requires
    ``model.config.dropout.stochastic_depth: 0``.
 
@@ -113,14 +108,13 @@ in eV/Å². Missing labels do not contribute.
    MAE and Huber average projected components; L2MAE averages the three-component
    response norm per atom and direction.
 
-   All HVP terms must share ``k`` and ``delta``. Do not mix projected and full
+   All HVP terms must share ``num_vectors`` and ``displacement``. Do not mix projected and full
    losses on ``hessian``. Validation and test use the full Hessian.
 
 Loss names by property
 ----------------------
 
-Use the property name in ``loss_property`` and one of the listed names in
-``loss_function_name``. A loss requires a model that predicts that property.
+Set ``type`` to one of the names below. The model must predict the corresponding property.
 
 .. dropdown:: Energy and forces
 
@@ -133,8 +127,6 @@ Use the property name in ``loss_property`` and one of the listed names in
       * All atoms: ``mse_forces``, ``mae_forces``, ``l2mae_forces``, ``huber_forces``
       * Free atoms: ``mse_free_forces``, ``mae_free_forces``, ``l2mae_free_forces``,
         ``huber_free_forces``
-      * Conditional: ``huber_conditional_forces``
-      * Conditional, free atoms: ``huber_conditional_free_forces``
 
    ``direct_forces``
       * All atoms: ``mse_direct_forces``, ``mae_direct_forces``, ``l2mae_direct_forces``,

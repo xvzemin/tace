@@ -192,9 +192,11 @@ def prepare_direct_hessian_inputs(data, cutoff):
 # Conservative Hessians from force derivatives.
 
 
-def check_finite_difference(config, delta):
+def check_finite_difference(config, displacement):
     """The two displacements must evaluate the same deterministic potential."""
-    if delta is not None and (config.get("dropout") or {}).get("stochastic_depth", 0):
+    if displacement is not None and (config.get("dropout") or {}).get(
+        "stochastic_depth", 0
+    ):
         raise ValueError(
             "Finite-difference Hessian training requires dropout.stochastic_depth=0."
         )
@@ -285,7 +287,7 @@ def conservative_hessian(model, data, forces, positions, energy):
             return energy.reshape(-1)[:0].reshape(0, 3, width)
         geometry = hessian_subgraph(model, data)
         positions = geometry["positions"].detach()
-        if "hvp_delta" not in data:
+        if "hvp_displacement" not in data:
             forces = force_at(model, geometry, positions, create_graph=True)
     else:
         geometry = data
@@ -297,7 +299,7 @@ def conservative_hessian(model, data, forces, positions, energy):
             create_graph=model.training,
             consume=data.get("_hessian_consumer"),
         )
-    if "hvp_delta" not in data:
+    if "hvp_displacement" not in data:
         return hessian_products(
             forces, positions, probes.movedim(-1, 0), create_graph=model.training
         ).movedim(0, -1)
@@ -306,14 +308,14 @@ def conservative_hessian(model, data, forces, positions, energy):
         model,
         geometry,
         probes,
-        data["hvp_delta"],
+        data["hvp_displacement"],
         lambda batch: force_at(
             model, batch, batch["positions"], create_graph=model.training
         ),
     )
 
 
-def finite_difference_products(model, data, probes, step, forces):
+def finite_difference_products(model, data, probes, displacement, forces):
     """Evaluate the two signs together on identical, disconnected copies of the graph."""
     origin = data["positions"].detach()
     n = len(origin)
@@ -343,10 +345,10 @@ def finite_difference_products(model, data, probes, step, forces):
     pair = model.prepare_property_data(pair)
     products = []
     for direction in probes.unbind(-1):
-        offset = step * direction
+        offset = displacement * direction
         positions = torch.cat((origin - offset, origin + offset))
         minus, plus = forces(dict(pair, positions=positions)).chunk(2)
-        products.append((minus - plus) / (2 * step))
+        products.append((minus - plus) / (2 * displacement))
     return torch.stack(products, dim=-1)
 
 

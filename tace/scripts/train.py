@@ -92,7 +92,7 @@ def build(cfg: DictConfig):
         OmegaConf.to_container(cfg, resolve=True, structured_config_mode="dict")
     )
     target_property = get_target_property(cfg)
-    embedding_property = get_embedding_property(cfg)
+    embedding_property = get_embedding_property(cfg["model"]["config"], target_property)
 
     # Resolve the effective element table before selecting normalization statistics.
     statistics = None

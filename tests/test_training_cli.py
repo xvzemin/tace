@@ -40,12 +40,11 @@ def test_training_policy(monkeypatch, optimizer):
     cfg = {
         "optimizer": {"_target_": optimizer},
         "loss": {
-            "_target_": "tace.training.loss.NormalLoss",
-            "loss_property": ["energy", "forces", "stress"],
-            "loss_function_name": [
-                "mae_per_atom_energy",
-                "l2mae_forces",
-                "mae_voigt_stress",
+            "_target_": "tace.training.loss.WeightedSumLoss",
+            "terms": [
+                {"type": "mae_per_atom_energy"},
+                {"type": "l2mae_forces"},
+                {"type": "mae_voigt_stress"},
             ],
         },
         "trainer": {
@@ -54,7 +53,7 @@ def test_training_policy(monkeypatch, optimizer):
         },
     }
     head = torch.nn.Module()
-    head.target_property = cfg["loss"]["loss_property"]
+    head.target_property = ["energy", "forces", "stress"]
     model = TensorModel(head)
     monkeypatch.setattr(policy, "use_cuda", lambda cfg: True)
     monkeypatch.setattr(policy, "resolve_backend", lambda: "cuda")
@@ -74,8 +73,7 @@ def test_training_policy(monkeypatch, optimizer):
     for force_loss in ("l2mae_forces", "l2mae_free_forces", "mae_forces"):
         ef = dict(
             cfg["loss"],
-            loss_property=["energy", "forces"],
-            loss_function_name=["mae_per_atom_energy", force_loss],
+            terms=[{"type": "mae_per_atom_energy"}, {"type": force_loss}],
         )
         assert policy.capture_supported(dict(cfg, loss=ef), "auto") == (
             force_loss != "mae_forces"

@@ -242,7 +242,7 @@ def evaluate(args, device, dataset, graph_input, batch_size):
         dataset,
         batch_size=batch_size,
         shuffle=False,
-        hvp_k=0 if args.test and "hessian" in target_property else None,
+        hvp_num_vectors=0 if args.test and "hessian" in target_property else None,
     )
     for batch, indices in ordered_batches(dataloader, primary):
         if graph_input:

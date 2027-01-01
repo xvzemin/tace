@@ -3,38 +3,11 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from typing import Dict, List, Optional
+from typing import Dict
 
 import torch
 
-from .common import apply_element_weights
-from .registry import register_free_forces, register_loss
-
-
-@register_loss
-def huber_conditional_forces(
-    pred: Dict[str, torch.Tensor],
-    label: Dict[str, torch.Tensor],
-    huber_delta: float = 0.01,
-    element_weights: Optional[List[float]] = None,
-) -> torch.Tensor:
-    pred_forces = pred["forces"]
-    label_forces = label["forces"]
-    norms = torch.linalg.vector_norm(label_forces, dim=-1, keepdim=True)
-    factor = torch.where(
-        norms < 100,
-        1.0,
-        torch.where(norms < 200, 0.7, torch.where(norms < 300, 0.4, 0.1)),
-    )
-    delta = huber_delta * factor.to(label_forces.dtype)
-    weight = (label["entropy"] * label["forces_weight"])[label["batch"]].unsqueeze(-1)
-    error = ((pred_forces - label_forces) * weight).abs()
-    quadratic = torch.minimum(error, delta)
-    se = quadratic * (error - 0.5 * quadratic)
-    return torch.mean(apply_element_weights(se, label, element_weights))
-
-
-huber_conditional_free_forces = register_free_forces(huber_conditional_forces)
+from .registry import register_loss
 
 
 @register_loss

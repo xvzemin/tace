@@ -760,7 +760,7 @@ def test_joint_training_gradients(
     from tace.execution.compile import joint
     from tace.models.adapter import TensorModel
     from tace.models.sigma_reparam import update_sigma_reparam
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
     from tace.training.loss.uncertainty import UncertaintyLoss
 
     if "dynamic_shapes" not in inspect.signature(torch.compile).parameters:
@@ -798,10 +798,12 @@ def test_joint_training_gradients(
     model.readout_fn.register_parameter(
         "unused", torch.nn.Parameter(next(model.parameters()).new_ones(2))
     )
-    loss_fn = (UncertaintyLoss if uncertainty else NormalLoss)(
-        targets,
-        ["mae_per_atom_energy", "l2mae_forces", "mae_voigt_stress"],
-        [1.0, 2.0, 3.0],
+    loss_fn = (UncertaintyLoss if uncertainty else WeightedSumLoss)(
+        [
+            {"type": "mae_per_atom_energy"},
+            {"type": "l2mae_forces", "weight": 2.0},
+            {"type": "mae_voigt_stress", "weight": 3.0},
+        ],
     )
     loss_fn.to(next(model.parameters()).device)
     parameters = tuple(
@@ -1003,11 +1005,11 @@ def test_joint_artifact_metadata():
 
 def test_joint_cache_separates_broadcast_and_dynamic_reciprocal_rows(monkeypatch):
     from tace.execution.compile import joint
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model = torch.nn.Linear(2, 1)
     model._compiled_cache = {}
-    objective = NormalLoss(["energy"], ["mse_energy"], [1.0])
+    objective = WeightedSumLoss([{"type": "mse_energy"}])
     monkeypatch.setattr(joint, "supports_joint_loss", lambda *args: True)
     # Cache dispatch only. One representative row is a static dimension;
     # two or more rows belong to the same dynamic program.
@@ -1045,14 +1047,14 @@ def test_joint_artifact_fixed_and_dynamic_shapes(tmp_path, monkeypatch):
 
     from tace.execution.compile import joint
     from tace.execution.compile.artifact import JointArtifactCache
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     if "dynamic_shapes" not in inspect.signature(
         torch.compile
     ).parameters or not hasattr(torch._inductor, "CompiledArtifact"):
         pytest.skip("Joint training artifact cache unavailable")
     model = SimpleNamespace(readout_fn=SimpleNamespace(), shape_padding=False)
-    objective = NormalLoss(["energy"], ["mse_energy"], [1.0])
+    objective = WeightedSumLoss([{"type": "mse_energy"}])
 
     class Loss(torch.nn.Linear):
         def forward(self, edge_index, positions):
@@ -1772,10 +1774,8 @@ def test_lightning_model_training_precision(monkeypatch, dtype, interaction, com
         dataset={"sources": {"default": {"train": "train.xyz"}}},
         model={"config": config},
         loss=dict(
-            _target_="tace.training.loss.NormalLoss",
-            loss_property=["energy", "forces"],
-            loss_function_name=["mse_energy", "mse_forces"],
-            loss_property_weights=[1.0, 1.0],
+            _target_="tace.training.loss.WeightedSumLoss",
+            terms=[{"type": "mse_energy"}, {"type": "mse_forces"}],
         ),
         optimizer=dict(_target_="torch.optim.SGD", lr=1e-3),
     )
@@ -1875,18 +1875,9 @@ def test_model_input_properties_include_required_embeddings():
         "initial_collinear_magmoms",
         "initial_noncollinear_magmoms",
     }.issubset(SUPPORTED_EMBEDDING_PROPERTIES)
-    cfg = {
-        "loss": {
-            "loss_property": [
-                "charges",
-                "collinear_magnetic_forces",
-                "noncollinear_magnetic_forces",
-            ]
-        },
-        "model": {"config": {"atomic_basis": {"type": "cgtp"}}},
-    }
-
-    assert get_embedding_property(cfg) == [
+    config = {"atomic_basis": {"type": "cgtp"}}
+    targets = ["charges", "collinear_magnetic_forces", "noncollinear_magnetic_forces"]
+    assert get_embedding_property(config, targets) == [
         "total_charge",
         "initial_collinear_magmoms",
         "initial_noncollinear_magmoms",
@@ -1944,7 +1935,7 @@ def test_compile_direct_hessian(dtype, interaction_type):
         else:
             torch.testing.assert_close(actual_grad, expected_grad)
 
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     training_data = model.prepare_property_data(dict(sample))
     training_data.update(
@@ -1955,11 +1946,15 @@ def test_compile_direct_hessian(dtype, interaction_type):
     check_joint_property_loss(
         model,
         training_data,
-        NormalLoss(
-            ["direct_hessian", "direct_hessian"],
-            ["mse_diagonal_direct_hessian", "mae_off_diagonal_direct_hessian"],
-            [1.0, 0.25],
-            [{}, {"reduction": "component"}],
+        WeightedSumLoss(
+            [
+                {"type": "mse_diagonal_direct_hessian"},
+                {
+                    "type": "mae_off_diagonal_direct_hessian",
+                    "weight": 0.25,
+                    "reduction": "component",
+                },
+            ],
         ),
     )
 
@@ -2107,7 +2102,7 @@ def _magnetic_embedding_sample() -> dict[str, torch.Tensor]:
 
 
 def test_compile_conservative_hessian():
-    from tace.training.loss import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     readout = _MagneticEmbeddingReadout("uv_o2_mag").double()
     readout.compile_backend = "aot_eager"
@@ -2122,9 +2117,9 @@ def test_compile_conservative_hessian():
         hessian_weight=torch.ones(1),
         entropy=torch.ones(1),
     )
-    for delta in (None, 0.003):
-        loss_fn = NormalLoss(
-            ["hessian"], ["mse_hvp_hessian"], [1.0], [{"delta": delta}]
+    for displacement in (None, 0.003):
+        loss_fn = WeightedSumLoss(
+            [{"type": "mse_hvp_hessian", "displacement": displacement}]
         )
         output, loss = model.forward_loss(sample, loss_fn)
         torch.testing.assert_close(output["hvp"], 2 * directions)
@@ -2198,10 +2193,10 @@ def test_aoti_charges_defaults_to_neutral_input():
     assert "total_charge" in json.loads(metadata["tace_embedding_property"])
     assert json.loads(metadata["tace_output_keys"]) == ["charges"]
 
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model.readout_fn.scale.requires_grad_(True)
-    loss_fn = NormalLoss(["charges"], ["mse_charges"], [1.0])
+    loss_fn = WeightedSumLoss([{"type": "mse_charges"}])
     for n in (3, 5, 1):
         sample.update(
             positions=torch.randn(n, 3),
@@ -2358,7 +2353,7 @@ def test_aoti_keeps_magnetic_embedding_without_magnetic_force_target():
         metadata["tace_output_keys"]
     )
 
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
 
     model.readout_fn.scale.requires_grad_(True)
     model.reset_target_property(["energy", "noncollinear_magnetic_forces"])
@@ -2370,10 +2365,8 @@ def test_aoti_keeps_magnetic_embedding_without_magnetic_force_target():
     check_joint_property_loss(
         model,
         sample,
-        NormalLoss(
-            ["noncollinear_magnetic_forces"],
-            ["mse_noncollinear_magnetic_forces"],
-            [1.0],
+        WeightedSumLoss(
+            [{"type": "mse_noncollinear_magnetic_forces"}],
         ),
     )
 

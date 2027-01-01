@@ -35,8 +35,8 @@ from tace.models.spherical.readout import (
 )
 from tace.models.spherical.representation import PairRepresentation
 from tace.models.utils import get_target_irreps
+from tace.training.loss import WeightedSumLoss
 from tace.training.loss.common import hessian_loss, prepare_tensor_loss_counts
-from tace.training.loss.normal import NormalLoss
 from tace.training.loss.uncertainty import UncertaintyLoss
 from tace.training.metrics import SourceMetrics
 from tace.utils.precision import configure_model_precision, torch_default_dtype
@@ -706,7 +706,7 @@ def check_direct_hessian_missing_uncertainty(device):
         .copy()
     )
     prediction = torch.ones_like(label["direct_hessian"], requires_grad=True)
-    loss = UncertaintyLoss(["direct_hessian"], ["mse_direct_hessian"], [1.0]).to(device)
+    loss = UncertaintyLoss([{"type": "mse_direct_hessian"}]).to(device)
     value = loss({"direct_hessian": prediction}, label)
     value.backward()
     assert value == 0
@@ -739,11 +739,8 @@ def check_direct_hessian_loss(device, loss, reduction):
     prediction = (
         target + torch.cat((torch.ones(4, 3, 3), 2 * torch.ones(16, 3, 3))).to(target)
     ).requires_grad_()
-    fn = NormalLoss(
-        ["direct_hessian"],
-        [f"{loss}_direct_hessian"],
-        [1.0],
-        [{"reduction": reduction}],
+    fn = WeightedSumLoss(
+        [{"type": f"{loss}_direct_hessian", "reduction": reduction}],
     )
     value = fn({"direct_hessian": prediction}, label)
     prepared_value = fn(
@@ -806,29 +803,26 @@ def check_direct_hessian_l2mae_weights(device, reduction):
     assert not prediction.grad[2].any()
 
 
-def check_direct_hessian_huber_threshold(device, huber_delta):
+def check_direct_hessian_huber_threshold(device, delta):
     label = GraphBatch.from_graphs([make_graph(1)]).to(device).copy()
     error = (
         label["direct_hessian"]
         .new_tensor([-3, -2, -1, -0.5, 0, 0.5, 1, 2, 3])
         .reshape(1, 3, 3)
-        * huber_delta
+        * delta
     )
     label["direct_hessian_weight"][:] = 3
     prediction = (label["direct_hessian"] + error).requires_grad_()
-    loss = NormalLoss(
-        ["direct_hessian"],
-        ["huber_direct_hessian"],
-        [1.0],
-        [{"huber_delta": huber_delta}],
+    loss = WeightedSumLoss(
+        [{"type": "huber_direct_hessian", "delta": delta}],
     )
     value = loss({"direct_hessian": prediction}, label)
     expected = (
         3
         * torch.where(
-            error.abs() <= huber_delta,
+            error.abs() <= delta,
             error.square() / 2,
-            huber_delta * (error.abs() - huber_delta / 2),
+            delta * (error.abs() - delta / 2),
         ).mean()
     )
     torch.testing.assert_close(value, expected)
@@ -1912,11 +1906,13 @@ def test_eval_property_scopes(device, dtype, source, tmp_path, monkeypatch, caps
 def test_hessian_products_training(device, mlp_norm):
     torch.manual_seed(43)
     samples = [make_graph(n, key="hessian") for n in (2, 3, 1)]
-    batch = collate_graphs(samples, hvp_k=2).to(device)
+    batch = collate_graphs(samples, hvp_num_vectors=2).to(device)
     assert batch.hvp.shape == batch.hvp_directions.shape == (6, 3, 2)
     assert "hessian" not in batch and "hessian" in samples[0]
     torch.testing.assert_close(batch.hvp, batch.hvp_directions)
-    assert not torch.equal(batch.hvp, collate_graphs(samples, hvp_k=2).to(device).hvp)
+    assert not torch.equal(
+        batch.hvp, collate_graphs(samples, hvp_num_vectors=2).to(device).hvp
+    )
     model = small_model(DTYPE, device, joint=True, mlp_norm=mlp_norm).train()
     model.reset_target_property(["hessian"])
     actual = model(batch)
@@ -1927,7 +1923,7 @@ def test_hessian_products_training(device, mlp_norm):
         0, src, reference @ batch.hvp_directions[dst]
     )
     torch.testing.assert_close(actual["hvp"], expected)
-    fn = NormalLoss(["hessian"], ["mse_hvp_hessian"], [1.0], [{"k": 2}])
+    fn = WeightedSumLoss([{"type": "mse_hvp_hessian", "num_vectors": 2}])
     loss = fn(actual, batch)
     sizes = batch.ptr.diff()[batch.batch]
     exact = ((expected - batch.hvp).square().sum((1, 2)) / sizes.square()).sum() / (
@@ -1943,18 +1939,22 @@ def test_hessian_products_training(device, mlp_norm):
     assert "train/hvp_rmse" in metrics.compute()
 
     # Independent sign and third-derivative check using forces at displaced positions.
-    finite = model(dict(batch, hvp_delta=1e-5))
+    finite = model(dict(batch, hvp_displacement=1e-5))
     for key in ("energy", "forces"):
         torch.testing.assert_close(finite[key], actual[key])
     fd = finite["hvp"]
     torch.testing.assert_close(actual["hvp"], fd, rtol=2e-4, atol=2e-7)
     fd_grad = torch.autograd.grad(fn({"hvp": fd}, batch), params, allow_unused=True)
     torch.testing.assert_close(g, fd_grad, rtol=3e-4, atol=1e-6)
-    for invalid in ({"k": 0}, {"delta": -1}, {"delta": float("nan")}):
+    for invalid in (
+        {"num_vectors": 0},
+        {"displacement": -1},
+        {"displacement": float("nan")},
+    ):
         with pytest.raises(ValueError):
-            NormalLoss(["hessian"], ["mse_hvp_hessian"], [1.0], [invalid])
-    pooled = NormalLoss(
-        ["hessian"], ["mse_hvp_hessian"], [1.0], [{"k": 2, "reduction": "component"}]
+            WeightedSumLoss([{"type": "mse_hvp_hessian", **invalid}])
+    pooled = WeightedSumLoss(
+        [{"type": "mse_hvp_hessian", "num_vectors": 2, "reduction": "component"}]
     )
     mask = batch.batch != 1
     masked = dict(
@@ -1968,22 +1968,24 @@ def test_hessian_products_training(device, mlp_norm):
     )
 
 
-@pytest.mark.parametrize("k,delta", [(0, None), (2, None), (2, 1e-4)])
-def test_mixed_hessian_batches(device, k, delta):
+@pytest.mark.parametrize("num_vectors,displacement", [(0, None), (2, None), (2, 1e-4)])
+def test_mixed_hessian_batches(device, num_vectors, displacement):
     torch.manual_seed(19)
     model = small_model(DTYPE, device, joint=True, mlp_norm="layer_norm").train()
     model.reset_target_property(["energy", "forces", "stress", "hessian"])
     labeled = [make_graph(n, key="hessian") for n in (2, 3)]
     other = make_graph(4, labeled=False, key="hessian")
-    key = "hvp" if k else "hessian"
-    name = "mse_hvp_hessian" if k else "mse_hessian"
-    objective = NormalLoss(["hessian"], [name], [1.0], [{"k": k} if k else {}])
+    key = "hvp" if num_vectors else "hessian"
+    name = "mse_hvp_hessian" if num_vectors else "mse_hessian"
+    objective = WeightedSumLoss(
+        [{"type": name, **({"num_vectors": num_vectors} if num_vectors else {})}]
+    )
 
     def evaluate(samples):
         torch.manual_seed(19)  # Compare the same random probes with and without replay.
-        batch = collate_graphs(samples, hvp_k=k).to(device)
-        if delta:
-            batch["hvp_delta"] = delta
+        batch = collate_graphs(samples, hvp_num_vectors=num_vectors).to(device)
+        if displacement:
+            batch["hvp_displacement"] = displacement
         output = model(batch)
         loss = objective(output, batch)
         gradients = torch.autograd.grad(
@@ -1999,19 +2001,25 @@ def test_mixed_hessian_batches(device, k, delta):
         lambda _, args: sizes.append(len(args[0]["positions"]))
     ):
         actual = evaluate([other, labeled[0], other, labeled[1]])
-    assert sizes == ([13, 10, 10] if delta else [5, 8])
+    assert sizes == ([13, 10, 10] if displacement else [5, 8])
     torch.testing.assert_close(actual, expected)
     response, loss, gradients, metrics = evaluate([other])
-    assert response.shape == (0, 3, k or 3)
+    assert response.shape == (0, 3, num_vectors or 3)
     assert loss.item() == 0 and not metrics
     assert all(g is None or not g.any() for g in gradients)
 
 
 @pytest.mark.parametrize(
-    "k,delta,objective",
-    [(0, None, "NormalLoss"), (2, None, "UncertaintyLoss"), (1, 0.003, "NormalLoss")],
+    "num_vectors,displacement,objective",
+    [
+        (0, None, "WeightedSumLoss"),
+        (2, None, "UncertaintyLoss"),
+        (1, 0.003, "WeightedSumLoss"),
+    ],
 )
-def test_extra_global_batch_matches_joint_gradients(device, k, delta, objective):
+def test_extra_global_batch_matches_joint_gradients(
+    device, num_vectors, displacement, objective
+):
     from tace.dataset.dataloader import build_graph_dataloader
     from tace.dataset.sources import SourceDataset
     from tace.lightning.model import LightningWrapperModel
@@ -2025,15 +2033,19 @@ def test_extra_global_batch_matches_joint_gradients(device, k, delta, objective)
         "dataset": {"sources": {"main": {"train": "a"}, "extra": {"train": "b"}}},
         "loss": {
             "_target_": f"tace.training.loss.{objective}",
-            "loss_property": properties,
-            "loss_function_name": [
-                "mae_per_atom_energy",
-                "l2mae_forces",
-                "mae_voigt_stress",
-                "mse_hvp_hessian" if k else "mse_hessian",
+            "terms": [
+                {"type": "mae_per_atom_energy", "weight": 0.7},
+                {"type": "l2mae_forces"},
+                {"type": "mae_voigt_stress", "weight": 0.3},
+                {
+                    "type": "mse_hvp_hessian",
+                    "weight": 2.0,
+                    "num_vectors": num_vectors,
+                    "displacement": displacement,
+                }
+                if num_vectors
+                else {"type": "mse_hessian", "weight": 2.0},
             ],
-            "loss_property_weights": [0.7, 1.0, 0.3, 2.0],
-            "loss_function_kwargs": [{}, {}, {}, {"k": k, "delta": delta} if k else {}],
         },
     }
     module = LightningWrapperModel(cfg, model, properties, [], None).to(device).train()
@@ -2061,11 +2073,13 @@ def test_extra_global_batch_matches_joint_gradients(device, k, delta, objective)
         {"_target_": "tace.dataset.dataloader.GraphDataLoader", "global_batch": 512},
         dataset,
         training=True,
-        hvp_k=k,
+        hvp_num_vectors=num_vectors,
     )
     assert len(loader) == 1
     torch.manual_seed(11)
-    joint = collate_graphs(dataset[list(range(518))], hvp_k=k).to(device)
+    joint = collate_graphs(dataset[list(range(518))], hvp_num_vectors=num_vectors).to(
+        device
+    )
     predictions, reference = module._process_batch(joint)
     metrics = deepcopy(module.train_metrics)
     metrics.update(predictions, joint)
@@ -2083,10 +2097,10 @@ def test_extra_global_batch_matches_joint_gradients(device, k, delta, objective)
     torch.testing.assert_close(tuple(p.grad for p in params), gradients)
 
 
-@pytest.mark.parametrize("loss_cls", [NormalLoss, UncertaintyLoss])
+@pytest.mark.parametrize("loss_cls", [WeightedSumLoss, UncertaintyLoss])
 def test_full_hessian_evaluation_separates_labels(device, loss_cls):
     from tace.dataset.dataloader import evaluation_batches
-    from tace.training.loss.normal import evaluate_hessian
+    from tace.training.loss.weighted_sum import evaluate_hessian
 
     model = small_model(DTYPE, device, joint=True, mlp_norm="layer_norm").eval()
     model.reset_target_property(["hessian"])
@@ -2100,16 +2114,23 @@ def test_full_hessian_evaluation_separates_labels(device, loss_cls):
     samples[1].pop("hessian")
     samples[1].pop("hessian_weight")
     properties = ["energy", "hessian"]
-    dense = loss_cls(properties, ["mse_energy", "mse_hessian"], [0.5, 1.5]).to(device)
+    dense = loss_cls(
+        [{"type": "mse_energy", "weight": 0.5}, {"type": "mse_hessian", "weight": 1.5}]
+    ).to(device)
     projected = loss_cls(
-        properties,
-        ["mse_energy", "mse_hvp_hessian"],
-        [0.5, 1.5],
-        [{}, {"k": 2, "delta": 0.01}],
+        [
+            {"type": "mse_energy", "weight": 0.5},
+            {
+                "type": "mse_hvp_hessian",
+                "weight": 1.5,
+                "num_vectors": 2,
+                "displacement": 0.01,
+            },
+        ],
     ).to(device)
     ref = SourceMetrics("val", ["a", "b"], properties, ["joint"] * 2).to(device)
     actual = deepcopy(ref)
-    batch = collate_graphs(samples, hvp_k=0).to(device)
+    batch = collate_graphs(samples, hvp_num_vectors=0).to(device)
     pred = model(batch)
     ref.update(pred, batch)
     seen = []
@@ -2226,8 +2247,8 @@ def test_direct_hessian(device, tmp_path, interaction_type):
         for loss in ("mse", "mae", "l2mae", "huber"):
             check_direct_hessian_loss(device, loss, reduction)
         check_direct_hessian_l2mae_weights(device, reduction)
-    for huber_delta in (0.01, 0.5):
-        check_direct_hessian_huber_threshold(device, huber_delta)
+    for delta in (0.01, 0.5):
+        check_direct_hessian_huber_threshold(device, delta)
     check_direct_hessian_readout_symmetries(device, interaction_type)
     check_direct_hessian_node_edge_readouts(device, interaction_type)
     for dtype in (torch.float32, torch.float64):

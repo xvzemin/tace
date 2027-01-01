@@ -22,8 +22,8 @@ from tace.training.loss.common import (
     prepare_tensor_loss_counts,
     shared_loss_counts,
 )
-from tace.training.loss.normal import evaluate_hessian
 from tace.training.loss.uncertainty import UncertaintyLoss
+from tace.training.loss.weighted_sum import evaluate_hessian
 from tace.training.metrics import SourceMetrics
 from tace.training.parameters import clip_gradient_norm, get_optimizer_param_groups
 
@@ -72,8 +72,8 @@ class LightningWrapperModel(L.LightningModule):
         self.loss_fn = loss_cls(
             **{k: v for k, v in loss_cfg.items() if k != "_target_"}
         )
-        self.hvp_delta = getattr(self.loss_fn, "hvp_delta", None)
-        check_finite_difference(cfg["model"]["config"], self.hvp_delta)
+        self.hvp_displacement = getattr(self.loss_fn, "hvp_displacement", None)
+        check_finite_difference(cfg["model"]["config"], self.hvp_displacement)
         self.evaluate_hessian = "hessian" in target_property
 
         # === Metric ===
@@ -85,7 +85,11 @@ class LightningWrapperModel(L.LightningModule):
         for stage in ("train", "val", "test"):
             sources = source_fidelities(data, stage, heads)
             properties = list(target_property)
-            if stage == "train" and self.evaluate_hessian and self.loss_fn.hvp_k:
+            if (
+                stage == "train"
+                and self.evaluate_hessian
+                and self.loss_fn.hvp_num_vectors
+            ):
                 properties[properties.index("hessian")] = "hvp"
             setattr(
                 self,
@@ -99,7 +103,6 @@ class LightningWrapperModel(L.LightningModule):
                     else None,
                 ),
             )
-        self.loss_property = self.train_metrics.properties
         synth_metric = cfg.get("synth_metric", None)
         if synth_metric:
             total = sum(
@@ -114,8 +117,8 @@ class LightningWrapperModel(L.LightningModule):
 
     def prediction_inputs(self, batch, stage):
         data = self.model.prepare_property_data(batch)
-        if stage == "train" and self.hvp_delta is not None:
-            data["hvp_delta"] = self.hvp_delta
+        if stage == "train" and self.hvp_displacement is not None:
+            data["hvp_displacement"] = self.hvp_displacement
         return data
 
     def _process_batch(self, batch, stage="train", *, accumulate=False):

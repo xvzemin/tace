@@ -2047,7 +2047,7 @@ def test_statistics_reused_after_cache_relocation(tmp_path, monkeypatch):
         {
             "trainer": {"accelerator": "cpu"},
             "dtype": {"model": "float32", "autocast": None, "matmul": "ieee"},
-            "loss": {"loss_property": ["energy", "forces"]},
+            "loss": {"terms": [{"type": "mse_energy"}, {"type": "mse_forces"}]},
             "model": {"config": {"cutoff": 3.0, "fidelity": [{"name": "raw"}]}},
             "dataset": {
                 "storage_mode": "lmdb",

@@ -13,11 +13,9 @@ from torch.func import functional_call
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from tace.dataset.quantity import PROPERTIES
-from tace.training.loss import BUILTIN_LOSSES
+from tace.training.loss import BUILTIN_LOSSES, UncertaintyLoss, WeightedSumLoss
 from tace.training.loss.common import ParameterLoss, prepare_tensor_loss_counts
-from tace.training.loss.normal import NormalLoss
 from tace.training.loss.registry import LOSS_FN
-from tace.training.loss.uncertainty import UncertaintyLoss
 
 from .compile import (
     inductor_options,
@@ -31,9 +29,10 @@ from .compile import (
 
 
 def _cacheable_loss(loss_fn):
-    if type(loss_fn) not in (NormalLoss, UncertaintyLoss):
+    if type(loss_fn) not in (WeightedSumLoss, UncertaintyLoss):
         return False
-    for name in loss_fn.loss_function_name:
+    for term in loss_fn.terms:
+        name = term.type
         if name not in BUILTIN_LOSSES or LOSS_FN.get(name) is not BUILTIN_LOSSES[name]:
             return False
     return True
@@ -52,7 +51,7 @@ def supports_joint_runtime():
 def supports_joint_loss(model, loss_fn):
     """Whether the loss can expose its trainable state to the joint program."""
     return (
-        type(loss_fn) in (NormalLoss, UncertaintyLoss)
+        type(loss_fn) in (WeightedSumLoss, UncertaintyLoss)
         and supports_joint_runtime()
         and any(p.requires_grad for p in (*model.parameters(), *loss_fn.parameters()))
     )
@@ -106,7 +105,7 @@ class JointTraining:
     ----------
     model : CompileTensorModel
         Training model. Node and edge counts may vary between calls.
-    loss_fn : NormalLoss, UncertaintyLoss or None
+    loss_fn : WeightedSumLoss, UncertaintyLoss or None
         Property losses, or None to compile validation outputs only.
     data : dict
         Prepared graphs and labels. Balanced batches may vary in structure count.
@@ -502,17 +501,14 @@ def joint_training(model, loss_fn, data, *, return_gradients=False):
     if not supports_joint_loss(model, loss_fn):
         raise ValueError(
             "Compiled training requires PyTorch with explicit dynamic shapes, "
-            "NormalLoss or UncertaintyLoss, trainable parameters and no autocast."
+            "WeightedSumLoss or UncertaintyLoss, trainable parameters and no autocast."
         )
     data = prepare_joint_labels(loss_fn, data)
     key = (
         "joint",
         id(loss_fn),
         loss_fn.training,
-        tuple(loss_fn.loss_property),
-        tuple(loss_fn.loss_function_name),
-        repr(loss_fn.loss_function_kwargs),
-        tuple(getattr(loss_fn, "loss_property_weights", ())),
+        repr(loss_fn.terms),
         tuple(sorted(data)),
         graph_count_key(data),
         min(data["positions"].shape[0], 2),

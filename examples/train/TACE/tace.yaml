@@ -265,35 +265,22 @@ synth_metric:
   val/stress_rmse: 1.0
 
 loss:
-  _target_: tace.training.loss.NormalLoss
-  # One row per loss term. Repeat a property to combine losses on the same prediction.
-  # Keep the forces target and use e.g. l2mae_free_forces to exclude fixed atoms.
-  # Use mse_diagonal_direct_hessian (i=j) or mse_off_diagonal_direct_hessian (i!=j) for blocks.
-  # For hessian, use mse_hessian or e.g. mse_hvp_hessian to train on Hessian-vector products.
-  # HVP losses: mse, mae, l2mae or huber + _hvp_hessian. Defaults: {k: 1, delta: null}.
-  # k counts directions. A positive delta (Å) uses centered force differences and requires stochastic_depth: 0.
-  # Validation and test always evaluate the full Hessian by autograd on labeled structures only.
-  loss_property: [energy, forces, stress]
-  loss_function_name: # e.g. mse, mae, huber or l2mae followed by the target
-    - mse_per_atom_energy
-    - mse_forces
-    - mse_stress
-  loss_property_weights: [1.0, 5.0, 0.5]
-  loss_function_kwargs: # One mapping per loss, in order. Use {} for default arguments.
-    - {}
-    - {}
-    - {}
+  _target_: tace.training.loss.WeightedSumLoss
+  # Each type identifies its target. Repeat a target to combine losses.
+  # Weight defaults to 1.0. Put function-specific options on the same term.
+  terms:
+    - {type: mse_per_atom_energy, weight: 1.0}
+    - {type: mse_forces, weight: 5.0}
+    - {type: mse_stress, weight: 0.5}
 
-  # For element-weighted Huber loss, supply one weight per element in ascending
-  # atomic-number order. The example below assumes two elements.
-  # loss_function_name:
-  #   - mse_per_atom_energy
-  #   - huber_forces
-  #   - mse_stress
-  # loss_function_kwargs:
-  #   - {}
-  #   - {huber_delta: 0.01, element_weights: [1.0, 2.0]}
-  #   - {}
+    # Alternative terms:
+    # - {type: l2mae_free_forces, weight: 5.0} # exclude fixed atoms
+    # - {type: huber_forces, weight: 5.0, delta: 0.01, element_weights: [1.0, 2.0]} # two elements, ordered by atomic number
+    # - {type: mse_diagonal_direct_hessian, weight: 1.0} # i = j blocks
+    # - {type: mse_off_diagonal_direct_hessian, weight: 1.0} # i != j blocks
+    # - {type: mse_hvp_hessian, weight: 1.0, num_vectors: 1, displacement: null}
+    # A positive displacement (Å) uses centered force differences and requires stochastic_depth: 0.
+    # Validation and test evaluate the full Hessian on labeled structures.
 
 dtype:
   model: float32 # float32 or float64; graph data and geometry remain float64

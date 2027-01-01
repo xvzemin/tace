@@ -225,7 +225,7 @@ def test_training_statistics_reuse_graph_cache(tmp_path, monkeypatch, targets):
         {
             "trainer": {"accelerator": "auto", "devices": 1},
             "dtype": {"model": "float32", "autocast": None, "matmul": "ieee"},
-            "loss": {"loss_property": targets},
+            "loss": {"terms": [{"type": f"mse_{p}"} for p in targets]},
             "model": {
                 "config": {
                     **DEFAULT_MODEL_CONFIG,

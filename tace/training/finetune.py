@@ -15,6 +15,7 @@ import yaml
 
 from equivariantx.nn import DoRAFT, LoRAFT
 from equivariantx.nn.finetune import AdaptableWeights, has_adapter
+from tace.dataset.quantity import get_target_property
 
 
 class FullFT:
@@ -348,7 +349,7 @@ def finetune(cfg: dict) -> torch.nn.Module:
 
     if hasattr(model, "compiled_model"):
         raise ValueError("Fine-tuning requires the original eager model weights.")
-    if "hessian" in (cfg.get("loss") or {}).get("loss_property", ()):
+    if cfg.get("loss") and "hessian" in get_target_property(cfg):
         # A conservative Hessian adds no learned readout. Persist the derivative
         # target so a resumed fit builds the same model from the checkpoint.
         targets = list(model.readout_fn.target_property)

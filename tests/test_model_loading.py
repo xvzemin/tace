@@ -384,7 +384,11 @@ def save_checkpoint(model, path):
             "hyper_parameters": {
                 "cfg": {
                     "model": {"config": model.readout_fn.model_config},
-                    "loss": {"loss_property": model.get_target_property()},
+                    "loss": {
+                        "terms": [
+                            {"type": f"mse_{p}"} for p in model.get_target_property()
+                        ]
+                    },
                     "dtype": {
                         "model": str(model.get_model_dtype()).split(".")[-1],
                         "autocast": None,
@@ -474,10 +478,12 @@ def test_tace_execution_callback_ordinary_fit_and_native_load(
         misc={},
         optimizer={"_target_": "torch.optim.AdamW", "lr": 1e-4},
         loss={
-            "_target_": "tace.training.loss.uncertainty.UncertaintyLoss",
-            "loss_property": props,
-            "loss_function_name": ["mse_per_atom_energy", "mse_forces", "mse_stress"],
-            "loss_property_weights": [0.2, 1.5, 0.3],
+            "_target_": "tace.training.loss.UncertaintyLoss",
+            "terms": [
+                {"type": "mse_per_atom_energy", "weight": 0.2},
+                {"type": "mse_forces", "weight": 1.5},
+                {"type": "mse_stress", "weight": 0.3},
+            ],
         },
     )
     wrapped = LightningWrapperModel(cfg, model, props, [], model.readout_fn.statistics)

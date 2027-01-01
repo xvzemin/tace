@@ -4,12 +4,12 @@ import pytest
 import torch
 
 from tace.dataset.statistics import balanced_element_weights
+from tace.training.loss import WeightedSumLoss
 from tace.training.loss.common import (
     has_valid_labels,
     prepare_tensor_loss_counts,
     tensor_loss,
 )
-from tace.training.loss.normal import NormalLoss
 from tace.training.loss.registry import LOSS_FN, available_losses_by_property
 from tace.training.loss.uncertainty import UncertaintyLoss
 from tace.training.metrics import SourceMetrics
@@ -56,7 +56,6 @@ def test_epoch_loss_weights_ignore_unused_cached_fields():
         sync_dist=False,
         log=lambda name, value, **kw: weights.append((value, kw["batch_size"])),
         val_metrics=SimpleNamespace(update=lambda *args: None),
-        loss_property=["energy", "forces"],
     )
     first = {"ptr": torch.tensor([0, 3, 5]), "energy": torch.tensor([1.0, 3.0])}
     second = {"ptr": torch.tensor([0, 4]), "energy": torch.tensor([8.0])}
@@ -86,7 +85,7 @@ def test_distributed_epoch_loss_uses_global_batch_size(monkeypatch, prefix):
     monkeypatch.setattr(common.dist, "is_initialized", lambda: True)
     monkeypatch.setattr(common.dist, "get_world_size", lambda: 2)
     monkeypatch.setattr(common.dist, "all_reduce", reduce)
-    loss = NormalLoss(["energy"], ["mse_energy"], [1.0])
+    loss = WeightedSumLoss([{"type": "mse_energy"}])
     wrapper = SimpleNamespace(
         loss_fn=loss,
         sync_dist=True,
@@ -144,10 +143,10 @@ def test_loss_precision(kind, dtype):
     assert all(label[key] is value for key, value in original.items())
 
 
-@pytest.mark.parametrize("loss_type", [NormalLoss, UncertaintyLoss])
+@pytest.mark.parametrize("loss_type", [WeightedSumLoss, UncertaintyLoss])
 def test_loss_compiled_precision(loss_type):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    loss = loss_type(["energy"], ["mse_energy"], [1.0]).to(device)
+    loss = loss_type([{"type": "mse_energy"}]).to(device)
     prediction = torch.tensor(
         [1.0e20], dtype=torch.float32, device=device, requires_grad=True
     )
@@ -170,13 +169,16 @@ def test_loss_compiled_precision(loss_type):
         )
 
 
-@pytest.mark.parametrize("loss_type", [NormalLoss, UncertaintyLoss])
+@pytest.mark.parametrize("loss_type", [WeightedSumLoss, UncertaintyLoss])
 def test_repeated_properties(loss_type):
     from tace.dataset.quantity import get_target_property
 
-    terms = ["forces", "forces"]
-    assert get_target_property({"loss": {"loss_property": terms}}) == ["forces"]
-    objective = loss_type(terms, ["mae_forces", "mse_forces"], [0.5, 2.0])
+    terms = [
+        {"type": "mae_forces", "weight": 0.5},
+        {"type": "mse_forces", "weight": 2.0},
+    ]
+    assert get_target_property({"loss": {"terms": terms}}) == ["forces"]
+    objective = loss_type(terms)
     forces = torch.full((2, 3), 2.0, requires_grad=True)
     labels = dict(
         forces=torch.zeros_like(forces),
@@ -211,11 +213,11 @@ def test_hessian_blocks(key, reduction):
         "entropy": torch.ones(4),
         "ptr": torch.tensor([0, 1, 3, 6, 8]),
     }
-    objective = NormalLoss(
-        [key, key],
-        [f"mae_diagonal_{key}", f"mse_off_diagonal_{key}"],
-        [2.0, 0.5],
-        [{"reduction": reduction}, {"reduction": reduction}],
+    objective = WeightedSumLoss(
+        [
+            {"type": f"mae_diagonal_{key}", "weight": 2.0, "reduction": reduction},
+            {"type": f"mse_off_diagonal_{key}", "weight": 0.5, "reduction": reduction},
+        ],
     )
     diag, off = [], []
     for n, group in zip(sizes[:3], x.split([n * n for n in sizes])):
@@ -254,14 +256,15 @@ def test_hvp_hessian_losses(reduction):
         hessian_weight=torch.tensor([2.0, 1.0, 0.0], device=device),
     )
     names = ["mae_hvp_hessian", "l2mae_hvp_hessian", "huber_hvp_hessian"]
-    options = {"k": 2, "delta": 0.001, "reduction": reduction}
-    objective = NormalLoss(
-        ["hessian"] * 3,
-        names,
-        [1.0, 0.5, 2.0],
-        [options, options, dict(options, huber_delta=0.5)],
+    options = {"num_vectors": 2, "displacement": 0.001, "reduction": reduction}
+    objective = WeightedSumLoss(
+        [
+            {"type": names[0], **options},
+            {"type": names[1], "weight": 0.5, **options},
+            {"type": names[2], "weight": 2.0, **options, "delta": 0.5},
+        ],
     )
-    assert (objective.hvp_k, objective.hvp_delta) == (2, 0.001)
+    assert (objective.hvp_num_vectors, objective.hvp_displacement) == (2, 0.001)
 
     def reference(x):
         absolute = x.abs()
@@ -298,20 +301,65 @@ def test_loss_names():
     assert "huber_off_diagonal_direct_hessian" in groups["direct_hessian"]
 
 
+def test_flat_loss_terms():
+    from omegaconf import OmegaConf
+
+    from tace.dataset.quantity import get_target_property
+
+    terms = [
+        {"type": "huber_forces"},
+        {"type": "huber_forces", "delta": 0.1, "weight": 0.5},
+        {"type": "mse_off_diagonal_direct_hessian"},
+        {
+            "type": "huber_hvp_hessian",
+            "num_vectors": 2,
+            "displacement": 0.002,
+            "delta": 0.2,
+        },
+    ]
+    cfg = OmegaConf.create({"loss": {"terms": terms}})
+    loss = WeightedSumLoss(cfg.loss.terms)
+    assert (
+        get_target_property(cfg)
+        == loss.properties
+        == ["forces", "direct_hessian", "hessian"]
+    )
+    assert [term.weight for term in loss.terms] == [1.0, 0.5, 1.0, 1.0]
+    assert (loss.hvp_num_vectors, loss.hvp_displacement) == (2, 0.002)
+    assert loss.terms[-1].options["delta"] == 0.2
+    assert OmegaConf.to_container(cfg.loss.terms) == terms
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        {},
+        {"type": "mse_forces", "weight": float("nan")},
+        {"type": "mse_forces", "delta": 0.1},
+        {"type": "huber_forces", "delta": 0},
+        {"type": "mse_hvp_hessian", "num_vectors": 1.5},
+        {"type": "mse_hvp_hessian", "displacement": 0},
+    ],
+)
+def test_invalid_loss_term(term):
+    with pytest.raises(ValueError):
+        WeightedSumLoss([term])
+
+
 def test_hvp_hessian_settings():
     names = ["mae_hvp_hessian", "mse_hvp_hessian"]
-    loss = NormalLoss(["hessian"] * 2, names, [1.0, 1.0], [{}, {}])
-    assert (loss.hvp_k, loss.hvp_delta) == (1, None)
-    for other in ({"k": 2}, {"delta": 0.001}):
-        with pytest.raises(ValueError, match="share k and delta"):
-            NormalLoss(["hessian"] * 2, names, [1.0, 1.0], [{}, other])
+    loss = WeightedSumLoss([{"type": names[0]}, {"type": names[1]}])
+    assert (loss.hvp_num_vectors, loss.hvp_displacement) == (1, None)
+    for other in ({"num_vectors": 2}, {"displacement": 0.001}):
+        with pytest.raises(ValueError, match="share num_vectors and displacement"):
+            WeightedSumLoss([{"type": names[0]}, {"type": names[1], **other}])
     with pytest.raises(ValueError, match="full Hessian"):
-        NormalLoss(["hessian"] * 2, [names[0], "mse_hessian"], [1.0, 1.0])
+        WeightedSumLoss([{"type": names[0]}, {"type": "mse_hessian"}])
 
 
 @pytest.mark.parametrize("reduction", ["structure", "component"])
 def test_streamed_hessian_metrics_and_loss(reduction):
-    from tace.training.loss.normal import HessianReduction
+    from tace.training.loss.weighted_sum import HessianReduction
 
     sizes = [1, 7]
     labels = dict(
@@ -328,10 +376,14 @@ def test_streamed_hessian_metrics_and_loss(reduction):
         for suffix in ("hvp_", "diagonal_", "off_diagonal_"):
             options = {"reduction": reduction}
             if kind == "huber":
-                options["huber_delta"] = 0.7
-            spec = dict(options, k=2, delta=0.003) if suffix == "hvp_" else options
+                options["delta"] = 0.7
+            spec = (
+                dict(options, num_vectors=2, displacement=0.003)
+                if suffix == "hvp_"
+                else options
+            )
             name = kind + "_" + suffix + "hessian"
-            objective = NormalLoss(["hessian"], [name], [1.0], [spec])
+            objective = WeightedSumLoss([{"type": name, **spec}])
             reducer = HessianReduction(labels, objective, False)
             offset = 0
             for i, n in enumerate(sizes):
@@ -354,7 +406,7 @@ def test_empty_off_diagonal_loss():
         direct_hessian_weight=torch.ones(1),
     )
     objective = UncertaintyLoss(
-        ["direct_hessian"], ["huber_off_diagonal_direct_hessian"], [2.0]
+        [{"type": "huber_off_diagonal_direct_hessian", "weight": 2.0}]
     )
     loss = objective({"direct_hessian": x}, labels)
     loss.backward()
@@ -524,15 +576,11 @@ def test_masked_metric_counts(key):
     assert metric.moments[0, 0, 2] == reference.numel()
 
 
-@pytest.mark.parametrize(
-    "reduction", ["huber", "mae", "mse", "l2mae", "huber_conditional"]
-)
+@pytest.mark.parametrize("reduction", ["huber", "mae", "mse", "l2mae"])
 def test_mixed_source_loss_does_not_dilute_labels(reduction):
     props = ["energy", "forces", "stress"]
     terms = [f"{reduction}_{p}" for p in props]
-    if reduction == "huber_conditional":
-        terms = ["mae_per_atom_energy", "huber_conditional_forces", "mae_voigt_stress"]
-    loss = NormalLoss(props, terms, [1.0] * 3)
+    loss = WeightedSumLoss([{"type": name} for name in terms])
 
     def evaluate(n):
         labels = {
@@ -559,10 +607,12 @@ def test_padded_joint_loss_uses_global_label_counts(monkeypatch):
     from tace.training.loss import common
 
     loss = padded_force_loss(
-        NormalLoss(
-            ["energy", "forces", "stress"],
-            ["mae_per_atom_energy", "l2mae_forces", "mae_voigt_stress"],
-            [1.0, 1.0, 1.0],
+        WeightedSumLoss(
+            [
+                {"type": "mae_per_atom_energy"},
+                {"type": "l2mae_forces"},
+                {"type": "mae_voigt_stress"},
+            ],
         )
     )
     labels = dict(
@@ -599,7 +649,7 @@ def test_padded_joint_loss_uses_global_label_counts(monkeypatch):
     assert not forces.grad[3:].any()
 
 
-@pytest.mark.parametrize("kind", ["mse", "mae", "l2mae", "huber", "huber_conditional"])
+@pytest.mark.parametrize("kind", ["mse", "mae", "l2mae", "huber"])
 def test_free_forces_match_selected_atoms(kind):
     pred = torch.arange(15, dtype=torch.float64).reshape(5, 3).requires_grad_()
     labels = dict(
@@ -614,8 +664,8 @@ def test_free_forces_match_selected_atoms(kind):
     )
     kwargs = {"element_weights": [0.3, 1.5]}
     if "huber" in kind:
-        kwargs["huber_delta"] = 0.2
-    loss = NormalLoss(["forces"], [f"{kind}_free_forces"], [1.0], [kwargs])
+        kwargs["delta"] = 0.2
+    loss = WeightedSumLoss([{"type": f"{kind}_free_forces", **kwargs}])
     expected = LOSS_FN[f"{kind}_forces"](
         {"forces": pred[1:3]},
         dict(
@@ -635,9 +685,9 @@ def test_free_forces_match_selected_atoms(kind):
     )
 
 
-@pytest.mark.parametrize("loss_type", [NormalLoss, UncertaintyLoss])
+@pytest.mark.parametrize("loss_type", [WeightedSumLoss, UncertaintyLoss])
 def test_free_forces_empty_batch(loss_type):
-    loss = loss_type(["forces"], ["l2mae_free_forces"], [1.0])
+    loss = loss_type([{"type": "l2mae_free_forces"}])
     pred = {"forces": torch.ones(2, 3, requires_grad=True)}
     label = dict(
         forces=torch.zeros(2, 3),
@@ -788,8 +838,8 @@ def test_metric_accumulation_precision():
 )
 def test_uncertainty_labels(key, shape, dtype, prepared):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    loss = UncertaintyLoss([key], [f"mse_{key}"], [1.0]).to(device, dtype)
-    normal = NormalLoss([key], [f"mse_{key}"], [1.0])
+    loss = UncertaintyLoss([{"type": f"mse_{key}"}]).to(device, dtype)
+    normal = WeightedSumLoss([{"type": f"mse_{key}"}])
     pred = {key: torch.ones(shape, device=device, dtype=dtype, requires_grad=True)}
     label = {
         key: torch.zeros(shape, device=device, dtype=dtype),
@@ -897,7 +947,7 @@ def test_huber_element_weights_scale_loss_not_residual():
     actual = LOSS_FN["huber_forces"](
         pred,
         label,
-        huber_delta=1.0,
+        delta=1.0,
         element_weights=[2.0, 4.0],
     )
     torch.testing.assert_close(actual, torch.tensor(4.0 / 9.0, dtype=torch.float64))

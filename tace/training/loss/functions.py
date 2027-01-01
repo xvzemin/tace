@@ -52,7 +52,7 @@ def property_loss(
     atomic=False,
     per_atom=False,
     element_weights=None,
-    huber_delta=0.01,
+    delta=0.01,
     padded=False,
 ):
     weight = label["entropy"] * label[f"{key}_weight"]
@@ -72,7 +72,7 @@ def property_loss(
         if count is not None:
             target, prediction = target / count, prediction / count
         penalty = torch.nn.functional.huber_loss(
-            target, prediction, reduction="none", delta=huber_delta
+            target, prediction, reduction="none", delta=delta
         )
         return apply_element_weights(penalty, label, element_weights).mean()
 
@@ -101,8 +101,8 @@ def system_penalty(kind, key, **options):
     )
     if kind == "huber":
 
-        def loss(pred, label, huber_delta=0.01):
-            return fn(pred, label, key, kind, huber_delta=huber_delta, **options)
+        def loss(pred, label, delta=0.01):
+            return fn(pred, label, key, kind, delta=delta, **options)
     else:
 
         def loss(pred, label):
@@ -114,14 +114,14 @@ def system_penalty(kind, key, **options):
 def atomic_penalty(kind, key):
     if kind == "huber":
 
-        def loss(pred, label, huber_delta=0.01, element_weights=None):
+        def loss(pred, label, delta=0.01, element_weights=None):
             return property_loss(
                 pred,
                 label,
                 key,
                 kind,
                 atomic=True,
-                huber_delta=huber_delta,
+                delta=delta,
                 element_weights=element_weights,
             )
     elif key == "forces" and kind == "l2mae":
@@ -149,9 +149,9 @@ def atomic_penalty(kind, key):
 def hessian_penalty(kind, key, block):
     if kind == "huber":
 
-        def loss(pred, label, huber_delta=0.01, reduction="structure"):
+        def loss(pred, label, delta=0.01, reduction="structure"):
             return hessian_loss(
-                pred, label, key, kind, reduction, block=block, huber_delta=huber_delta
+                pred, label, key, kind, reduction, block=block, delta=delta
             )
     else:
 
@@ -164,12 +164,19 @@ def hessian_penalty(kind, key, block):
 def projected_penalty(kind):
     if kind == "huber":
 
-        def loss(pred, label, k=1, reduction="structure", delta=None, huber_delta=0.01):
-            return hvp_loss(pred, label, kind, k, reduction, huber_delta)
+        def loss(
+            pred,
+            label,
+            num_vectors=1,
+            reduction="structure",
+            displacement=None,
+            delta=0.01,
+        ):
+            return hvp_loss(pred, label, kind, num_vectors, reduction, delta)
     else:
 
-        def loss(pred, label, k=1, reduction="structure", delta=None):
-            return hvp_loss(pred, label, kind, k, reduction)
+        def loss(pred, label, num_vectors=1, reduction="structure", displacement=None):
+            return hvp_loss(pred, label, kind, num_vectors, reduction)
 
     return loss
 

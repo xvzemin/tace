@@ -251,7 +251,7 @@ def tensor_loss(
     *,
     voigt: bool = False,
     per_atom: bool = False,
-    huber_delta: float = 0.01,
+    delta: float = 0.01,
 ) -> torch.Tensor:
     """Reduce a stress or virial loss over valid labels across all ranks.
 
@@ -275,7 +275,7 @@ def tensor_loss(
         values = error.abs()
     elif loss == "huber":
         values = torch.nn.functional.huber_loss(
-            error, torch.zeros_like(error), reduction="none", delta=huber_delta
+            error, torch.zeros_like(error), reduction="none", delta=delta
         )
     elif loss == "l2mae":
         values = torch.linalg.vector_norm(error.flatten(1), dim=-1)
@@ -302,7 +302,7 @@ def tensor_loss(
     return (values * weight).sum() * world_size / count.clamp_min(1)
 
 
-def hessian_errors(error, loss, huber_delta):
+def hessian_errors(error, loss, delta):
     """Sum component penalties or take the Euclidean norm along the last axis."""
     if loss == "mse":
         return error.square().sum(-1)
@@ -312,25 +312,25 @@ def hessian_errors(error, loss, huber_delta):
         return torch.linalg.vector_norm(error, dim=-1)
     if loss == "huber":
         return torch.nn.functional.huber_loss(
-            error, torch.zeros_like(error), reduction="none", delta=huber_delta
+            error, torch.zeros_like(error), reduction="none", delta=delta
         ).sum(-1)
     raise ValueError(f"Unknown Hessian loss: {loss}")
 
 
-def hvp_loss(pred, label, loss, k, reduction, huber_delta=0.01):
+def hvp_loss(pred, label, loss, num_vectors, reduction, delta=0.01):
     """Compare Cartesian responses of shape (N, 3, K) to K random directions."""
     batch = label["batch"]
     if "hessian_nodes" in label:
         batch = batch[label["hessian_nodes"]]
     target = label["hvp"]
     prediction = pred["hvp"]
-    if prediction.shape != target.shape or target.shape != (len(batch), 3, k):
-        raise ValueError("Expected projected Hessians of shape (N, 3, k).")
+    if prediction.shape != target.shape or target.shape != (len(batch), 3, num_vectors):
+        raise ValueError("Expected projected Hessians of shape (N, 3, num_vectors).")
     label = prepare_tensor_loss_counts(label, ("hessian",))
     weight = (label["entropy"] * label["hessian_weight"]).reshape(-1)
     error = torch.where(weight[batch, None, None] > 0, prediction - target, 0)
     # Each atom and direction has its own Cartesian response, even for L2MAE.
-    values = hessian_errors(error.transpose(1, 2), loss, huber_delta).sum(-1)
+    values = hessian_errors(error.transpose(1, 2), loss, delta).sum(-1)
     sizes = num_atoms_per_graph(label)
     if loss == "mse":
         # Only the squared projection estimates the full 9 N² entry sum.
@@ -347,11 +347,15 @@ def hvp_loss(pred, label, loss, k, reduction, huber_delta=0.01):
     elif reduction != "component":
         raise ValueError("Hessian reduction must be 'structure' or 'component'.")
     total = (values * weight[batch]).sum()
-    return total * label["_loss_world_size"] / (components * k * count.clamp_min(1))
+    return (
+        total
+        * label["_loss_world_size"]
+        / (components * num_vectors * count.clamp_min(1))
+    )
 
 
 def hessian_loss(
-    pred, label, key, loss, reduction="structure", huber_delta=0.01, block="all"
+    pred, label, key, loss, reduction="structure", delta=0.01, block="all"
 ):
     """Reduce Cartesian-entry errors or atom-pair Frobenius norms.
 
@@ -366,7 +370,7 @@ def hessian_loss(
     reduction : {'structure', 'component'}
         Average within each structure, then over structures, or directly over
         valid Cartesian entries. For ``l2mae``, count atom pairs, not entries.
-    huber_delta : float
+    delta : float
         Huber threshold in the units of the Hessian labels.
     block : {'all', 'diagonal', 'off_diagonal'}
         Select all atom pairs, self pairs or distinct ordered pairs.
@@ -398,7 +402,7 @@ def hessian_loss(
         selected = selected & (diagonal if block == "diagonal" else ~diagonal)
         pairs = sizes if block == "diagonal" else pairs - sizes
     error = torch.where(selected[:, None, None], pred[key] - target, 0)
-    values = hessian_errors(error.flatten(1), loss, huber_delta)
+    values = hessian_errors(error.flatten(1), loss, delta)
     return reduce_hessian(
         values, label, key, loss, reduction, block, weight, pairs, graph
     )

@@ -379,7 +379,7 @@ def test_paired_cartesian_ef_keeps_directed_attributes_and_live_radial(
     from tace.execution.planner import optimize_model as optimize
     from tace.execution.planner import plan
     from tace.execution.training.replay_loss import BucketedTrainingLoss
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
     from tace.utils.env import ACCELERATION_ENV
     from tests.execution.test_tace_plan import graph, make_model
 
@@ -482,8 +482,11 @@ def test_paired_cartesian_ef_keeps_directed_attributes_and_live_radial(
     )
 
     model.reset_target_property(["energy", "forces"])
-    objective = NormalLoss(
-        ["energy", "forces"], ["mse_per_atom_energy", "mse_forces"], [0.3, 0.7]
+    objective = WeightedSumLoss(
+        [
+            {"type": "mse_per_atom_energy", "weight": 0.3},
+            {"type": "mse_forces", "weight": 0.7},
+        ]
     )
     if product == "nonlinear_ictd":
         # This radial schedule must not turn the retained Torch factor into

@@ -204,7 +204,7 @@ def test_joint_export_preserves_modes_and_rejects_external_writes(
     from tace.execution.compile import training as aoti
     from tace.execution.compile.joint import supports_joint_loss
     from tace.models.adapter import TensorModel
-    from tace.training.loss.normal import NormalLoss
+    from tace.training.loss import WeightedSumLoss
     from tests.execution.test_tace_plan import graph
 
     class Readout(nn.Module):
@@ -226,7 +226,7 @@ def test_joint_export_preserves_modes_and_rejects_external_writes(
 
     source = TensorModel(Readout()).cuda().train()
     source.readout_fn.eval()
-    objective = NormalLoss(["energy"], ["mse_energy"], [1.0])
+    objective = WeightedSumLoss([{"type": "mse_energy"}])
     if not supports_joint_loss(source, objective):
         pytest.skip("joint training trace is not available")
     batch = graph("cuda")
@@ -394,7 +394,7 @@ def test_dynamic_joint_package_uses_live_labels_and_checks_graph_axes(
     model = TensorModel(Springs()).cuda().train()
     model.readout_fn.scale_alias = model.readout_fn.scale
     objective = UncertaintyLoss(
-        ["energy", "forces"], ["mse_energy", "mse_forces"], [1, 2]
+        [{"type": "mse_energy"}, {"type": "mse_forces", "weight": 2}]
     ).cuda()
     if not supports_joint_loss(model, objective):
         pytest.skip("joint training trace is not available")
@@ -433,7 +433,7 @@ def test_dynamic_joint_package_uses_live_labels_and_checks_graph_axes(
     with pytest.raises(ValueError, match="state"):
         aoti.validate_training_model(step, replica, loss_copy, prepared)
     replica.readout_fn.k.requires_grad_(True)
-    loss_copy.loss_function_name[0] = "mae_energy"
+    loss_copy.terms[0].type = "mae_energy"
     with pytest.raises(ValueError, match="objective"):
         aoti.validate_training_model(step, replica, loss_copy, prepared)
     # A single native package, including force mixed derivatives and the

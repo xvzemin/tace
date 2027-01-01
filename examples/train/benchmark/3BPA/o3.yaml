@@ -46,14 +46,9 @@ scheduler:
 synth_metric: "${oc.create:{monitor_metric_name: val/forces_rmse}}"
 
 loss:
-  loss_property: [energy, forces]
-  loss_function_name:
-    - mse_per_atom_energy
-    - mse_forces
-  loss_property_weights: [1.0, 10.0]
-  loss_function_kwargs:
-    - {}
-    - {}
+  terms:
+    - {type: mse_per_atom_energy, weight: 1.0}
+    - {type: mse_forces, weight: 10.0}
 
 model:
   config:

@@ -34,17 +34,10 @@ scheduler:
     monitor: val/loss
 
 loss:
-  loss_property: [energy, forces, direct_hessian]
-  loss_function_name:
-    - mae_energy
-    - mae_forces
-    - mae_direct_hessian
-  loss_property_weights: [1.0, 10.0, 25.0]
-  loss_function_kwargs:
-    - {}
-    - {}
-    - {reduction: component}
-  normalize: false
+  terms:
+    - {type: mae_energy, weight: 1.0}
+    - {type: mae_forces, weight: 10.0}
+    - {type: mae_direct_hessian, weight: 25.0, reduction: component}
 
 model:
   config:
