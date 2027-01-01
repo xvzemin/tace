@@ -17,9 +17,9 @@ from .registry import LOSS_FN, hvp_options, parse_terms
 class WeightedSumLoss(torch.nn.Module):
     """Sum independently weighted loss terms, including repeated properties."""
 
-    def __init__(self, terms):
+    def __init__(self, terms, *, atomic_numbers=None):
         super().__init__()
-        self.terms = parse_terms(terms)
+        self.terms = parse_terms(terms, atomic_numbers=atomic_numbers)
         self.properties = list(dict.fromkeys(term.target for term in self.terms))
         self.count_properties = self.properties.copy()
         if any(term.type.endswith("_free_forces") for term in self.terms):
@@ -55,8 +55,8 @@ class UncertaintyLoss(WeightedSumLoss):
     (https://arxiv.org/abs/1705.07115)
     """
 
-    def __init__(self, terms):
-        super().__init__(terms)
+    def __init__(self, terms, *, atomic_numbers=None):
+        super().__init__(terms, atomic_numbers=atomic_numbers)
         self.log_sigmas = nn.ParameterDict()
         self.term_keys = []
         for i, term in enumerate(self.terms):

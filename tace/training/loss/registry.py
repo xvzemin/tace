@@ -15,9 +15,15 @@ from typing import Any, Callable, Iterable
 import torch
 from omegaconf import ListConfig
 
+from tace.dataset.element import element_numbers
 from tace.dataset.quantity import PROPERTIES
 
-from .labels import free_force_mask, loss_inputs, prepare_tensor_loss_counts
+from .labels import (
+    free_force_mask,
+    loss_inputs,
+    prepare_tensor_loss_counts,
+    resolve_element_weights,
+)
 
 LOSS_FN: dict[str, Callable] = {}
 
@@ -164,10 +170,12 @@ class LossTerm:
     options: dict[str, Any]
 
 
-def parse_terms(terms) -> list[LossTerm]:
+def parse_terms(terms, *, atomic_numbers=None) -> list[LossTerm]:
     """Resolve flat loss entries without modifying the configuration."""
     if not isinstance(terms, (list, ListConfig)) or not terms:
         raise ValueError("loss.terms must be a nonempty list of mappings.")
+    if atomic_numbers is not None:
+        atomic_numbers = element_numbers(atomic_numbers)
     parsed = []
     for i, term in enumerate(terms):
         if not isinstance(term, Mapping) or not isinstance(term.get("type"), str):
@@ -200,6 +208,11 @@ def parse_terms(terms) -> list[LossTerm]:
                 or delta <= 0
             ):
                 raise ValueError(f"{name} requires a finite positive delta.")
+        weights = options.get("element_weights")
+        if isinstance(weights, Mapping):
+            options["element_weights"] = resolve_element_weights(
+                weights, atomic_numbers
+            )
         parsed.append(LossTerm(name, target, weight, options))
     return parsed
 

@@ -531,6 +531,7 @@ def test_time_odd_irreps_reject_oeq_tensor_product(monkeypatch):
         ([None, None], [2.5, 3.7]),
         ([2.0, {26: 4.0}], [2.0, 4.0]),
         ([None, {"26": 4.0}], [2.5, 4.0]),
+        ([None, {"Fe": 4.0}], [2.5, 4.0]),
     ],
 )
 def test_magnetic_scale_is_resolved_per_fidelity(magnetic_scales, expected_scales):
@@ -540,7 +541,7 @@ def test_magnetic_scale_is_resolved_per_fidelity(magnetic_scales, expected_scale
                 {
                     "atomic_numbers": [26],
                     "avg_num_neighbors": 2.0,
-                    "max_noncollinear_magmoms_norm_by_element": {26: 2.0},
+                    "max_noncollinear_magmoms_norm_by_element": {"Fe": 2.0},
                 },
                 {
                     "atomic_numbers": [26],
@@ -586,7 +587,7 @@ def test_manual_magnetic_scale_is_used_without_rescaling(magnetic_scale):
 @pytest.mark.parametrize("num_fidelities", [1, 2])
 def test_magnetic_basis_selects_fidelity_and_element(num_nodes, num_fidelities):
     basis = MagneticBasis(
-        [2.0, {26: 4.0, 28: 3.0}][:num_fidelities],
+        [2.0, {"Fe": 4.0, 28: 3.0}][:num_fidelities],
         num_mag_radial_basis=4,
         Lmax=1,
         atomic_numbers=[26, 28],

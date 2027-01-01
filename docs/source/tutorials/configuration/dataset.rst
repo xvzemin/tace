@@ -261,8 +261,7 @@ time and peak memory use.
    The extra source cycles without changing the epoch length. Use a fixed
    ``global_batch`` and omit ``repeats`` and ``diatoms`` on the extra source.
 
-.. dropdown:: Dataset settings in the training example
-   :open:
+.. dropdown:: Example
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: dataset

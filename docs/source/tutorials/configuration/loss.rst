@@ -3,23 +3,38 @@
 Loss functions
 ==============
 
-Add one entry per loss to ``loss.terms`` in
-:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
-Each ``type`` identifies the target property. Set ``weight`` (default 1.0)
-and any options on the same entry. Multiple terms can target the same property.
+.. tab-set::
 
-For example, :download:`examples/train/benchmark/3BPA/o3.yaml <../../../../examples/train/benchmark/3BPA/o3.yaml>`
-weights the force loss ten times as heavily as the energy loss:
+   .. tab-item:: Weighted sum
 
-.. yaml-config:: ../../../../examples/train/benchmark/3BPA/o3.yaml
-   :path: loss
+      .. code-block:: yaml
+
+         loss:
+           _target_: tace.training.loss.WeightedSumLoss
+           terms:
+             - {type: mse_per_atom_energy, weight: 1.0}
+             - {type: mse_forces, weight: 5.0}
+             - {type: mse_stress, weight: 0.5}
+
+   .. tab-item:: Uncertainty weighting
+
+      .. code-block:: yaml
+
+         # This toy loss adjusts the relative weights of energy, forces
+         # and stress during training. The values below are starting weights.
+         # In our experience, fixed weights usually work better.
+         loss:
+           _target_: tace.training.loss.UncertaintyLoss
+           terms:
+             - {type: mse_per_atom_energy, weight: 1.0}
+             - {type: mse_forces, weight: 5.0}
+             - {type: mse_stress, weight: 0.5}
 
 Choose a loss
 -------------
 
-The prefix selects how to measure the prediction error :math:`r`. A force error
-of :math:`(3,4,0)` on one atom gives ``mae_forces`` of :math:`7/3` but
-``l2mae_forces`` of :math:`5`.
+The prefix determines how to measure the prediction error
+:math:`\Delta y = y_{\mathrm{pred}} - y_{\mathrm{ref}}`.
 
 .. list-table::
    :header-rows: 1
@@ -27,30 +42,29 @@ of :math:`(3,4,0)` on one atom gives ``mae_forces`` of :math:`7/3` but
    * - Prefix
      - What is averaged
    * - ``mse``
-     - Squared component error :math:`r^2`.
+     - Squared component error :math:`(\Delta y)^2`.
    * - ``mae``
-     - Absolute component error :math:`|r|`.
+     - Absolute component error :math:`|\Delta y|`.
    * - ``l2mae``
-     - Vector norm :math:`\lVert\mathbf r\rVert_2` or matrix Frobenius norm. For scalars this equals MAE.
+     - Frobenius norm :math:`\lVert\Delta y\rVert_{\mathrm{F}} = \sqrt{\sum_i (\Delta y_i)^2}`,
+       where :math:`i` runs over all components of a single prediction.
    * - ``huber``
-     - :math:`r^2/2` for :math:`|r|\leq\delta`, otherwise :math:`\delta(|r|-\delta/2)`.
+     - :math:`(\Delta y)^2/2` for :math:`|\Delta y|\leq\delta`,
+       otherwise :math:`\delta(|\Delta y|-\delta/2)`.
        Set ``delta`` to change the threshold (default 0.01).
 
 The last part of the name is the :doc:`property <../reference/properties>`.
 For example, ``mse_per_atom_energy`` divides each structure's energy error by
 its atom count **before** squaring. Use ``mse_energy`` for total energies.
 
-.. dropdown:: Weights and optional arguments
+.. dropdown:: Per-atom weights by element
 
-   * ``tace.training.loss.WeightedSumLoss`` sums the weighted terms.
-   * ``tace.training.loss.UncertaintyLoss`` learns a weight for each term.
-     Set ``loss._target_`` to this class and supply positive initial weights.
-   * Set ``loss_weights`` on a :doc:`dataset source <dataset>` to change
-     how much its labels contribute without changing the sampling rate.
-   * For atom-level losses, ``element_weights`` takes one value per model
-     element in increasing atomic-number order. For example, use
-     ``{type: huber_forces, delta: 0.02, element_weights: [1.0, 2.0]}``
-     in a two-element model.
+   Use chemical symbols (case-sensitive, e.g. ``He``) or atomic numbers as
+   keys. Unlisted elements have weight ``1.0``.
+
+   .. code-block:: yaml
+
+      - {type: mse_forces, element_weights: {H: 0.4}}
 
 Force losses
 ------------

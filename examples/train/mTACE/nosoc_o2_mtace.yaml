@@ -22,7 +22,7 @@ model:
       - name: PBE
         atomic_energy: null
         magnetic_scale:
-          7: 0.3
-          24: 3.5
+          N: 0.3
+          Cr: 3.5
     angular_basis:
       use_spin_orbit_coupling: false

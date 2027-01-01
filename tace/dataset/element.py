@@ -3,6 +3,7 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
+from collections.abc import Mapping
 from typing import Dict, Iterable, List
 
 import torch
@@ -15,6 +16,8 @@ from ase.data import (
     vdw_radii,
 )
 from torch import Tensor
+
+from equivariantx.utils import atomic_number, element_mapping
 
 ATOMIC_SYMBOLS: List[str]
 ATOMIC_NUMBERS: Dict[str, int]
@@ -33,19 +36,54 @@ ATOMIC_VDW_RADII = vdw_radii.tolist()
 ATOMIC_MAGMOM = ground_state_magnetic_moments.tolist()  # ground state
 
 
+def element_numbers(elements):
+    """Resolve a model element list without changing its row order."""
+    if isinstance(elements, str):
+        raise ValueError("Expected a list of elements.")
+    numbers = [atomic_number(key) for key in elements]
+    if not numbers or len(set(numbers)) != len(numbers):
+        raise ValueError("Provide a non-empty list of distinct elements.")
+    return numbers
+
+
+def element_statistics(stats):
+    """Normalize element tables without treating other statistics as elements."""
+    result = dict(stats)
+    if "atomic_numbers" in stats:
+        result["atomic_numbers"] = element_numbers(stats["atomic_numbers"])
+    for name, table in stats.items():
+        if isinstance(table, Mapping) and (
+            name.endswith("_by_element")
+            or name
+            in {
+                "atomic_energy",
+                "scale",
+                "shift",
+                "mean_energy_per_atom",
+                "mean_delta_energy_per_atom",
+                "rms_forces",
+                "rms_forces_norm",
+                "rms_noncollinear_magmoms",
+                "rms_noncollinear_magmoms_norm",
+            }
+        ):
+            result[name] = element_mapping(table)
+    return result
+
+
 class TorchElement:
     """Map atomic numbers to contiguous element indices.
 
     Parameters
     ----------
-    zs : iterable of int
-        Atomic numbers, sorted before assigning indices.
+    zs : iterable of int or str
+        Atomic numbers or chemical symbols, sorted by atomic number.
     device : torch.device or str, optional
         Device of the lookup table.
     """
 
-    def __init__(self, zs: Iterable[int], *, device=None):
-        self.zs = sorted(zs)
+    def __init__(self, zs: Iterable[int | str], *, device=None):
+        self.zs = sorted(element_numbers(zs))
         self.num_elements = len(self.zs)
         table = [-1] * (max(self.zs) + 1)
         for idx, z in enumerate(self.zs):
@@ -59,7 +97,7 @@ class TorchElement:
         return len(self.zs)
 
 
-def build_element_lookup(atomic_numbers: Iterable[int]) -> TorchElement:
+def build_element_lookup(atomic_numbers: Iterable[int | str]) -> TorchElement:
     """Build an element table from the dataset's atomic numbers."""
     return TorchElement(atomic_numbers)
 

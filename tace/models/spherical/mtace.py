@@ -12,6 +12,7 @@ from e3nn import o3
 
 from equivariantx import o2
 from equivariantx.o3 import RegularSolidHarmonics, TransposeIrrepsLayout
+from equivariantx.utils import element_mapping
 from tace.utils.env import acceleration_enabled, eqx_backend
 
 from ..blocks import format_list
@@ -72,7 +73,7 @@ class MagneticBasis(torch.nn.Module):
     Parameters
     ----------
     magnetic_scale : sequence of float or dict
-        Magnetic cutoff per fidelity, optionally indexed by atomic number.
+        Magnetic cutoff per fidelity, optionally keyed by symbol or atomic number.
     num_mag_radial_basis : int
         Number of radial polynomials.
     Lmax : int
@@ -179,9 +180,10 @@ class MagneticBasis(torch.nn.Module):
         values = []
         for scale in magnetic_scale:
             if isinstance(scale, Mapping):
+                scale = element_mapping(scale)
                 row = []
                 for atomic_number in atomic_numbers:
-                    value = scale.get(atomic_number, scale.get(str(atomic_number)))
+                    value = scale.get(atomic_number)
                     if value is None:
                         raise ValueError(
                             f"magnetic_scale is missing atomic number {atomic_number}"

@@ -46,7 +46,7 @@ model:
       - name: LCAO
         atomic_energy: null
         magnetic_scale:
-          26: 5.0
+          Fe: 5.0
 
     parity: true
 

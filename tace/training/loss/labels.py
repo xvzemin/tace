@@ -3,11 +3,14 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from typing import Dict, List, Optional
+import math
+from collections.abc import Mapping
+from typing import Dict
 
 import torch
 import torch.distributed as dist
 
+from equivariantx.utils import element_mapping
 from tace.dataset.quantity import PROPERTIES
 from tace.utils.precision import DATA_DTYPE
 
@@ -32,14 +35,40 @@ def loss_inputs(pred, label):
     return pred, label
 
 
+def resolve_element_weights(weights, atomic_numbers=None):
+    """Validate sparse overrides and pack them when the model order is known."""
+    overrides = element_mapping(weights)
+    for value in overrides.values():
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError("element_weights must be finite nonnegative numbers.")
+    if atomic_numbers is None:
+        return overrides
+    missing = overrides.keys() - set(atomic_numbers)
+    if missing:
+        raise ValueError(
+            f"element_weights contains elements not in the model: {sorted(missing)}"
+        )
+    return [overrides.get(z, 1.0) for z in atomic_numbers]
+
+
 def apply_element_weights(
     total_weight: torch.Tensor,
     label: Dict[str, torch.Tensor],
-    element_weights: Optional[List[float] | torch.Tensor],
+    element_weights: Mapping[int | str, float] | list[float] | torch.Tensor | None,
 ) -> torch.Tensor:
     if element_weights is None:
         return total_weight
 
+    if isinstance(element_weights, Mapping):
+        # Direct loss calls have no model table. Here the row index is Z.
+        if "atomic_numbers" not in label:
+            raise ValueError(
+                "Provide atomic_numbers on the labels or when constructing the loss."
+            )
+        indices = label["atomic_numbers"]
+        element_weights = resolve_element_weights(element_weights, range(119))
+    else:
+        indices = label["node_type"]
     # The table is a loss constant, not a trainable operand. A prepositioned
     # tensor must not be unpacked into Python scalars during CUDA Graph capture.
     values = (
@@ -52,7 +81,7 @@ def apply_element_weights(
         dtype=total_weight.dtype,
         device=total_weight.device,
     )
-    atom_weights = weights[label["node_type"]]
+    atom_weights = weights[indices]
     shape = (atom_weights.shape[0],) + (1,) * (total_weight.ndim - 1)
     return total_weight * atom_weights.reshape(shape)
 

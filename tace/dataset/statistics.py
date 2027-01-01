@@ -16,14 +16,15 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import yaml
-from ase.data import atomic_numbers
+from ase.data import chemical_symbols
 from tqdm import tqdm
 
+from equivariantx.utils import element_mapping
 from tace.dataset.dataloader import GraphDataLoader
 from tace.utils.env import is_rank_0, training_devices
 
 from .catalog import isolated_atom_energies
-from .element import TorchElement
+from .element import TorchElement, element_numbers, element_statistics
 from .io.store import GraphDatasetLMDB
 from .quantity import get_need_property
 from .sampler import device_batches
@@ -31,6 +32,8 @@ from .sampler import device_batches
 
 def resolve_atomic_references(config):
     """Select neutral reference energies in eV for each head's elements."""
+    if config.get("atomic_numbers") is not None:
+        config["atomic_numbers"] = element_numbers(config["atomic_numbers"])
     heads = config.get("fidelity", [])
     if isinstance(heads, dict):
         heads = config["fidelity"] = [heads]
@@ -49,12 +52,7 @@ def resolve_atomic_references(config):
             # The union of training and validation elements is resolved after graph creation.
             continue
         if numbers is not None:
-            if (
-                not numbers
-                or len(set(numbers)) != len(numbers)
-                or any(type(z) is not int or not 1 <= z <= 118 for z in numbers)
-            ):
-                raise ValueError(f"Invalid atomic_numbers for {head['name']}")
+            numbers = head["atomic_numbers"] = element_numbers(numbers)
             if config.get("atomic_numbers") and not set(numbers).issubset(
                 config["atomic_numbers"]
             ):
@@ -72,7 +70,7 @@ def resolve_atomic_references(config):
                 raise ValueError("Indexed atomic energies require atomic_numbers")
             values = dict(enumerate(values))
         else:
-            values = {int(atomic_numbers.get(z, z)): v for z, v in values.items()}
+            values = element_mapping(values)
             numbers_to_read = numbers or values.keys()
         references = {}
         for z in numbers_to_read:
@@ -144,7 +142,7 @@ def prepare_atomic_energies(cfg, datamodule):
         if fidelity.get("atomic_numbers") is not None and values is None:
             raise ValueError(f"{fidelity['name']} requires explicit atomic_energy")
         if values is not None:
-            values = {int(z): float(value) for z, value in values.items()}
+            values = element_mapping(values)
         references.append(values)
     missing = [index for index, values in enumerate(references) if values is None]
     for index in missing:
@@ -256,7 +254,10 @@ def load_statistics(datamodule):
         return None
     for index, head in enumerate(config["fidelity"][: len(document)]):
         entry = document[names[index]]
-        if not isinstance(entry, dict) or (
+        if not isinstance(entry, dict):
+            return None
+        entry = element_statistics(entry)
+        if (
             entry.get("atomic_numbers") != datamodule.element.zs
             or entry.get("fidelity_idx") != index
             or entry.get("data_dtype") != "float64"
@@ -267,10 +268,9 @@ def load_statistics(datamodule):
             "energy" in datamodule.target_property
             and head.get("atomic_energy") is not None
         ):
-            refs = {int(z): float(v) for z, v in head["atomic_energy"].items()}
-            if entry.get("atomic_energy") != {
-                z: refs.get(z, 0.0) for z in datamodule.element.zs
-            }:
+            if entry.get("atomic_energy") != canonical_atomic_energy(
+                head["atomic_energy"], datamodule.element.zs
+            ):
                 return None
         if len(document) < len(names):
             # The shared neighbor mean can be recovered only with complete atom counts.
@@ -381,10 +381,10 @@ def balanced_element_weights(
 
 
 def canonical_atomic_energy(
-    atomic_energy: Dict[int, float], atomic_numbers: Sequence[int]
+    atomic_energy: Dict[int | str, float], atomic_numbers: Sequence[int]
 ) -> Dict[int, float]:
-    values = {int(z): float(value) for z, value in atomic_energy.items()}
-    return {int(z): values.get(int(z), 0.0) for z in atomic_numbers}
+    values = element_mapping(atomic_energy)
+    return {z: float(values.get(z, 0.0)) for z in atomic_numbers}
 
 
 class GroupedMoments:
@@ -1083,9 +1083,15 @@ class StatisticsAccumulator:
                 num_forces = forces_count_by_element[:, 0]
                 alphas = (0, 0.25, 0.5, 0.75, 1.0)
                 recommended_forces_element_weights = {
-                    f"alpha_{alpha:g}": balanced_element_weights(
-                        num_forces, mean_squared_forces_xyz, alpha=alpha
-                    ).tolist()
+                    f"alpha_{alpha:g}": dict(
+                        zip(
+                            (chemical_symbols[z] for z in atomic_numbers),
+                            balanced_element_weights(
+                                num_forces, mean_squared_forces_xyz, alpha=alpha
+                            ).tolist(),
+                            strict=True,
+                        )
+                    )
                     for alpha in alphas
                 }
                 logging.debug(

@@ -10,6 +10,7 @@ import torch.distributed as dist
 from lightning.pytorch import LightningDataModule
 from lightning.pytorch.trainer.states import TrainerFn
 
+from equivariantx.utils import element_mapping
 from tace.dataset.augmentation import AugmentedDataset, validate_augmentations
 from tace.dataset.build import OnTheFlyGraphDataset, create_graphs, read_records
 from tace.dataset.dataloader import (
@@ -326,7 +327,7 @@ class GraphDataModule(LightningDataModule):
                 heads[index]["atomic_numbers"] = sorted(numbers)
             resolve_atomic_references(config)
         for fidelity in heads:
-            present.update(int(z) for z in (fidelity.get("atomic_energy") or {}))
+            present.update(element_mapping(fidelity.get("atomic_energy") or {}))
         if not present:
             raise ValueError("The training dataset contains no atoms.")
         self.element = build_element_lookup(sorted(present))

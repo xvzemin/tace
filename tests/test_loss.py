@@ -923,12 +923,53 @@ def _element_weight_inputs():
     pred = {"forces": torch.tensor([[1.0, 0.0, 0.0]] * 3)}
     label = {
         "forces": torch.zeros(3, 3),
+        "atomic_numbers": torch.tensor([2, 26, 2]),
         "node_type": torch.tensor([0, 1, 0]),
         "batch": torch.zeros(3, dtype=torch.long),
         "entropy": torch.ones(1),
         "forces_weight": torch.ones(1),
     }
     return pred, label
+
+
+@pytest.mark.parametrize("objective", [WeightedSumLoss, UncertaintyLoss])
+@pytest.mark.parametrize("key", ["He", 2, "2"])
+def test_element_overrides_use_atomic_numbers_not_node_indices(objective, key):
+    pred, label = _element_weight_inputs()
+    pred["forces"].requires_grad_()
+    terms = [{"type": "mse_forces", "element_weights": {key: 0.4}}]
+    standalone = objective(terms)
+    bound = objective(terms, atomic_numbers=[2, 26])
+    assert bound.terms[0].options["element_weights"] == [0.4, 1.0]
+    assert terms[0]["element_weights"] == {key: 0.4}
+    expected = standalone(pred, label)
+    del label["atomic_numbers"]
+    actual = bound(pred, label)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, pred["forces"])[0],
+        torch.autograd.grad(expected, pred["forces"])[0],
+    )
+    if objective is WeightedSumLoss:
+        assert actual.item() == pytest.approx((0.4 + 1.0 + 0.4) / 9)
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [
+        {"he": 1},
+        {"HE": 1},
+        {"He": 1, 2: 2},
+        {"Fe": 2},
+        {"He": -1},
+        {"He": float("nan")},
+    ],
+)
+def test_invalid_element_weight_overrides(weights):
+    with pytest.raises(ValueError):
+        WeightedSumLoss(
+            [{"type": "mae_forces", "element_weights": weights}], atomic_numbers=[2]
+        )
 
 
 def test_per_atom_element_weights_follow_node_type_order():

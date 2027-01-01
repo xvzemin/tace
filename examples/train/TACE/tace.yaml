@@ -275,7 +275,7 @@ loss:
 
     # Alternative terms:
     # - {type: l2mae_free_forces, weight: 5.0} # exclude fixed atoms
-    # - {type: huber_forces, weight: 5.0, delta: 0.01, element_weights: [1.0, 2.0]} # two elements, ordered by atomic number
+    # - {type: huber_forces, weight: 5.0, delta: 0.01, element_weights: {Fe: 0.4}} # other elements default to 1.0
     # - {type: mse_diagonal_direct_hessian, weight: 1.0} # i = j blocks
     # - {type: mse_off_diagonal_direct_hessian, weight: 1.0} # i != j blocks
     # - {type: mse_hvp_hessian, weight: 1.0, num_vectors: 1, displacement: null}
@@ -298,7 +298,7 @@ model:
       _target_: tace.models.TensorModel # compute requested properties and energy derivatives
 
     cutoff: 6.0 # neighbor cutoff in angstrom
-    atomic_numbers: null # sorted atomic numbers; null infers the element set from data
+    atomic_numbers: null # chemical symbols or atomic numbers; null infers the element set from data
 
     # One entry per head. Source names map to heads unless source.fidelity is set.
     fidelity:

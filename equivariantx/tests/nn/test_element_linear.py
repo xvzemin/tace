@@ -7,7 +7,21 @@ from equivariantx import o3 as eqx_o3
 from equivariantx.ops import config
 from equivariantx.ops.compiler import compile_and_package
 from equivariantx.tests.o2.testing import _transform
+from equivariantx.utils import atomic_number, element_mapping
 from equivariantx.utils.module import copy_model
+
+
+def test_element_table_keys():
+    from ase.data import chemical_symbols
+
+    for z, symbol in enumerate(chemical_symbols[1:], start=1):
+        assert atomic_number(symbol) == atomic_number(z) == atomic_number(str(z)) == z
+    assert element_mapping({"He": 0.4, 8: 1.0}) == {2: 0.4, 8: 1.0}
+    for invalid in ("he", "HE", "X", " He", -1, 0, 119, True, 2.0):
+        with pytest.raises(ValueError, match="Unknown chemical element"):
+            element_mapping({invalid: 1.0})
+    with pytest.raises(ValueError, match="Duplicate element"):
+        element_mapping({2: 1.0, "He": 0.4})
 
 
 @pytest.mark.parametrize("mode", ["single", "pair"])

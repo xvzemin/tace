@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from equivariantx.utils import element_mapping
+
 from .io.base import Release
 from .io.mad2_0 import MAD2_0Reader
 from .io.matpes import MatPESReader
@@ -73,7 +75,10 @@ def isolated_atom_state(head: str, z: int) -> dict[str, float]:
 def isolated_atom_energies():
     """Neutral isolated-atom energies in eV, indexed by head and atomic number."""
     with Path(__file__).with_name("isolated_atoms.yaml").open(encoding="utf-8") as f:
-        return {name.casefold(): values for name, values in yaml.safe_load(f).items()}
+        return {
+            name.casefold(): element_mapping(values)
+            for name, values in yaml.safe_load(f).items()
+        }
 
 
 def dataset_sources(

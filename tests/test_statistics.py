@@ -53,10 +53,13 @@ def test_charge_resolved_atomic_references(tmp_path):
     assert head["atomic_energy"] == {1: -1.0, 9: -2.0}
 
     head.update(
-        name="neutral", atomic_numbers=[9], atomic_energy={"file": path, "key": "refs"}
+        name="neutral",
+        atomic_numbers=["F"],
+        atomic_energy={"file": path, "key": "refs"},
     )
     config = {"atomic_numbers": list(range(1, 119)), "fidelity": [head]}
     statistics_module.resolve_atomic_references(config)
+    assert head["atomic_numbers"] == [9]
     assert head["atomic_energy"] == {9: -2.0}
     for invalid in (None, {}, {9: 0.0}, {9: float("nan")}, {9: {-1: -3}}):
         head["atomic_energy"] = invalid
@@ -741,6 +744,10 @@ def test_forces_statistics_use_canonical_names(monkeypatch):
         atomic_energies=None,
         target_property=["forces"],
     )[0]
+    assert stats["recommended_forces_element_weights"]["alpha_0"] == {
+        "H": 1.0,
+        "He": 1.0,
+    }
 
     torch.testing.assert_close(
         torch.tensor(stats["mean_forces_xyz"]),

@@ -8,7 +8,6 @@ Model
   :doc:`../training/conversion`.
 
 .. dropdown:: Example: model
-   :open:
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: model

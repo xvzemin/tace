@@ -11,9 +11,10 @@ from pathlib import Path
 import torch
 
 from equivariantx.nn import MergeLayerNorm, MergeRmsNorm
+from equivariantx.utils import element_mapping
 from tace import export_tace, load_tace
 from tace.checkpoint import create_model
-from tace.dataset.element import atomic_numbers, chemical_symbols
+from tace.dataset.element import chemical_symbols, element_numbers, element_statistics
 from tace.models.adapter import TensorModel
 from tace.models.blocks import AtomicEnergy, ScaleShift
 from tace.models.linear import (
@@ -56,17 +57,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
     retained elements agree up to floating-point rounding. Predictions
     involving new elements require training.
     """
-    numbers = []
-    for element in elements:
-        number = atomic_numbers.get(element) if isinstance(element, str) else element
-        if number is None and isinstance(element, str) and element.isdecimal():
-            number = int(element)
-        if not isinstance(number, int) or not 1 <= number < len(chemical_symbols):
-            raise ValueError(f"Unknown chemical element: {element!r}")
-        numbers.append(number)
-    if not numbers or len(set(numbers)) != len(numbers):
-        raise ValueError("Provide a non-empty list of distinct elements.")
-    numbers.sort()
+    numbers = sorted(element_numbers(elements))
     if hasattr(model, "compiled_model") or not isinstance(model, TensorModel):
         raise ValueError("Element export requires an uncompiled .pt or .ckpt model.")
     if any(has_adapter(module) for module in model.modules()):
@@ -84,7 +75,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
         [numbers.index(z) for z in retained], dtype=torch.long, device=device
     )
     config = deepcopy(model.readout_fn.model_config)
-    statistics = deepcopy(model.readout_fn.statistics)
+    statistics = [element_statistics(stats) for stats in model.readout_fn.statistics]
     for stats in statistics:
         stats["atomic_numbers"] = numbers.copy()
         for key, value in stats.items():
@@ -97,16 +88,14 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
         fidelities = [fidelities]
     for fidelity in fidelities:
         if fidelity.get("atomic_numbers") is not None:
-            fidelity["atomic_numbers"] = [
-                z for z in numbers if z in fidelity["atomic_numbers"]
-            ]
+            supported = element_numbers(fidelity["atomic_numbers"])
+            fidelity["atomic_numbers"] = [z for z in numbers if z in supported]
         for key in ("atomic_energy", "magnetic_scale"):
             values = fidelity.get(key)
             if isinstance(values, dict):
+                values = element_mapping(values)
                 fidelity[key] = {
-                    z: values.get(
-                        z, values.get(str(z), 1.0 if key == "magnetic_scale" else 0.0)
-                    )
+                    z: values.get(z, 1.0 if key == "magnetic_scale" else 0.0)
                     for z in numbers
                 }
 

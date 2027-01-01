@@ -245,7 +245,6 @@ Load ``model.pt`` in the :doc:`ASE calculator <../deployment/ase>`:
    print(atoms.get_potential_energy())
 
 .. toctree::
-   :hidden:
    :maxdepth: 1
 
    ../configuration/index

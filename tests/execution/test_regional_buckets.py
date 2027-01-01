@@ -1214,7 +1214,11 @@ def test_weighted_efs_preserves_native_terms_and_gradients_on_cpu(
     terms = [
         {"type": f"{family}_energy", "weight": 0.3},
         {"type": f"{family}_per_atom_energy", "weight": 0.2},
-        {"type": f"{family}_forces", "weight": 1.5, "element_weights": [0.3, 2.1]},
+        {
+            "type": f"{family}_forces",
+            "weight": 1.5,
+            "element_weights": {8: 2.1, "He": 0.3},
+        },
     ]
     if family == "l2mae":
         terms[2]["padded"] = True
@@ -1226,7 +1230,7 @@ def test_weighted_efs_preserves_native_terms_and_gradients_on_cpu(
             ]
         )
     terms.append({"type": "huber_free_forces", "weight": 0.8, "delta": 1.1})
-    objective = WeightedSumLoss(terms)
+    objective = WeightedSumLoss(terms, atomic_numbers=[2, 8])
     padded_loss = PaddedEFSLoss(objective)
     assert objective.terms[2].options["element_weights"] == [0.3, 2.1]
     assert padded_loss.element_weights_2.dtype == torch.float64

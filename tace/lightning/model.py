@@ -18,7 +18,7 @@ from tace.dataset.sources import fidelity_names, source_fidelities
 from tace.execution.training.gradients import parameter_loss
 from tace.models.hessian import check_finite_difference
 from tace.training.finetune import apply_finetune
-from tace.training.loss import UncertaintyLoss
+from tace.training.loss import UncertaintyLoss, WeightedSumLoss
 from tace.training.loss.hessian import evaluate_hessian
 from tace.training.loss.labels import prepare_tensor_loss_counts, shared_loss_counts
 from tace.training.metrics import SourceMetrics
@@ -66,9 +66,12 @@ class LightningWrapperModel(L.LightningModule):
 
         # === Loss ===
         loss_cls, loss_cfg = get_class_from_cfg(cfg["loss"])
-        self.loss_fn = loss_cls(
-            **{k: v for k, v in loss_cfg.items() if k != "_target_"}
-        )
+        loss_args = {k: v for k, v in loss_cfg.items() if k != "_target_"}
+        if loss_cls in (WeightedSumLoss, UncertaintyLoss) and any(
+            "element_weights" in term for term in loss_args.get("terms", ())
+        ):
+            loss_args["atomic_numbers"] = model.get_atomic_numbers()
+        self.loss_fn = loss_cls(**loss_args)
         self.hvp_displacement = getattr(self.loss_fn, "hvp_displacement", None)
         check_finite_difference(cfg["model"]["config"], self.hvp_displacement)
         self.evaluate_hessian = "hessian" in target_property

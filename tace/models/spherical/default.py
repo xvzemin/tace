@@ -10,6 +10,9 @@ from copy import deepcopy
 from numbers import Real
 from typing import Any
 
+from equivariantx.utils import element_mapping
+from tace.dataset.element import element_numbers, element_statistics
+
 from ..layer_norm import NORMALIZATIONS
 from ..merge import MERGES
 from ..mlp import MLP
@@ -180,6 +183,13 @@ def recursive_update(
                 recursive_update(entry, default=field, fill_defaults=fill_defaults)
                 for entry in value
             ]
+        elif key == "atomic_numbers" and value is not None and value != "auto":
+            value = element_numbers(value)
+        elif key in {"atomic_energy", "magnetic_scale"} and isinstance(value, Mapping):
+            if key != "atomic_energy" or "file" not in value:
+                value = element_mapping(value)
+        elif key == "statistics" and value is not None:
+            value = [element_statistics(stats) for stats in value]
         result[key] = value
     return result
 
@@ -341,9 +351,7 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
                 break
             if isinstance(magnetic_scale, Mapping):
                 magnetic_scale = {
-                    z: 1.2
-                    * float(magnetic_scale.get(z, magnetic_scale.get(str(z), 0.0)))
-                    + 0.1
+                    z: 1.2 * float(magnetic_scale.get(z, 0.0)) + 0.1
                     for z in cfg["atomic_numbers"]
                 }
             else:
@@ -351,7 +359,7 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
         if isinstance(magnetic_scale, Mapping):
             values = {}
             for z in cfg["atomic_numbers"]:
-                value = magnetic_scale.get(z, magnetic_scale.get(str(z)))
+                value = magnetic_scale.get(z)
                 if value is None:
                     raise ValueError(f"magnetic_scale is missing atomic number {z}")
                 values[z] = float(value)
@@ -375,7 +383,7 @@ def check_model_config(cfg: dict[str, Any]) -> dict[str, Any]:
             if numbers is None:
                 cfg["atomic_energies"].append(stats["atomic_energy"])
             else:
-                refs = {int(z): v for z, v in head["atomic_energy"].items()}
+                refs = head["atomic_energy"]
                 cfg["atomic_energies"].append({z: refs[z] for z in numbers})
 
     components = product_basis["return_components"]

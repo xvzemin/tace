@@ -47,7 +47,7 @@ Bring your own spin data
   data, use :math:`(0,0,m_i)` with the signed moment. Magnetic forces
   :math:`-\partial E/\partial\mathbf m_i` have the same shape.
 * Set ``model.config.fidelity[].magnetic_scale`` above the largest moment
-  for each element, e.g. ``{26: 5.0}`` for Fe. Use ``null`` to estimate it
+  for each element, e.g. ``{Fe: 5.0}`` for Fe. Use ``null`` to estimate it
   from the training set.
 * Choose :ref:`spin transformations <training-augmentation>` that preserve
   the symmetries of your reference data.

@@ -14,8 +14,11 @@ import numpy as np
 import torch
 from torch.utils.data import ConcatDataset
 
+from equivariantx.utils import element_mapping
+
 from .build import OnTheFlyGraphDataset, read_records
 from .catalog import READERS, isolated_atom_state
+from .element import element_numbers
 from .graph import GraphData, from_record
 from .io.cache import digest, file_digest, graph_cache_directories
 from .io.read import READER_NAMES, input_paths, read_all_files
@@ -398,8 +401,8 @@ def source_splits(parent):
 
 def isolated_graphs(parent, fidelity, *, periodic):
     head = parent.cfg["model"]["config"]["fidelity"][fidelity]
-    refs = {int(z): float(e) for z, e in (head.get("atomic_energy") or {}).items()}
-    numbers = head.get("atomic_numbers") or parent.element.zs
+    refs = element_mapping(head.get("atomic_energy") or {})
+    numbers = element_numbers(head.get("atomic_numbers") or parent.element.zs)
     missing = set(numbers) - refs.keys()
     if missing or "energy" not in parent.target_property:
         raise ValueError(
@@ -411,7 +414,7 @@ def isolated_graphs(parent, fidelity, *, periodic):
     options = dict(parent.graph_options, keyspec=KeySpecification())
     dataset = GraphDatasetLMDB([], in_memory=True)
     for z in numbers:
-        labels = {"energy": refs[z], "forces": np.zeros((1, 3))}
+        labels = {"energy": float(refs[z]), "forces": np.zeros((1, 3))}
         if periodic:
             labels["stress"] = np.zeros((3, 3))
         record = AtomicRecord(

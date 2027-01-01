@@ -7,6 +7,8 @@ from typing import Dict, List, Optional
 
 import torch
 
+from equivariantx.utils import element_mapping
+from tace.dataset.element import element_numbers
 from tace.utils.torch_scatter import scatter_sum
 
 
@@ -27,7 +29,7 @@ class AtomicEnergy(torch.nn.Module):
     Parameters
     ----------
     atomic_energies : list of dict
-        Atomic-number-to-energy mapping for each fidelity.
+        Energies keyed by chemical symbol or atomic number for each fidelity.
     atomic_numbers : list of int
         Atomic numbers in element-table order.
 
@@ -42,16 +44,17 @@ class AtomicEnergy(torch.nn.Module):
 
     def __init__(
         self,
-        atomic_energies: List[Dict[int, float]],
+        atomic_energies: List[Dict[int | str, float]],
         atomic_numbers: List[int],
     ) -> None:
         super().__init__()
         assert atomic_energies is not None
+        numbers = element_numbers(atomic_numbers)
         atomic_energy_list = []
         for atomic_energy in atomic_energies:
-            atomic_energy = {int(z): float(value) for z, value in atomic_energy.items()}
+            atomic_energy = element_mapping(atomic_energy)
             atomic_energy_list.append(
-                [atomic_energy.get(int(z), 0.0) for z in atomic_numbers]
+                [float(atomic_energy.get(z, 0.0)) for z in numbers]
             )
         self.register_buffer(
             "atomic_energy",
@@ -86,10 +89,10 @@ class ScaleShift(torch.nn.Module):
     atomic_numbers : list of int
         Atomic numbers in element-table order.
     scale_dicts : list of dict, optional
-        Atomic-number-to-scale mappings, one per fidelity. Missing elements
+        Scales keyed by symbol or atomic number, one mapping per fidelity. Missing elements
         use a scale of one. If omitted, scaling is disabled.
     shift_dicts : list of dict, optional
-        Atomic-number-to-shift mappings, one per fidelity. Missing elements
+        Shifts keyed by symbol or atomic number, one mapping per fidelity. Missing elements
         use a shift of zero. If omitted, shifting is disabled.
     scale_trainable : bool, default False
         Whether the scales are trainable parameters.
@@ -106,8 +109,8 @@ class ScaleShift(torch.nn.Module):
     def __init__(
         self,
         atomic_numbers: List[int],
-        scale_dicts: Optional[List[Dict[int, float]]] = None,
-        shift_dicts: Optional[List[Dict[int, float]]] = None,
+        scale_dicts: Optional[List[Dict[int | str, float]]] = None,
+        shift_dicts: Optional[List[Dict[int | str, float]]] = None,
         scale_trainable: bool = False,
         shift_trainable: bool = False,
         all_atoms: bool = False,
@@ -120,7 +123,7 @@ class ScaleShift(torch.nn.Module):
         self.has_scale = len(scale_dicts) > 0
         self.has_shift = len(shift_dicts) > 0
         self.num_fidelities = max(len(scale_dicts), len(shift_dicts))
-        atomic_numbers = [int(z) for z in atomic_numbers]
+        atomic_numbers = element_numbers(atomic_numbers)
         self.register_buffer(
             "atomic_numbers", torch.tensor(atomic_numbers, dtype=torch.int64)
         )
@@ -128,6 +131,7 @@ class ScaleShift(torch.nn.Module):
         if self.has_scale:
             scale_list = []
             for scales in scale_dicts:
+                scales = element_mapping(scales)
                 scale_list.append([scales.get(z, 1.0) for z in atomic_numbers])
             scale_tensor = torch.tensor(scale_list, dtype=torch.float64)
             if scale_trainable:
@@ -138,6 +142,7 @@ class ScaleShift(torch.nn.Module):
         if self.has_shift:
             shift_list = []
             for shifts in shift_dicts:
+                shifts = element_mapping(shifts)
                 shift_list.append([shifts.get(z, 0.0) for z in atomic_numbers])
             shift_tensor = torch.tensor(shift_list, dtype=torch.float64)
             if shift_trainable:
@@ -287,9 +292,10 @@ class ScaleShift(torch.nn.Module):
                     shift_stat = stats[shift_key]
 
             numbers = fidelities[index].get("atomic_numbers") if fidelities else None
-            scale_dict = {int(k): float(v) for k, v in scale_stat.items()}
-            shift_dict = {int(k): float(v) for k, v in shift_stat.items()}
+            scale_dict = element_mapping(scale_stat)
+            shift_dict = element_mapping(shift_stat)
             if numbers is not None:
+                numbers = element_numbers(numbers)
                 scale_dict = {z: scale_dict.get(z, 1.0) for z in numbers}
                 shift_dict = {z: shift_dict.get(z, 0.0) for z in numbers}
             scale_dicts.append(scale_dict)

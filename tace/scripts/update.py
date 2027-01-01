@@ -12,8 +12,8 @@ from pathlib import Path
 import torch
 import yaml
 
+from equivariantx.utils import element_mapping
 from tace import export_tace, load_tace
-from tace.dataset.element import atomic_numbers
 from tace.models.adapter import TensorModel
 
 
@@ -92,19 +92,12 @@ def update_statistics(
                 raise ValueError(
                     f"{field} for fidelity {fidelity} must be a non-empty mapping."
                 )
-            seen = set()
-            for element, value in entries.items():
-                number = atomic_numbers.get(element, element)
-                if isinstance(number, str) and number.isdecimal():
-                    number = int(number)
+            for number, value in element_mapping(entries).items():
                 if number not in indices:
-                    raise ValueError(f"Element {element!r} is not in the model.")
-                if number in seen:
-                    raise ValueError(f"Duplicate element {element!r} in {field}.")
-                seen.add(number)
+                    raise ValueError(f"Element {number} is not in the model.")
                 value = float(value)
                 if not math.isfinite(value):
-                    raise ValueError(f"{field} for element {element!r} must be finite.")
+                    raise ValueError(f"{field} for element {number} must be finite.")
                 values[fidelity, indices[number]] = value
         if not torch.isfinite(values).all():
             raise ValueError(f"{field} values exceed the table's dtype range.")
