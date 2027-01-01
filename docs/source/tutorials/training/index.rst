@@ -6,12 +6,23 @@ Training
 Dataset downloads
 -----------------
 
-* `HEA25 <https://archive.materialscloud.org/records/jkaf5-anv04>`__
-* `3BPA <https://acs.figshare.com/articles/dataset/Linear_Atomic_Cluster_Expansion_Force_Fields_for_Organic_Molecules_Beyond_RMSE/16930904>`__
-* `CrN <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__
-* `FeAl <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__
-* `Fe-DeepSpin <https://www.aissquare.com/datasets/detail?id=386&name=Fe-DeepSpin&pageType=datasets>`__
-* `HORM <https://www.kaggle.com/datasets/yunhonghan/hessian-dataset-for-optimizing-reactive-mliphorm>`__
+.. list-table::
+   :header-rows: 1
+
+   * - Dataset
+     - Description
+   * - `HEA25 <https://archive.materialscloud.org/records/jkaf5-anv04>`__
+     - High-entropy alloys
+   * - `3BPA <https://acs.figshare.com/articles/dataset/Linear_Atomic_Cluster_Expansion_Force_Fields_for_Organic_Molecules_Beyond_RMSE/16930904>`__
+     - Molecular conformations at different temperatures
+   * - `CrN <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__
+     - Paramagnetic chromium nitride
+   * - `FeAl <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__
+     - Iron-aluminum alloys with magnetic forces
+   * - `Fe-DeepSpin <https://www.aissquare.com/datasets/detail?id=386&name=Fe-DeepSpin&pageType=datasets>`__
+     - Iron with noncollinear spins
+   * - `HORM <https://www.kaggle.com/datasets/yunhonghan/hessian-dataset-for-optimizing-reactive-mliphorm>`__
+     - Molecular Hessians for reactive potentials
 
 Run the matching `download script <https://github.com/xvzemin/tace/tree/main/examples/data>`__
 from the repository root. For the default HEA25 example:
@@ -40,70 +51,42 @@ From the repository root, start the :download:`default example <../../../../exam
 With ``trainer.devices: auto``, TACE uses all visible GPUs on CUDA.
 The global batch size is shared across devices.
 
-What to edit in ``tace.yaml``
------------------------------
+.. _configuration-reference:
+.. _what-to-edit-in-tace-yaml:
+
+Configuration
+-------------
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 20 35 45
 
-   * - Section
+   * - Reference
+     - YAML fields
      - Purpose
-   * - :doc:`dataset <../configuration/dataset>`
-     - Select files, labels, validation splits and global batch sizes.
-   * - :doc:`model.config <../configuration/model>`
-     - Set the cutoff, channels, layers, Interaction and Product.
-   * - :doc:`loss and synth_metric <../configuration/optimization>`
-     - Weight training targets and combine validation errors into a score.
-   * - :doc:`optimizer and scheduler <../configuration/optimization>`
-     - Choose how to update weights and adjust the learning rate.
-   * - :doc:`trainer, dtype and misc <../configuration/trainer>`
-     - Choose devices, epochs, precision and random seeds.
-   * - ``callbacks`` and ``logger``
-     - Save checkpoints, stop early and record metrics.
+   * - :doc:`Overview <../configuration/index>`
+     - ``defaults``
+     - Inherit an example and override selected settings.
+   * - :doc:`../configuration/dataset`
+     - ``dataset``
+     - Select files, labels, splits and global batch sizes.
+   * - :doc:`../configuration/model`
+     - ``model.config``
+     - Set the cutoff, layers, channels, Interaction and Product.
+   * - :doc:`../configuration/optimization`
+     - ``loss``, ``synth_metric``, ``optimizer``, ``scheduler``
+     - Weight targets, score validation results and schedule learning rates.
+   * - :doc:`../configuration/trainer`
+     - ``trainer``, ``dtype``, ``misc``, ``callbacks``, ``logger``
+     - Set devices, epochs, precision, seeds, checkpoints and logging.
 
-.. _dataset-format:
-.. _training-data:
-
-Use your own structures
-~~~~~~~~~~~~~~~~~~~~~~~
-
-Set ``dataset.sources.default.train`` to your extended XYZ file or ASE database.
-If you have a separate validation file, replace ``valid_ratio`` with ``valid``.
-Use ``dataset.keys`` to map custom labels to :doc:`TACE properties <../reference/properties>`.
-
-For example, if the energy field is named ``REF_energy``, edit the existing
-``dataset`` section:
-
-.. code-block:: yaml
-
-   dataset:
-     keys: {energy: REF_energy}
-     sources:
-       default:
-         train: train.extxyz
-         valid: valid.extxyz
-
-.. _training-graph-cache:
-
-Reuse graphs
-~~~~~~~~~~~~
-
-The example keeps graphs in memory. For larger datasets, set
-``storage_mode: lmdb`` and point ``shard_dirs`` to a local SSD under ``dataset``.
-TACE builds the graph cache on the first run and reuses it on later runs.
-
+.. _check-results-and-resume:
 .. _resume-training:
 
-Check results and resume
-------------------------
+Resume training
+---------------
 
-The log reports training and validation errors after each epoch.
-``full_config.yaml`` records the settings, ``statistics.yaml`` stores the
-data statistics and ``checkpoints_epoch/last.ckpt`` contains the latest
-training state.
-
-To continue an interrupted run, edit these fields in the original ``tace.yaml``
+To resume from the latest epoch checkpoint, edit the original ``tace.yaml``
 and run ``tace-train -cn tace.yaml`` again:
 
 .. code-block:: yaml
@@ -143,10 +126,8 @@ After :doc:`exporting model.pt <checkpoints>`, load it in the
    atoms.calc = TACEAseCalc("model.pt", device="cpu")
    print(atoms.get_potential_energy())
 
-Configuration reference
------------------------
-
 .. toctree::
+   :hidden:
    :maxdepth: 1
 
    ../configuration/index

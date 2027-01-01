@@ -1,0 +1,26 @@
+# MatPES 2025.3: tace-dataset MatPES --root ~/dataset --download
+# Run `tace-train -cn tace-mh.yaml` from examples/train/TACE.
+defaults:
+  - tace
+  - _self_
+
+dataset:
+  storage_mode: lmdb
+  sources:
+    default: null # Disable the HEA25 source inherited from tace.yaml.
+    matpes_pbe:
+      reader: matpes
+      fidelity: matpes_pbe
+      train: ~/dataset/MatPES/dataset/2025.3/pbe/train.parquet
+      valid: ~/dataset/MatPES/dataset/2025.3/pbe/validation.parquet
+    matpes_r2scan:
+      reader: matpes
+      fidelity: matpes_r2scan
+      train: ~/dataset/MatPES/dataset/2025.3/r2scan/train.parquet
+      valid: ~/dataset/MatPES/dataset/2025.3/r2scan/validation.parquet
+
+model:
+  config:
+    fidelity:
+      - {name: matpes_pbe, atomic_numbers: auto}
+      - {name: matpes_r2scan, atomic_numbers: auto}

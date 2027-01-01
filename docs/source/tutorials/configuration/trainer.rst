@@ -68,55 +68,14 @@ such as ``lightning.pytorch.loggers.CSVLogger``. Use a list for multiple loggers
 Callbacks
 ---------
 
-The example saves ``checkpoints_epoch/last.ckpt`` every epoch. If you monitor
-a score, choose a :ref:`metric <config-metric>` that validation reports.
+For early stopping or checkpoint selection, choose a
+:ref:`metric <config-metric>` that validation reports. See
+:ref:`validation-and-logging` for epoch and step intervals.
 
 .. dropdown:: Example: callbacks
 
    .. yaml-config:: ../../../../examples/train/TACE/tace.yaml
       :path: callbacks
-
-Validation and logging
-----------------------
-
-Each epoch ends with cumulative training errors and a full validation pass
-if configured. Test runs only after training. Intermediate validation also
-evaluates the entire validation split and reports training errors since the
-start of the epoch.
-
-.. dropdown:: Validate every 20,000 batches and save every 5,000 updates
-
-   .. code-block:: yaml
-
-      trainer:
-        check_val_every_n_epoch: null
-        val_check_interval: 20000
-      callbacks:
-        checkpoint_epoch:
-          _target_: lightning.pytorch.callbacks.ModelCheckpoint
-          dirpath: checkpoints_epoch
-          every_n_epochs: 1
-          save_on_train_epoch_end: true
-          save_top_k: -1
-          save_weights_only: false
-        checkpoint_step:
-          _target_: lightning.pytorch.callbacks.ModelCheckpoint
-          dirpath: checkpoints_step
-          every_n_train_steps: 5000
-          save_on_train_epoch_end: false
-          save_top_k: -1
-          save_weights_only: false
-
-   The step interval spans epoch boundaries. An intermediate validation reports
-   cumulative training errors and evaluates the entire validation split. Step
-   and epoch schedules are independent. A step that coincides with an epoch
-   boundary triggers two validations and, when both saves are due, two
-   checkpoints in separate directories.
-
-   With one optimizer update per batch, the first step checkpoint follows batch
-   index 4,999 and the first step validation follows batch index 19,999.
-   With gradient accumulation, the validation interval counts batches while
-   ``every_n_train_steps`` counts optimizer updates.
 
 .. _config-resume:
 

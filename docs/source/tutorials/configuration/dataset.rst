@@ -1,47 +1,31 @@
 Dataset
 =======
 
-For one file, follow :ref:`Use your own structures <training-data>`.
-Use named sources to sample datasets at different rates or report their
-errors separately.
+This page follows the single-head ``tace.yaml`` example. For multiple
+heads and registered datasets, see :doc:`../training/large_scale`.
 
-.. _training-named-sources:
+.. _training-data:
 
-Sources and heads
------------------
+Use your own structures
+-----------------------
 
-A **source** selects files and labels. A **fidelity** selects a prediction
-head and its energy references. Here AIMD and rattled structures share
-a head but have separate validation results:
+In the :ref:`training example <first-fit>`, set ``dataset.sources.default.train``
+to your extended XYZ file or ASE database. Keep ``valid_ratio`` to hold out
+part of the training set, or replace it with ``valid`` for a separate file.
+
+If the energy field is named ``REF_energy``, map it with ``dataset.keys``:
 
 .. code-block:: yaml
 
    dataset:
+     keys: {energy: REF_energy}
      sources:
-       omat_aimd:
-         fidelity: omat24
-         train: [aimd/npt.tar.gz, aimd/nvt.tar.gz]
-         valid: aimd/val
-         repeats: 4
-       omat_rattle:
-         fidelity: omat24
-         train: rattle/train
-         valid: rattle/val
-         repeats: 2
-       oc25:
-         train: oc25/train
-         valid: oc25/val
-         keys: {stress: null}
+       default:
+         train: train.extxyz
+         valid: valid.extxyz
 
-   model:
-     config:
-       fidelity:
-         - {name: omat24, atomic_numbers: auto}
-         - {name: oc25, atomic_numbers: auto}
-
-Replace ``sources.default`` in the :ref:`training example <first-fit>`.
-Omit ``fidelity`` for a single head. With multiple heads it defaults to
-the source name. Each split accepts a file, a directory or a flat list of paths.
+Each split accepts a file, a directory or a flat list of paths.
+Run ``tace-train -cn tace.yaml`` from the directory containing the YAML file.
 
 .. dropdown:: File formats and split selection
 
@@ -61,139 +45,11 @@ the source name. Each split accepts a file, a directory or a flat list of paths.
    metrics. ``train_limit`` applies before splitting. ``valid_limit``,
    ``test_limit`` and ``diatoms_limit`` keep the first N records of each input.
 
-.. _published-datasets:
-
-Published datasets
-------------------
-
-See :ref:`foundation-datasets` for sizes and levels of theory.
-Preview the sources, then download the files:
-
-.. code-block:: bash
-
-   tace-dataset OC20 --root /data --yaml
-   tace-dataset OC20 --root /data --download
-
-Copy ``dataset.sources`` and ``model.config.fidelity`` into ``tace.yaml``.
-Keep the generated readers. Training does not download data or infer the
-reader from a directory name.
-
-.. dropdown:: Downloads and release-specific splits
-
-   Pass several names to combine sources, for example
-   ``tace-dataset OMol25 OPoly26 --root /data --yaml``.
-   Use ``--links`` to list URLs and paths. Downloads resume from ``.part`` files
-   under ``/data/<dataset>/dataset`` and check published hashes when available.
-   The generated YAML selects training and validation only.
-
-   * **OC20** includes 20M, MD, mAds and Slabs. Add ``--rattled`` for Rattled.
-     The four validation sets stay separate. The reader keeps raw energies and forces.
-   * **OC22** uses S2EF-Total LMDB. Only open files from the trusted release.
-   * **OMat24** separates AIMD and rattled data. **OC25**, **OMC25** and
-     filtered **ODAC25** use their published splits.
-   * **OMol25** and **OPoly26** use separate readers and report separate errors.
-   * **PFT** uses supercell Hessians (eV/Å²) and imposes zero forces and stress
-     at equilibrium. It ignores energy and the Phonopy test archive.
-     Exclude benchmark overlaps before fine-tuning.
-   * **MAD2.0** uses r²SCAN Extended XYZ. Missing stress stays unlabelled.
-     Test data, PBE, MADBench and rejected frames are not training sources.
-
-.. dropdown:: sAlex, MPtrj and MatPES
-
-   sAlex reads ASE-LMDB. MPtrj uses ``train/mptraj_all.xyz`` or the original
-   JSON, without creating a validation split. JSON uses uncorrected total
-   energies and converts VASP stress from kbar to ASE units. For JSON only:
-
-   .. pip-install:: mptrj
-
-   `MatPES 2025.3 <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3>`__
-   uses the official train and validation splits for ``matpes_pbe`` and
-   ``matpes_r2scan``. The reader streams Parquet from
-   ``/data/MatPES/dataset/2025.3/`` and converts VASP stress from kbar to ASE units.
-   To read these files:
-
-   .. pip-install:: matpes
-
-.. dropdown:: RD11E: convert molecular labels before training
-
-   The `RD11E release <https://huggingface.co/datasets/DeepPrinciple/reactnexus-rd11e>`__
-   provides individual structures in ``points/`` and reaction triplets in
-   ``reactions/``. The reactant, transition state and product share one atom
-   order, charge and spin multiplicity. Keep each triplet in a single split.
-   The Parquet viewer contains only a sample of the points.
-
-   Convert the original HDF5 records to a supported input format before training.
-   Use nonperiodic structures without stress labels. With ``Hartree`` and ``Bohr``
-   from ``ase.units``, the field mapping is:
-
-   .. list-table::
-      :header-rows: 1
-
-      * - RD11E
-        - TACE
-        - Value
-      * - ``geometry``
-        - ``positions``
-        - Unchanged (Å)
-      * - ``charge``
-        - ``total_charge``
-        - Molecular charge in elementary charges
-      * - ``mult``
-        - ``total_spin``
-        - Multiplicity :math:`2S+1` (1 for singlets, 2 for doublets)
-      * - ``E``
-        - ``energy``
-        - ``E * Hartree`` (eV)
-      * - ``F``
-        - ``forces``
-        - ``F * Hartree`` (eV/Å); the source already uses Å
-
-   The `paper (Table S1) <https://arxiv.org/html/2610.38236v2>`__
-   reports Hessians for a subset of structures. The published HDF5 schema
-   does not specify a Hessian field or its units. For separately supplied
-   Cartesian energy Hessians, convert Hartree/Å² with ``H * Hartree`` or
-   Hartree/Bohr² with ``H * Hartree / Bohr**2`` to obtain eV/Å².
-   Omit missing labels, including a scalar NaN in ``F``, instead of filling
-   them with zeros.
-
-Labels and metrics
-------------------
-
-Set ``dataset.keys`` to map :doc:`properties <../reference/properties>`.
-Source keys take precedence. A named key reads only that field; ``null``
-disables it. Missing labels have zero weight. Supplied labels must be finite.
-
-* Use ``loss_weights`` to change a source's contribution to each loss, not
-  the number of samples.
-* Use ``l2mae_free_forces`` to exclude fixed atoms. The Boolean ``fixed``
-  mask records explicit flags, fully constrained ASE atoms and sites with
-  no movable axis in ``move_mask``. It does not depend on tags or zero the forces.
-* Omit stress or give it zero weight without a periodic direction and a
-  nonsingular cell. Nonperiodic structures still contribute energy and forces.
-
-.. dropdown:: Charge, spin and pair labels
-
-   ``total_charge`` and ``total_spin`` are float64 scalars per structure.
-   The default reader also accepts ``charge`` and ``spin``, not per-atom arrays.
-   Missing values use 0 with weight 0. A singlet has multiplicity 1.
-   Discrete embeddings convert to indices only at lookup.
-
-   Store edge and pair labels in ``atoms.info``. Edges follow ``edge_index``
-   and periodic images. Hessians contain all ordered pairs, including self
-   pairs, as ``(N**2, 3, 3)`` in ``i * N + j`` order, independent of the cutoff.
-
-.. dropdown:: How to read validation errors
-
-   ``val/omat_aimd/forces_mae`` covers one source,
-   ``val/fidelity/omat24/forces_mae`` covers both OMat24 sources and
-   ``val/forces_mae`` covers all heads. MAE and RMSE pool valid components
-   across batches and ranks before dividing by the count. They do not
-   average source metrics.
-
+.. _training-graph-cache:
 .. _graph-storage:
 
-Graph storage
--------------
+Reuse graphs
+------------
 
 .. container:: tace-choices
 
@@ -208,16 +64,15 @@ Graph storage
    ``on_the_fly``
       Rebuild neighbors for each batch.
 
-For a disk cache, set these fields under ``dataset``:
+The training example keeps graphs in memory. For larger datasets,
+choose a directory on a local SSD. TACE builds the graphs on the first
+run and reuses them on later runs with the same settings:
 
 .. code-block:: yaml
 
    dataset:
      storage_mode: lmdb
-     shard_dirs: [graphCache]
-     neighborlist_backend: alchemiops
-     graph_device: null
-     graph_batch_size: 256
+     shard_dirs: [/ssd/graphCache]
 
 Each source can override ``shard_dirs``. A matching cache loads before the
 raw files are opened. **Use a fresh cache if files change in place.**
@@ -241,7 +96,9 @@ On CUDA, ``on_the_fly`` requires ``num_workers: 0`` in every loader.
 
 .. dropdown:: Reuse or copy completed shards
 
-   Keep all files in a shard together, including ``frames.zst`` when present.
+   To read existing TACE graphs directly, set ``reader: graph`` and point
+   each split at its completed shards. Omit raw label mappings, split
+   ratios, indices and limits. Keep all files in each shard together.
    The cutoff, required labels and stored fidelity indices must match.
 
    .. code-block:: yaml
@@ -280,48 +137,59 @@ On CUDA, ``on_the_fly`` requires ``num_workers: 0`` in every loader.
    A property can specify a default rule in ``PROPERTIES[name]["batch"]``.
    Loader rules take precedence. Use ``batch.to_graphs()`` to restore local indices.
 
+Labels and metrics
+------------------
+
+Set ``dataset.keys`` to map :doc:`properties <../reference/properties>`.
+Source keys take precedence. A named key reads only that field; ``null``
+disables it. Missing labels have zero weight. Supplied labels must be finite.
+
+* Use ``loss_weights`` to change a source's contribution to each loss, not
+  the number of samples.
+* Use ``l2mae_free_forces`` to exclude fixed atoms. The Boolean ``fixed``
+  mask records explicit flags, fully constrained ASE atoms and sites with
+  no movable axis in ``move_mask``. It does not depend on tags or zero the forces.
+* Omit stress or give it zero weight without a periodic direction and a
+  nonsingular cell. Nonperiodic structures still contribute energy and forces.
+
+.. dropdown:: Charge, spin and pair labels
+
+   ``total_charge`` and ``total_spin`` are float64 scalars per structure.
+   The default reader also accepts ``charge`` and ``spin``, not per-atom arrays.
+   Missing values use 0 with weight 0. A singlet has multiplicity 1.
+   Discrete embeddings convert to indices only at lookup.
+
+   Store edge and pair labels in ``atoms.info``. Edges follow ``edge_index``
+   and periodic images. Hessians contain all ordered pairs, including self
+   pairs, as ``(N**2, 3, 3)`` in ``i * N + j`` order, independent of the cutoff.
+
+MAE and RMSE include only labeled values. TACE pools errors across
+batches and devices before dividing by the number of valid components.
+
 Statistics and references
 -------------------------
 
-TACE calculates statistics on the original training split, before filtering,
-repetition or augmentation. Each head has one entry in ``statistics.yaml``.
-Fine-tuning and resuming reuse the model statistics.
+TACE computes ``statistics.yaml`` from the original training split before
+filtering, repetition or augmentation. Fine-tuning and resuming reuse the
+model statistics.
 
-For a registered head, omit ``atomic_energy`` to use its isolated-atom table.
-``atomic_numbers: auto`` selects the union of its training and validation
-elements. Restricted heads require a finite, nonzero reference for every
-selected element. They never fit missing values.
+.. dropdown:: Atomic energies and shifts
 
-.. dropdown:: Energy offsets and custom heads
+   Set ``atomic_energy`` in the single entry under ``model.config.fidelity``
+   to a mapping by atomic number or symbol, or to
+   ``{file: references.yaml, key: energies}``. A list in the file is indexed
+   by atomic number and requires an element list. For charge-resolved
+   values, TACE selects charge zero.
+
+   By default, a custom dataset without references uses offsets fitted
+   to the training energies. To restrict the element set, specify
+   ``atomic_numbers`` in the same entry, or set it to ``auto`` for the
+   union of training and validation elements. A restricted set requires
+   a finite, nonzero reference for every selected element.
 
    TACE adds the sum of the atomic references to the learned energy.
-   ``shift_type: mean_delta_energy_per_atom`` uses the mean of
-   ``(energy - reference_sum) / num_atoms`` over labelled training structures
-   in the head. This is one shift per head.
-
-   To override a table or define a custom head, set ``atomic_energy`` to a
-   mapping by atomic number or symbol, or to ``{file: references.yaml, key: energies}``.
-   A list in the file is indexed by atomic number and requires an element list.
-   For charge-resolved values, TACE selects charge zero. Only unrestricted
-   custom heads without reference values fit offsets from training energies.
-
-.. dropdown:: Reference states by dataset
-
-   The heads ``oc20``, ``oc22``, ``omat24``, ``oc25``, ``omol25_opoly26``, ``omc25``,
-   ``odac25``, ``sAlex_MPtrj``, ``matpes_pbe``, ``matpes_r2scan`` and ``mad2_0`` include
-   neutral isolated-atom energies in eV. Each MatPES head uses the 89 references
-   from its own `isolated-atom table <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3/atoms>`__.
-
-   For ``omol25_opoly26``, each generated atom has ``total_charge = 0`` and
-   ``total_spin = 2S + 1``, the neutral Hund multiplicity (H: 2, O: 3, Fe: 5).
-   Training and validation use the same reference state. These values follow the
-   `neutral-atom convention <https://docs.deepmodeling.com/projects/deepmd/en/stable/model/train-energy.html>`_,
-   not a scan over spin states. Molecular records keep their own charge and multiplicity.
-
-   For ``mad2_0``, keep ``keys.energy: total_energy``. The reference table uses
-   the 102 non-spin-polarized r²SCAN monomers in the training split. Subtracting
-   their sum gives the published ``atomization_energy``. The separately downloaded
-   spin-polarized reference file corresponds to ``atomization_energy_sp`` instead.
+   With ``shift_type: mean_delta_energy_per_atom``, the shift is the mean
+   of ``(energy - reference_sum) / num_atoms`` over labeled training structures.
 
 .. dropdown:: Statistics batch size
 
@@ -432,20 +300,21 @@ No samples carry over to the next epoch.
    .. code-block:: yaml
 
       dataset:
-        isolated_atoms: {omat24: {repeats: 640}, oc25: 0.01}
+        isolated_atoms: {PBE: 0.01}
 
+   Supply isolated-atom energies for the example's ``PBE`` head.
    ``{repeats: 640}`` draws each element 640 times per epoch, independently
    of source repeats. A plain integer counts element sets. A fraction like
    ``0.01`` targets 1% of the original structures, rounded to a whole set
    or a partial set for small targets. Integer and fractional pools are
    shared in proportion to source sizes before applying source repeats.
 
-   Each atom uses the head's reference energy and zero forces in a 20 Å box.
+   Each atom uses its reference energy and zero forces in a 20 Å box.
    The box is periodic with zero stress only when the first graph in each
-   training source for that head is fully periodic. Otherwise stress is absent.
+   training source is fully periodic. Otherwise stress is absent.
 
    Validation evaluates every enabled element once. The separate
-   ``val/<head>.isolated/energy_mae`` and RMSE do not affect validation totals,
+   ``val/PBE.isolated/energy_mae`` and RMSE do not affect validation totals,
    loss or model selection.
 
    Set ``diatoms: pairs.xyz`` on a training source. ``diatoms_repeats`` multiplies

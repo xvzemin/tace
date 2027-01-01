@@ -133,6 +133,9 @@ or ``TACE-OMAT24-L.pt``. To list registered names:
 Achievements
 ------------
 
-* **8 July 2026** — ``TECE-OAM-RRA-1.0`` ranked **first** on the
-  :download:`Matbench Discovery leaderboard <../../../figures/matbench_tece_rra.png>`
-  by Combined Performance Score (CPS).
+On **8 July 2026**, ``TECE-OAM-RRA-1.0`` ranked **first** on the Matbench
+Discovery leaderboard by Combined Performance Score (CPS).
+
+.. image:: ../../../figures/matbench_tece_rra.png
+   :alt: Matbench Discovery top ten on 8 July 2026, with TECE-OAM-RRA-1.0 first by CPS.
+   :width: 100%

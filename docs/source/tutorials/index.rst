@@ -81,6 +81,7 @@ Run each training example from the directory containing its YAML file.
    :caption: Training models
 
    training/index
+   training/large_scale
    Fine-tuning <training/fine_tuning>
    Checkpoints and export <training/checkpoints>
    Basis conversion <training/conversion>

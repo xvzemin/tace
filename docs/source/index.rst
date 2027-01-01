@@ -74,6 +74,7 @@ Documentation
          * :doc:`Foundation models <tutorials/foundation>`
          * :ref:`Dataset downloads <dataset-downloads>`
          * :doc:`Training <tutorials/training/index>`
+         * :doc:`Large-scale training <tutorials/training/large_scale>`
          * :doc:`Fine-tuning <tutorials/training/fine_tuning>`
          * :doc:`Checkpoints and export <tutorials/training/checkpoints>`
          * :doc:`Basis conversion <tutorials/training/conversion>`
