@@ -6,121 +6,346 @@ How to train foundation and multi-head models
 
 .. _training-named-sources:
 
-Multi-head training with MatPES
--------------------------------
+Step 1: Prepare the data
+------------------------
 
-Train one model on the PBE and r²SCAN calculations in
-`MatPES 2025.3 <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3>`__.
-The two heads share the same TACE architecture but use separate
-isolated-atom energies and statistics.
+Start in a directory containing
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
+Choose a :ref:`registered dataset <published-datasets>` below or try the
+two-head MatPES example.
 
-Keep :download:`examples/train/TACE/tace-mh.yaml <../../../../examples/train/TACE/tace-mh.yaml>`
-beside :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
-The multi-head example inherits the architecture, loss and training settings from ``tace.yaml``.
-Install the Parquet reader:
+.. tab-set::
 
-.. pip-install:: matpes
+   .. tab-item:: MatPES example
+      :sync: large-matpes
 
-From the repository root, download the data and start training:
+      Save :download:`examples/train/TACE/tace-mh.yaml <../../../../examples/train/TACE/tace-mh.yaml>`
+      beside ``tace.yaml``. It already defines the PBE and r²SCAN heads for
+      `MatPES 2025.3 <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3>`__.
 
-.. code-block:: bash
+      .. pip-install:: matpes
 
-   cd examples/train/TACE
-   tace-dataset MatPES --root ~/dataset --download
-   tace-train -cn tace-mh.yaml
+      .. code-block:: bash
 
-The log reports errors for ``matpes_pbe`` and ``matpes_r2scan`` separately.
-``All`` pools their labeled components before computing MAE and RMSE.
+         tace-dataset MatPES --root ~/dataset --download
 
-Sources and heads
-~~~~~~~~~~~~~~~~~
+   .. tab-item:: Custom selection
+      :sync: large-custom
 
-A **source** defines the files, splits and sampling. A **head** represents
-one level of theory. Set each source's ``fidelity`` to the matching head name
-in ``model.config.fidelity``.
+      Run one of the :ref:`dataset commands <published-datasets>` to generate
+      ``sources.yaml``. To combine datasets, pass their names in **one** command:
 
-.. yaml-config:: ../../../../examples/train/TACE/tace-mh.yaml
-   :path: model.config.fidelity
+      .. code-block:: bash
 
-.. yaml-config:: ../../../../examples/train/TACE/tace-mh.yaml
-   :path: dataset
+         tace-dataset OMat24 OMol25 OPoly26 --root ~/dataset --download --yaml > sources.yaml
 
-``default: null`` removes the inherited HEA25 source. Both MatPES sources
-use the official training and validation splits.
+      Save this as ``train.yaml`` beside ``tace.yaml`` and ``sources.yaml``:
 
-.. dropdown:: Adapt the example to your own data
+      .. code-block:: yaml
 
-   Replace the MatPES entries with :ref:`your own files <training-data>`
-   and head names. Sources with the same ``fidelity`` share a head.
+         defaults:
+           - tace
+           - sources
+           - _self_
 
-   * ``repeats: 2`` samples a source twice per training epoch.
-   * ``loss_weights: {forces: 2.0}`` changes how strongly its force labels
-     affect the :doc:`loss <../configuration/loss>`, not how often they are sampled.
-   * Compare ``val/<source>/forces_mae``, ``val/fidelity/<head>/forces_mae``
-     and ``val/forces_mae`` for source, head and overall errors.
+         dataset:
+           storage_mode: lmdb
+           sources:
+             default: null  # Remove the HEA25 source inherited from tace.yaml.
+
+Step 2: Train the model
+-----------------------
+
+.. tab-set::
+
+   .. tab-item:: MatPES example
+      :sync: large-matpes
+
+      .. code-block:: bash
+
+         tace-train -cn tace-mh.yaml
+
+      Check the validation errors for ``matpes_pbe`` and ``matpes_r2scan``.
+
+   .. tab-item:: Custom selection
+      :sync: large-custom
+
+      .. code-block:: bash
+
+         tace-train -cn train.yaml
+
+      In the example above, OMol25 and OPoly26 share a head but report
+      separate errors. OMat24 uses its own head.
+
+.. dropdown:: How sources map to heads
+
+   A **source** specifies files and splits. Its ``fidelity`` selects a
+   **head** in ``model.config.fidelity``. Each head uses its own statistics
+   and isolated-atom energies. ``atomic_numbers: auto`` selects elements
+   from that head's training and validation data.
+
+   .. yaml-config:: ../../../../examples/train/TACE/tace-mh.yaml
+      :path: dataset
+
+   .. yaml-config:: ../../../../examples/train/TACE/tace-mh.yaml
+      :path: model.config.fidelity
+
+   Change ``repeats`` to sample a source more often or ``loss_weights``
+   to change its contribution to the :doc:`loss <../configuration/loss>`.
+   ``All`` pools labeled components before computing MAE and RMSE.
 
 .. _published-datasets:
 
-Registered datasets for uMLIP development
------------------------------------------
+Registered datasets
+-------------------
 
-For :ref:`registered datasets <foundation-datasets>`, preview the configuration
-with ``--yaml`` and download the data with ``--download``:
+.. container:: tace-directory tace-install-options
+
+   .. container:: tace-section
+
+      .. rubric:: :ref:`Materials <dataset-omat24>`
+
+      * :ref:`OMat24 <dataset-omat24>`
+      * :ref:`sAlex <dataset-salex>`
+      * :ref:`MPtrj <dataset-mptrj>`
+      * :ref:`MatPES 2025.3 <dataset-matpes>`
+      * :ref:`PFT <dataset-pft>`
+
+   .. container:: tace-section
+
+      .. rubric:: :ref:`Adsorption <dataset-oc20-plus>`
+
+      * :ref:`OC20++ <dataset-oc20-plus>`
+      * :ref:`OC22 <dataset-oc22>`
+      * :ref:`OC25 <dataset-oc25>`
+      * :ref:`ODAC25 <dataset-odac25>`
+
+   .. container:: tace-section
+
+      .. rubric:: :ref:`Molecular systems <dataset-omol25>`
+
+      * :ref:`OMol25 <dataset-omol25>`
+      * :ref:`OPoly26 <dataset-opoly26>`
+      * :ref:`OMC25 <dataset-omc25>`
+      * :ref:`MAD-2.0 <dataset-mad2>`
+
+Choose **Download** to fetch missing files or **Local files** to reuse
+files under ``~/dataset``. Each command replaces ``sources.yaml``.
+To combine datasets, list all names in one command as in **Custom selection**
+above. Check the expected file paths with ``--links``:
 
 .. code-block:: bash
 
-   tace-dataset OC20 --root ~/dataset --yaml
-   tace-dataset OC20 --root ~/dataset --download
+   tace-dataset OMat24 --root ~/dataset --links
 
-Replace the sources and ``model.config.fidelity`` in ``tace-mh.yaml`` with
-the generated entries. Keep ``default: null``. To combine datasets, pass
-multiple names, e.g. ``tace-dataset OMol25 OPoly26 --root ~/dataset --yaml``.
+.. _dataset-omat24:
 
-.. dropdown:: Dataset splits
+OMat24
+^^^^^^
 
-   The generated YAML uses training and validation data only.
+`OMat24 <https://huggingface.co/datasets/facebook/OMAT24>`__ separates
+``omat_aimd`` and ``omat_rattle``. Both use the ``omat24`` head.
+Set ``repeats`` on either source to change their sampling ratio.
 
-   * **OC20** includes 20M, MD, mAds and Slabs. Add ``--rattled`` for Rattled.
-     The four validation sets stay separate. The reader keeps raw energies and forces.
-   * **OC22** uses S2EF-Total LMDB. Only open files from the trusted release.
-   * **OMat24** separates AIMD and rattled data. **OC25**, **OMC25** and
-     filtered **ODAC25** use their published splits.
-   * **PFT** uses supercell Hessians (eV/Å²) and imposes zero forces and stress
-     at equilibrium. It ignores energy and the Phonopy test archive.
-     Exclude benchmark overlaps before fine-tuning.
-   * **MAD2.0** uses r²SCAN Extended XYZ. Missing stress stays unlabelled.
-     Test data, PBE, MADBench and rejected frames are not training sources.
+.. dataset-commands:: OMat24
 
-.. dropdown:: sAlex and MPtrj
+.. _dataset-salex:
 
-   sAlex reads ASE-LMDB. MPtrj uses ``train/mptraj_all.xyz`` or the original
-   JSON, without creating a validation split. JSON uses uncorrected total
-   energies and converts VASP stress from kbar to ASE units. For JSON only:
+sAlex
+^^^^^
 
-   .. pip-install:: mptrj
+`sAlex <https://huggingface.co/datasets/facebook/OMAT24#salex-dataset>`__
+uses the published ASE-LMDB training and validation splits.
 
-Isolated-atom references
-~~~~~~~~~~~~~~~~~~~~~~~~
+.. dataset-commands:: sAlex
 
-Omit ``atomic_energy`` to use the table for the registered head.
-The generated ``atomic_numbers: auto`` selects elements from that head's
-training and validation sources. Missing references stop training.
+.. _dataset-mptrj:
 
-.. dropdown:: Reference states by dataset
+MPtrj
+^^^^^
 
-   * **MatPES:** PBE and r²SCAN each have their own
-     `isolated-atom table <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3/atoms>`__.
-   * **OMol25 and OPoly26:** generated atoms use ``total_charge = 0`` and
-     the `neutral Hund multiplicity <https://docs.deepmodeling.com/projects/deepmd/en/stable/model/train-energy.html>`__
-     (H: 2, O: 3, Fe: 5). Molecules keep their own charge and multiplicity.
-   * **MAD2.0:** keep ``keys.energy: total_energy``. The reference energies
-     are for non-spin-polarized r²SCAN atoms, matching ``atomization_energy``
-     rather than ``atomization_energy_sp``.
+`MPtrj <https://github.com/CederGroupHub/chgnet#dataset>`__ provides training
+data only. Install the reader for the original JSON file:
 
-Other pretraining data
-----------------------
+.. pip-install:: mptrj
 
-Convert the `RD11E HDF5 files <https://huggingface.co/datasets/DeepPrinciple/reactnexus-rd11e>`__
+.. dataset-commands:: MPtrj
+
+For MPtrj alone, hold out a validation set in ``train.yaml``:
+
+.. code-block:: yaml
+
+   dataset:
+     sources:
+       MPtrj: {valid_ratio: 0.1}
+
+.. dropdown:: Train with sAlex and validate on its published split
+
+   Generate both sources together and omit ``valid_ratio``.
+   They share the ``sAlex_MPtrj`` head.
+
+   .. code-block:: bash
+
+      tace-dataset sAlex MPtrj --root ~/dataset --download --yaml > sources.yaml
+
+.. _dataset-matpes:
+
+MatPES 2025.3
+^^^^^^^^^^^^^
+
+`MatPES <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3>`__
+uses separate training and validation Parquet files for PBE and r²SCAN.
+Each head has its own `isolated-atom references <https://huggingface.co/datasets/materialyze/matpes/tree/v2025.3/atoms>`__.
+
+.. pip-install:: matpes
+
+.. dataset-commands:: MatPES
+
+.. _dataset-pft:
+
+PFT
+^^^
+
+`PFT <https://arxiv.org/abs/2601.07742>`__ supplies supercell Hessians
+(eV/Å²) and zero forces and stress at equilibrium. TACE ignores the energy
+and keeps the Phonopy test files out of training.
+
+.. dataset-commands:: PFT
+
+For PFT alone, replace ``loss.terms`` in ``train.yaml``:
+
+.. code-block:: yaml
+
+   loss:
+     terms:
+       - {type: mse_forces, weight: 5.0}
+       - {type: mse_stress, weight: 0.5}
+       - {type: mse_hvp_hessian, num_vectors: 1}
+
+When mixing PFT with energy-labeled structures, keep the energy term and
+add the Hessian term. Exclude any benchmark structures before fine-tuning.
+
+.. _dataset-oc20-plus:
+
+OC20++
+^^^^^^
+
+`OC20++ <https://arxiv.org/abs/2506.23971>`__ uses 20M, MD, mAds and
+Slabs by default. TACE reports ID, OOD Ads, OOD Cat and OOD Both
+separately. For supervision on mobile atoms only, replace ``mse_forces``
+with ``mse_free_forces`` in ``loss.terms``.
+
+.. dataset-commands:: OC20++
+
+.. dropdown:: Include Rattled in training
+
+   Add ``--rattled`` when generating the sources. The validation sets stay the same.
+
+   .. code-block:: bash
+
+      tace-dataset OC20++ --root ~/dataset --rattled --download --yaml > sources.yaml
+
+.. _dataset-oc22:
+
+OC22
+^^^^
+
+`OC22 <https://facebookresearch.github.io/fairchem/oc22/>`__ uses
+S2EF-Total energies and forces. TACE reports the in-domain and out-of-domain
+validation sets separately. Use only the trusted release for these LMDB files.
+
+.. dataset-commands:: OC22
+
+.. _dataset-oc25:
+
+OC25
+^^^^
+
+`OC25 <https://facebookresearch.github.io/fairchem/oc25/>`__ uses the
+training and validation sets for solvated catalysts. The reader loads
+energies and forces without stress labels.
+
+.. dataset-commands:: OC25
+
+.. _dataset-odac25:
+
+ODAC25
+^^^^^^
+
+`ODAC25 <https://facebookresearch.github.io/fairchem/odac25/>`__ uses the
+**filtered** training and validation sets for gas adsorption.
+The reader loads energies and forces without stress labels.
+
+.. dataset-commands:: ODAC25
+
+.. _dataset-omol25:
+
+OMol25
+^^^^^^
+
+`OMol25 <https://facebookresearch.github.io/fairchem/omol25/>`__ uses
+OMol-1 for training and OMol-0 for validation. The reader maps ``charge``
+and ``spin`` to ``total_charge`` and ``total_spin``.
+
+.. dataset-commands:: OMol25
+
+To use charge and spin multiplicity in the model, add this to ``train.yaml``:
+
+.. code-block:: yaml
+
+   model:
+     config:
+       node_embedding: {type: element_charge_spin}
+
+.. _dataset-opoly26:
+
+OPoly26
+^^^^^^^
+
+`OPoly26 <https://arxiv.org/abs/2512.23117>`__ reads ``train`` and ``val``
+from one archive. It uses the same charge and spin fields as
+:ref:`OMol25 <dataset-omol25>`.
+
+.. dataset-commands:: OPoly26
+
+.. dropdown:: Train OMol25 and OPoly26 together
+
+   .. code-block:: bash
+
+      tace-dataset OMol25 OPoly26 --root ~/dataset --download --yaml > sources.yaml
+
+   Both sources use the ``omol25_opoly26`` head. If you add isolated atoms,
+   TACE uses neutral atoms with estimated ground-state multiplicities
+   (H: 2, O: 3, Fe: 5).
+
+.. _dataset-omc25:
+
+OMC25
+^^^^^
+
+`OMC25 <https://facebookresearch.github.io/fairchem/omc25/>`__ uses
+the published organic crystal splits. Keep the stress term in ``loss.terms``
+to train on stress as well as energy and forces.
+
+.. dataset-commands:: OMC25
+
+.. _dataset-mad2:
+
+MAD-2.0
+^^^^^^^
+
+`MAD-2.0 <https://archive.materialscloud.org/records/v2cas-xh553>`__
+downloads the full release. The generated sources use only the r²SCAN
+training and validation files. Keep ``keys.energy: total_energy`` to match
+the non-spin-polarized atomic references.
+
+.. dataset-commands:: MAD2.0
+
+RD11E (manual conversion)
+-------------------------
+
+RD11E is not registered with ``tace-dataset``. Convert the
+`RD11E HDF5 files <https://huggingface.co/datasets/DeepPrinciple/reactnexus-rd11e>`__
 to a :ref:`supported input format <training-data>` before training.
 Keep each reactant, transition state and product in the same split.
 

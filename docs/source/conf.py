@@ -17,6 +17,7 @@ author = "xuzemin"
 release = "v0.2.5"
 
 extensions = [
+    "_ext.dataset_commands",
     "_ext.pip_install",
     "_ext.yaml_config",
     "sphinx.ext.autodoc",

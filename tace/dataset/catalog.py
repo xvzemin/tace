@@ -43,8 +43,8 @@ READERS = {
         MAD2_0Reader,
     )
 }
-NAMES = {name: reader.name for name, reader in READERS.items()}
-DATASETS = tuple(NAMES.values())
+DATASETS = {reader.release_name or reader.name: reader for reader in READERS.values()}
+NAMES = {name.casefold(): name for name in DATASETS}
 
 # Neutral Hund multiplicities (unpaired electrons + 1), indexed by Z.
 # These are reference states, not spin labels from an ORCA scan.
@@ -85,7 +85,7 @@ def dataset_sources(
     dataset, root, *, rattled=False, prefer_local=True
 ) -> tuple[dict, list[Release]]:
     """Return explicit TACE sources and their files without downloading data."""
-    reader = READERS.get(dataset.casefold())
+    reader = DATASETS.get(NAMES.get(dataset.casefold()))
     if reader is None:
         raise ValueError(f"Unknown dataset: {dataset}")
     dataset = reader(root, rattled=rattled, prefer_local=prefer_local)

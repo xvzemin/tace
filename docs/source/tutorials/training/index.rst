@@ -7,8 +7,8 @@ Training
    but the model can retain biases from pretraining. **Test both models in
    your application.**
 
-   TACE prioritizes accuracy and extrapolation. :doc:`distillation` for
-   faster MD is under development.
+   TACE prioritizes accuracy and extrapolation. Distillation for faster MD
+   is under development.
 
 .. only:: html
 

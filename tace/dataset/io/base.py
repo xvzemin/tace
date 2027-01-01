@@ -24,6 +24,7 @@ class DatasetReader:
     """Describe one release independently of the model head it trains."""
 
     name: str
+    release_name: str | None = None
     fidelity: str
     keys = {}
     formats = {".aselmdb": "aselmdb"}

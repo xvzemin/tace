@@ -134,7 +134,7 @@ def main():
         help="Print source and head YAML (default when redirected).",
     )
     parser.add_argument(
-        "--rattled", action="store_true", help="Include the OC20 Rattled split."
+        "--rattled", action="store_true", help="Include the OC20++ Rattled split."
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -150,7 +150,7 @@ def main():
     summary = terminal and not args.yaml
     sources = {}
     for index, name in enumerate(dict.fromkeys(args.datasets)):
-        base = args.root.expanduser() / name / "dataset"
+        base = args.root.expanduser() / DATASETS[name].name / "dataset"
         entries, files = dataset_sources(
             name, args.root, rattled=args.rattled, prefer_local=not args.links
         )

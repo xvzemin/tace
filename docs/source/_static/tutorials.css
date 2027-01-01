@@ -208,6 +208,46 @@ html[data-theme] {
 .tace-section a:is(:hover, :focus-visible) {
   text-decoration: underline;
 }
+
+/* Keep the tutorial reading order when the two columns collapse. */
+.tace-tutorials {
+  container-type: inline-size;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .9rem;
+}
+.tace-tutorials .tace-section { border-color: var(--tace-line); }
+.bd-article .tace-tutorials .tace-section.tace-extensions { --branch: var(--green); }
+.bd-article .tace-tutorials .tace-section.tace-reference {
+  --branch: var(--violet);
+  grid-column: 1 / -1;
+}
+.bd-article .tace-tutorials .tace-section .caption {
+  margin: 0;
+  padding: .7rem 1rem;
+  background: var(--tint);
+  color: color-mix(in srgb, var(--branch) 49%, var(--pst-color-text-base));
+  font-size: 1.15rem;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+}
+.bd-article .tace-tutorials .tace-section ul {
+  display: grid;
+  gap: .4rem 1rem;
+  padding: .75rem 1rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.tace-tutorials .tace-section li a { color: var(--tace-accent); }
+@container (min-width: 36rem) {
+  .tace-tutorials .tace-deployment { grid-area: 1 / 2 / 3 / 3; }
+  .tace-tutorials .tace-reference ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (width < 36rem) {
+  .tace-tutorials .tace-section { grid-column: 1 / -1; }
+}
+.tace-tutorials .tace-extensions ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
 .bd-article .tace-resources {
   margin-top: 2rem;
   padding-top: 1rem;

@@ -51,6 +51,7 @@ def oc20_files(rattled):
 
 class OC20Reader(DatasetReader):
     name = "OC20"
+    release_name = "OC20++"
     fidelity = "oc20"
     keys = {"stress": None}
     formats = {

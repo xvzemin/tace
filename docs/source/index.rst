@@ -76,8 +76,6 @@ Documentation
          * :ref:`Dataset downloads <dataset-downloads>`
          * :doc:`Training <tutorials/training/index>`
          * :doc:`Fine-tuning <tutorials/training/fine_tuning>`
-         * :doc:`tutorials/training/distillation`
-         * :doc:`tutorials/training/conversion`
          * :doc:`tutorials/training/large_scale`
 
       Training configuration
@@ -87,6 +85,9 @@ Documentation
          * :doc:`Loss functions <tutorials/configuration/loss>`
          * :doc:`Optimization <tutorials/configuration/optimization>`
          * :doc:`Trainer <tutorials/configuration/trainer>`
+
+      Basis conversion
+         * :doc:`tutorials/training/conversion`
 
       Acceleration and deployment
          * :doc:`Acceleration <tutorials/deployment/acceleration>`

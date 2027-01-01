@@ -4,8 +4,7 @@ Spherical/Cartesian basis conversion
 ====================================
 
 Use ``convert_basis`` to switch between :doc:`spherical and Cartesian spaces
-</models/representations>` without retraining. The atomic coordinates do not
-change. Both representations must support the same coupling paths.
+</models/representations>` without retraining. 
 
 .. code-block:: python
 
@@ -19,8 +18,7 @@ change. Both representations must support the same coupling paths.
    restored = convert_basis(cartesian, basis="spherical")
 
 The result is an independent model. To convert your own model, replace
-``"TACE-OAM-L"`` with a ``.pt`` or ``.ckpt`` path. Convert before
-:ref:`compiling for inference <tace-export-tutorial>`.
+``"TACE-OAM-L"`` with a ``.pt`` or ``.ckpt`` path.
 
 ``tace-convert-cgtp`` changes the convolution implementation, not the
 representation space.

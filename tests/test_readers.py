@@ -362,7 +362,7 @@ def test_oc20_trajectories_preserve_labels_and_ase_fallback(tmp_path):
     from tace.dataset.catalog import dataset_sources
     from tace.dataset.io.read import file_reader
 
-    sources, releases = dataset_sources("OC20", tmp_path)
+    sources, releases = dataset_sources("OC20++", tmp_path)
     assert file_reader("slabs.aselmdb", sources["oc20_slabs"]["reader"]) == "aselmdb"
     assert len(releases) == 8
     assert {k for k, v in sources.items() if "valid" in v} == {
@@ -502,12 +502,14 @@ def test_dataset_preview_keeps_redirected_output_machine_readable(
     def run(terminal, *args):
         monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
         monkeypatch.setattr(
-            sys, "argv", ["tace-dataset", "OC20", "--root", str(tmp_path), *args]
+            sys, "argv", ["tace-dataset", "OC20++", "--root", str(tmp_path), *args]
         )
         main()
         return capsys.readouterr().out
 
     preview = run(True)
+    assert preview.startswith("OC20++  |")
+    assert str(tmp_path / "OC20" / "dataset") in preview
     assert "Train" in preview and "Valid" in preview and "oc20_mads" in preview
     assert "isolated energies: 97 elements" in preview
     assert preview.count(str(tmp_path)) == 1
@@ -520,7 +522,7 @@ def test_dataset_preview_keeps_redirected_output_machine_readable(
     config = yaml.safe_load(run(False, "--yaml", *DATASETS))
     sources = config["dataset"]["sources"]
     assert {s["reader"] for s in sources.values()} == {
-        name.casefold() for name in DATASETS
+        reader.name.casefold() for reader in DATASETS.values()
     }
     assert sources["oc20_mads"]["reader"] == sources["oc20_slabs"]["reader"] == "oc20"
     assert Path(sources["opoly26"]["valid"]).match("*.tar.gz/val")

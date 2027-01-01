@@ -11,48 +11,60 @@ and `OmegaConf <https://omegaconf.readthedocs.io/>`__.
 You can find examples for every workflow in the
 `examples/ <https://github.com/xvzemin/tace/tree/main/examples>`__ directory.
 
-.. toctree::
-   :maxdepth: 1
-   :caption: Using pretrained models
+.. container:: tace-directory tace-tutorials
 
-   foundation
+   .. toctree::
+      :class: tace-section
+      :maxdepth: 1
+      :caption: Using pretrained models
 
-.. toctree::
-   :maxdepth: 1
-   :caption: Training models
+      foundation
 
-   training/index
-   Fine-tuning <training/fine_tuning>
-   training/distillation
-   training/conversion
-   training/large_scale
+   .. toctree::
+      :class: tace-section
+      :maxdepth: 1
+      :caption: Training models
 
-.. toctree::
-   :maxdepth: 1
-   :caption: Acceleration and deployment
+      training/index
+      Fine-tuning <training/fine_tuning>
+      training/large_scale
 
-   deployment/acceleration
-   deployment/ase
-   deployment/torchsim
-   deployment/lammps
-   deployment/nvalchemi
-   deployment/openmm
+   .. toctree::
+      :class: tace-section
+      :maxdepth: 1
+      :caption: Basis conversion
 
-.. toctree::
-   :maxdepth: 1
-   :caption: Extensions
+      training/conversion
 
-   mTACE <extensions/mtace>
-   HIP-TACE <extensions/hip_tace>
+   .. toctree::
+      :class: tace-section tace-deployment
+      :maxdepth: 1
+      :caption: Acceleration and deployment
 
-.. toctree::
-   :maxdepth: 1
-   :caption: Reference
+      deployment/acceleration
+      deployment/ase
+      deployment/torchsim
+      deployment/lammps
+      deployment/nvalchemi
+      deployment/openmm
 
-   reference/properties
-   reference/neighbor_list
-   reference/command_line
-   reference/environment_variables
+   .. toctree::
+      :class: tace-section tace-extensions
+      :maxdepth: 1
+      :caption: Extensions
+
+      mTACE <extensions/mtace>
+      HIP-TACE <extensions/hip_tace>
+
+   .. toctree::
+      :class: tace-section tace-reference
+      :maxdepth: 1
+      :caption: Reference
+
+      reference/properties
+      reference/neighbor_list
+      reference/command_line
+      reference/environment_variables
 
 .. toctree::
    :hidden:
