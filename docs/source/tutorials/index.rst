@@ -22,9 +22,10 @@ You can find examples for every workflow in the
    :caption: Training models
 
    training/index
-   training/large_scale
    Fine-tuning <training/fine_tuning>
-   Basis conversion <training/conversion>
+   training/distillation
+   training/conversion
+   training/large_scale
 
 .. toctree::
    :maxdepth: 1

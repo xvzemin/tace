@@ -59,8 +59,9 @@ CPU calculations use PyTorch.
 Check a training run
 --------------------
 
-Run ``tace-train -cn tace.yaml`` as in :ref:`first-fit`. Check the log
-after the first validation. For example:
+Use :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`
+and run ``tace-train -cn tace.yaml`` as in :ref:`first-fit`.
+Check the log after the first validation. For example:
 
 .. code-block:: text
 

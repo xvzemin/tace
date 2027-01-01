@@ -1,7 +1,8 @@
 Trainer
 =======
 
-Set ``trainer.max_epochs`` and ``trainer.devices`` in ``tace.yaml``.
+Set ``trainer.max_epochs`` and ``trainer.devices`` in
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
 Use ``devices: auto`` for all visible GPUs. The :ref:`batch size <epoch-sampling>`
 is shared across devices. See `Lightning Trainer
 <https://lightning.ai/docs/pytorch/stable/common/trainer.html>`__ for other options.
@@ -70,7 +71,7 @@ Callbacks
 
 For early stopping or checkpoint selection, choose a
 :ref:`metric <config-metric>` that validation reports. See
-:ref:`validation-and-logging` for epoch and step intervals.
+:ref:`checkpoints-and-export` for epoch and step intervals.
 
 .. dropdown:: Example: callbacks
 

@@ -189,7 +189,7 @@ html[data-theme="dark"] .tace-choices {
 .tace-choices dl > :last-of-type { --branch: var(--orange); }
 .bd-article .tace-choices dt { font-size: 1.1rem; font-weight: 600; }
 .tace-choices dt a { color: inherit; text-decoration-color: var(--branch); }
-.bd-article .tace-choices dd p { margin: 0; font-size: .95rem; }
+.bd-article .tace-choices dd :is(p, .line-block) { margin: 0; font-size: .95rem; }
 .tace-choices dd::before {
   content: "";
   flex: 0 0 1.5rem;

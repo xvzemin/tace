@@ -1,7 +1,8 @@
 Optimization
 ============
 
-Set ``loss`` for training, ``synth_metric`` for model selection and
+In :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`,
+set ``loss`` for training, ``synth_metric`` for model selection and
 ``optimizer`` and ``scheduler`` for the weight updates.
 
 .. _config-loss:
@@ -176,8 +177,8 @@ Optimizer
 Set ``optimizer._target_`` to the optimizer class and supply its arguments,
 such as ``lr`` and ``weight_decay``. The base configuration uses
 `AdamW <https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html>`__.
-For the hybrid Muon configuration, see the
-`3BPA example <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/o3_muon.yaml>`__.
+:download:`examples/train/benchmark/3BPA/o3_muon.yaml <../../../../examples/train/benchmark/3BPA/o3_muon.yaml>`
+overrides the optimizer in the :doc:`3BPA configuration <index>` with hybrid Muon.
 
 .. dropdown:: Example: optimizer
 

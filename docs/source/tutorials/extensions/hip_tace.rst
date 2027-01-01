@@ -10,9 +10,10 @@ the repository root:
    cd examples/train/HIP-TACE
    tace-train -cn hip-tace.yaml
 
-The `training YAML <https://github.com/xvzemin/tace/blob/main/examples/train/HIP-TACE/hip-tace.yaml>`__
-fits energy, forces and direct Hessians. Keep its sibling ``TACE`` directory
-when copying the example. The output contains one ``(3, 3)`` block for every
+:download:`examples/train/HIP-TACE/hip-tace.yaml <../../../../examples/train/HIP-TACE/hip-tace.yaml>`
+inherits :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`
+and trains on energy, forces and direct Hessians.
+The output contains one ``(3, 3)`` block for every
 ordered atom pair. See :doc:`/tutorials/reference/properties` for accepted label
 formats. Both training and inference project the prediction so that each
 atom's blocks sum to zero over all partner atoms (the translational acoustic
@@ -36,7 +37,7 @@ To recover the matrix and check the sum rule for one structure:
    The outlined block couples atoms 0 and 1. This is a label, not a HIP-TACE prediction.
 
 To inspect the first structure in your downloaded HORM training set, run
-the :download:`plotting script <../../../../examples/train/HIP-TACE/plot_hessian.py>`
+:download:`examples/train/HIP-TACE/plot_hessian.py <../../../../examples/train/HIP-TACE/plot_hessian.py>`
 from the same example directory:
 
 .. code-block:: bash

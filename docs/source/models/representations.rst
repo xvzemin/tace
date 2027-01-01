@@ -34,8 +34,9 @@ four spaces and :doc:`/tutorials/training/conversion` to convert a checkpoint.
 Cartesian TACE
 --------------
 
-Set ``model.config._target_: tace.models.CartesianTACE``. See the
-`Cartesian training example <https://github.com/xvzemin/tace/blob/main/examples/train/benchmark/3BPA/co3.yaml>`__.
+Set ``model.config._target_: tace.models.CartesianTACE`` as in
+:download:`examples/train/benchmark/3BPA/co3.yaml <../../../examples/train/benchmark/3BPA/co3.yaml>`.
+This example inherits the :doc:`3BPA configuration </tutorials/configuration/index>`.
 For supported matching architectures,
 :doc:`/tutorials/training/conversion` converts the complete eager model in either direction.
 

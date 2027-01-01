@@ -8,7 +8,7 @@ Start a new run from a :doc:`foundation model <../foundation>` or local
 Start from TACE-OAM-L
 ---------------------
 
-Copy the :download:`training example <../../../../examples/train/TACE/tace.yaml>`,
+Copy :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`,
 set :ref:`your data paths <training-data>` and edit these fields:
 
 .. code-block:: yaml

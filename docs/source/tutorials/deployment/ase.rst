@@ -25,8 +25,17 @@ one atom to check the sign and magnitude of the restoring force:
 
 Use a :doc:`registered name <../foundation>`, :ref:`trained weights <first-calculator>`
 or a :ref:`compiled package <tace-export-tutorial>`. For multiple heads,
-pass ``fidelity_idx``. See the `ASE examples <https://github.com/xvzemin/tace/tree/main/examples/ase>`__
-for vibrations and transition states.
+pass ``fidelity_idx``.
+
+.. dropdown:: Transition state and vibration examples
+
+   Run these scripts in order from ``examples/ase/``, starting with
+   :download:`examples/data/TS2-AA-on-phase-O5.vasp <../../../../examples/data/TS2-AA-on-phase-O5.vasp>`:
+
+   #. :download:`examples/ase/transient_state_relax.py <../../../../examples/ase/transient_state_relax.py>`
+   #. :download:`examples/ase/Intrinsic_reaction_coordinate.py <../../../../examples/ase/Intrinsic_reaction_coordinate.py>`
+   #. :download:`examples/ase/nudged_elastic_band.py <../../../../examples/ase/nudged_elastic_band.py>`
+   #. :download:`examples/ase/vibration_analysis.py <../../../../examples/ase/vibration_analysis.py>`
 
 .. dropdown:: Relax the atoms in a fixed cell
 

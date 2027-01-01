@@ -4,7 +4,8 @@ Environment variables
 =====================
 
 Set variables before starting a run. Values in ``misc.env`` override the
-shell. Quote them as strings in ``tace.yaml``.
+shell. Quote them as strings in
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
 
 .. tab-set::
 

@@ -7,8 +7,8 @@ Training
    but the model can retain biases from pretraining. **Test both models in
    your application.**
 
-   TACE prioritizes accuracy and extrapolation. Distillation for faster MD
-   is planned for a future release.
+   TACE prioritizes accuracy and extrapolation. :doc:`distillation` for
+   faster MD is under development.
 
 .. only:: html
 
@@ -42,21 +42,27 @@ Dataset downloads
 
    * - Dataset
      - Description
+     - Download script
    * - `HEA25 <https://archive.materialscloud.org/records/jkaf5-anv04>`__
      - High-entropy alloys
+     - :download:`examples/data/download_hae25.py <../../../../examples/data/download_hae25.py>`
    * - `3BPA <https://acs.figshare.com/articles/dataset/Linear_Atomic_Cluster_Expansion_Force_Fields_for_Organic_Molecules_Beyond_RMSE/16930904>`__
      - Molecular conformations at different temperatures
+     - :download:`examples/data/download_3BPA.py <../../../../examples/data/download_3BPA.py>`
    * - `CrN <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__
      - Paramagnetic chromium nitride
+     - :download:`examples/data/download_CrN.py <../../../../examples/data/download_CrN.py>`
    * - `FeAl <https://gitlab.com/ivannovikov/datasets_for_magnetic_MTP>`__
      - Iron-aluminum alloys with magnetic forces
+     - :download:`examples/data/download_FeAl.py <../../../../examples/data/download_FeAl.py>`
    * - `Fe-DeepSpin <https://www.aissquare.com/datasets/detail?id=386&name=Fe-DeepSpin&pageType=datasets>`__
      - Iron with noncollinear spins
+     - :download:`examples/data/download_FeDeepSpin.py <../../../../examples/data/download_FeDeepSpin.py>`
    * - `HORM <https://www.kaggle.com/datasets/yunhonghan/hessian-dataset-for-optimizing-reactive-mliphorm>`__
      - Molecular Hessians for reactive potentials
+     - :download:`examples/data/download_HORM.py <../../../../examples/data/download_HORM.py>`
 
-Run the matching `download script <https://github.com/xvzemin/tace/tree/main/examples/data>`__
-from the repository root. For the default HEA25 example:
+Run the script from the repository root. For the default HEA25 example:
 
 .. code-block:: bash
 
@@ -69,10 +75,12 @@ Start training
 
 .. tip::
 
-   Start with the closest `training example <https://github.com/xvzemin/tace/tree/main/examples/train>`__
-   and edit its YAML file.
+   Choose the closest example in `examples/train/ <https://github.com/xvzemin/tace/tree/main/examples/train>`__
+   and edit its YAML file. If you download files individually, keep the
+   directory structure shown in the links so Hydra can find the base configuration.
 
-From the repository root, start the :download:`default example <../../../../examples/train/TACE/tace.yaml>`:
+From the repository root, start training with
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`:
 
 .. code-block:: bash
 
@@ -88,6 +96,9 @@ The global batch size is shared across devices.
 Configuration
 -------------
 
+The comments in ``tace.yaml`` explain the key parameters. Follow the links
+below for more details and examples.
+
 .. list-table::
    :header-rows: 1
    :widths: 20 35 45
@@ -97,7 +108,7 @@ Configuration
      - Purpose
    * - :doc:`Overview <../configuration/index>`
      - ``defaults``
-     - Inherit an example and override selected settings.
+     - Reuse an example configuration and override selected settings.
    * - :doc:`../configuration/dataset`
      - ``dataset``
      - Select files, labels, splits and global batch sizes.
@@ -138,28 +149,23 @@ Checkpoints and export
    Files
 
    ``.ckpt``
-      :ref:`Resume a run <resume-training>` with its optimizer and progress.
+      | :ref:`Resume a run <resume-training>` with its optimizer and progress.
+      | **Version-specific.**
 
    ``.pt``
-      Share weights and statistics for inference, :doc:`fine_tuning` or :doc:`conversion`.
+      | Share weights and statistics for inference, :doc:`fine_tuning` or :doc:`conversion`.
+      | **Cross-version compatible.**
 
    ``.pt2``
-      Run :ref:`compiled inference <tace-export-tutorial>` on a compatible device.
-
-.. _validation-and-logging:
-
-Validation and checkpointing
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Each validation reports training errors since the start of the epoch and
-evaluates the full validation set. TACE runs the test set only after training.
+      | Run :ref:`compiled inference <tace-export-tutorial>`.
+      | **Version- and hardware-specific.**
 
 .. tab-set::
 
    .. tab-item:: Epoch
 
       By default, ``tace.yaml`` validates and updates ``checkpoints_epoch/last.ckpt``
-      after every epoch. To change either interval, edit these fields:
+      after every epoch.
 
       .. code-block:: yaml
 
@@ -172,8 +178,7 @@ evaluates the full validation set. TACE runs the test set only after training.
    .. tab-item:: Step
 
       To also validate every 20,000 training batches, edit these fields in
-      ``tace.yaml``. Setting ``check_val_every_n_epoch: null`` counts batches
-      across epochs. TACE still validates at the end of each complete epoch.
+      ``tace.yaml``.
 
       .. code-block:: yaml
 
@@ -184,20 +189,29 @@ evaluates the full validation set. TACE runs the test set only after training.
            checkpoint_epoch:
              save_on_train_epoch_end: true
 
-      To save a checkpoint every 5,000 optimizer steps, uncomment the
-      ``callbacks.checkpoint_step`` block and set ``every_n_train_steps: 5000``.
-      With gradient accumulation, one optimizer step can span several batches.
+      To save a checkpoint every 5,000 optimizer steps, add ``checkpoint_step``
+      to the ``callbacks`` section:
 
-      If both validation schedules coincide, TACE validates twice. When both
-      checkpoints are due, TACE saves one in ``checkpoints_epoch/`` and one
-      in ``checkpoints_step/``.
+      .. code-block:: yaml
+
+         callbacks:
+           checkpoint_step:
+             _target_: lightning.pytorch.callbacks.ModelCheckpoint
+             dirpath: checkpoints_step
+             filename: TACE-${misc.project_name}-{epoch}-{step}
+             save_top_k: -1
+             save_last: false
+             every_n_train_steps: 5000
+             save_weights_only: false
+             auto_insert_metric_name: false
+             verbose: false
 
 .. _first-evaluation:
 
 Evaluate a checkpoint
 ~~~~~~~~~~~~~~~~~~~~~
 
-If you have a separate labeled test set, run:
+If you have a test set, run:
 
 .. code-block:: bash
 
@@ -206,15 +220,9 @@ If you have a separate labeled test set, run:
 Export weights
 ~~~~~~~~~~~~~~
 
-From the training directory, export the latest epoch checkpoint:
-
 .. code-block:: bash
 
    tace-export-eval -m checkpoints_epoch/last.ckpt --backend state_dict -o model.pt
-
-``last.ckpt`` is not necessarily the best checkpoint on validation.
-Keep it if you plan to resume. For LAMMPS, use the
-:doc:`LAMMPS exporter <../deployment/lammps>` instead.
 
 .. _first-calculator:
 

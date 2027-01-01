@@ -1,5 +1,7 @@
-Basis conversion
-================
+.. _basis-conversion:
+
+Spherical ↔ Cartesian basis conversion
+======================================
 
 Use ``convert_basis`` to switch between :doc:`spherical and Cartesian spaces
 </models/representations>` without retraining. The atomic coordinates do not

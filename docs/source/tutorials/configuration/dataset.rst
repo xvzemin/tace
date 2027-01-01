@@ -1,8 +1,9 @@
 Dataset
 =======
 
-This page follows the single-head ``tace.yaml`` example. For multiple
-heads and registered datasets, see :doc:`../training/large_scale`.
+This page uses the single-head configuration in
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
+For multiple heads and registered datasets, see :doc:`../training/large_scale`.
 
 .. _training-data:
 

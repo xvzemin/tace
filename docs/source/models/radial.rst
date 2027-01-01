@@ -51,8 +51,16 @@ after the radial MLP.
 ``num_radial_basis`` and ``max_eigenvalue`` are alternative selectors.
 With neither specified, the Bessel and weighted bases use the eighth
 degree-zero eigenvalue rounded up. At 6 Å the default ``jn`` counts through
-degree 3 are ``[8, 7, 7, 6]``. See the
-`3BPA basis examples <https://github.com/xvzemin/tace/tree/main/examples/train/benchmark/3BPA>`__.
+degree 3 are ``[8, 7, 7, 6]``.
+
+.. dropdown:: 3BPA radial basis examples
+
+   These files inherit the :doc:`3BPA configuration </tutorials/configuration/index>`:
+
+   * :download:`examples/train/benchmark/3BPA/o3_jn.yaml <../../../examples/train/benchmark/3BPA/o3_jn.yaml>`
+   * :download:`examples/train/benchmark/3BPA/o3_ejn.yaml <../../../examples/train/benchmark/3BPA/o3_ejn.yaml>`
+   * :download:`examples/train/benchmark/3BPA/o3_spb.yaml <../../../examples/train/benchmark/3BPA/o3_spb.yaml>`
+
 ``radial_basis.distance_transform`` selects the distance passed to the basis:
 ``null`` uses the physical distance, while ``Agnesi`` and ``Soft`` transform it.
 The cutoff envelope and :ref:`short-range attenuation <short-range-attenuation>`

@@ -45,15 +45,15 @@ Check the installed executable and its matching Python module:
    python -c "import lammps.mliap, tace"
 
 Check that ``lmp -h`` lists ``KOKKOS`` and ``ML-IAP``.
-See the `build script <https://github.com/xvzemin/tace/blob/main/examples/lammps/install.sh>`__.
+See :download:`examples/lammps/install.sh <../../../../examples/lammps/install.sh>` for the build script.
 
 .. _lammps-check:
 
 Check one configuration
 -----------------------
 
-From the TACE repository root, export a loader for the
-`H/C/N example <https://github.com/xvzemin/tace/tree/main/examples/lammps/md-cof>`__:
+From the TACE repository root, export a loader for the H/C/N structure in
+:download:`examples/lammps/md-cof/in-mzl.lammps-data <../../../../examples/lammps/md-cof/in-mzl.lammps-data>`:
 
 .. code-block:: bash
 
@@ -90,7 +90,8 @@ Start on one GPU:
 
 ``run 0`` evaluates the 288-atom cell without advancing it. Expect
 ``PotEng`` ≈ −1984.86 eV and ``Fmax`` ≈ 0.48404 eV/Å.
-The bundled ``in.lmp`` runs **two million MD steps**. Adjust it before use.
+:download:`examples/lammps/md-cof/in.lmp <../../../../examples/lammps/md-cof/in.lmp>`
+runs **two million MD steps**. Adjust it before use.
 
 .. _lammps-multiple-gpus:
 

@@ -3,8 +3,10 @@ OpenMM
 
 Use a TACE ASE calculator as the potential in
 `OpenMM-ML <https://github.com/openmm/openmm-ml>`__. With its
-:ref:`optional dependency installed <install-openmm>`, run the bundled
-toluene example from the checkout root:
+:ref:`optional dependency installed <install-openmm>`, run
+:download:`examples/openmm/openmm_ase.py <../../../../examples/openmm/openmm_ase.py>`
+with :download:`examples/data/toluene/toluene.pdb <../../../../examples/data/toluene/toluene.pdb>`
+from the repository root:
 
 .. code-block:: bash
 

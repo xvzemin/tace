@@ -9,7 +9,9 @@ the lattice stays fixed. With SOC, that rotation can change the energy.
 
    .. tab-item:: CrN · no SOC
 
-      From the repository root, download the collinear data, then train:
+      From the repository root, download the collinear data with
+      :download:`examples/data/download_CrN.py <../../../../examples/data/download_CrN.py>`
+      and train with :download:`examples/train/mTACE/nosoc_o2_mtace.yaml <../../../../examples/train/mTACE/nosoc_o2_mtace.yaml>`:
 
       .. code-block:: bash
 
@@ -22,8 +24,9 @@ the lattice stays fixed. With SOC, that rotation can change the energy.
 
    .. tab-item:: Fe-DeepSpin · SOC
 
-      Install :ref:`time-reversal e3nn <install-time-reversal>`. From the
-      repository root:
+      Install :ref:`time-reversal e3nn <install-time-reversal>`. From the repository
+      root, run :download:`examples/data/download_FeDeepSpin.py <../../../../examples/data/download_FeDeepSpin.py>`
+      and train with :download:`examples/train/mTACE/soc_o2_mtace.yaml <../../../../examples/train/mTACE/soc_o2_mtace.yaml>`:
 
       .. code-block:: bash
 
@@ -31,8 +34,9 @@ the lattice stays fixed. With SOC, that rotation can change the energy.
          cd examples/train/mTACE
          tace-train -cn soc_o2_mtace.yaml
 
-Keep the `magnetic YAMLs <https://github.com/xvzemin/tace/tree/main/examples/train/mTACE>`__
-and their sibling ``TACE`` directory together. The run writes
+The CrN configuration inherits the SOC configuration, which in turn inherits
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
+Keep both magnetic YAML files in ``examples/train/mTACE/``. The run writes
 ``checkpoints_epoch/last.ckpt``; use :ref:`magnetic-relaxation` to pass magnetic
 moments to this model in ASE.
 
@@ -65,7 +69,7 @@ step and repeats until both magnetic and atomic forces converge.
 To update the cell as well, use ``optimize_cell=True`` with a model that
 predicts stress. This adds the ``cell_fmax`` check.
 
-See the `ASE relaxation example <https://github.com/xvzemin/tace/blob/main/examples/ase/magnetic_relax.py>`__.
+See :download:`examples/ase/magnetic_relax.py <../../../../examples/ase/magnetic_relax.py>` for an ASE example.
 Map magnetic inputs with ``GeneralTACEAseCalc.keys`` as in :doc:`../deployment/ase`.
 
 .. dropdown:: Relax a structure with a spin array

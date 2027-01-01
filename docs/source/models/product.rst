@@ -84,8 +84,9 @@ width enables it even when it equals the model width.
      correlation: 3
      num_hidden_channel: 64
 
-The `3BPA examples <https://github.com/xvzemin/tace/tree/main/examples/train/benchmark/3BPA>`__
-include spherical and Cartesian nonlinear products.
+For 3BPA, see :download:`examples/train/benchmark/3BPA/o3_nl_cgtp.yaml <../../../examples/train/benchmark/3BPA/o3_nl_cgtp.yaml>`
+for the nonlinear product and :download:`examples/train/benchmark/3BPA/co3.yaml <../../../examples/train/benchmark/3BPA/co3.yaml>`
+for the Cartesian model. Both inherit the :doc:`3BPA configuration </tutorials/configuration/index>`.
 
 .. dropdown:: Operator API
 

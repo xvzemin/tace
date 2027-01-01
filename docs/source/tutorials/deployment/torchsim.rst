@@ -39,8 +39,16 @@ own cell, and the model receives only edges inside its original cutoff.
 can share a batch.
 Use an uncapped neighbor search with this option. Leave it at zero for
 independent structures or custom lists that do not use a distance cutoff.
-See :doc:`/tutorials/reference/neighbor_list` and the
-`TorchSim examples <https://github.com/xvzemin/tace/tree/main/examples/torchSim>`_.
+See :doc:`/tutorials/reference/neighbor_list`.
+
+.. dropdown:: Batch examples
+
+   Run these scripts from ``examples/torchSim/`` with
+   :download:`examples/data/liquid-64.xyz <../../../../examples/data/liquid-64.xyz>`:
+
+   * :download:`examples/torchSim/batchStatic.py <../../../../examples/torchSim/batchStatic.py>`
+   * :download:`examples/torchSim/batchOPT.py <../../../../examples/torchSim/batchOPT.py>`
+   * :download:`examples/torchSim/batchMD.py <../../../../examples/torchSim/batchMD.py>`
 
 .. dropdown:: Calculator API
 

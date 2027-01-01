@@ -1,8 +1,9 @@
 Command-line reference
 ======================
 
-Use ``COMMAND --help`` for options. Start training with
-``tace-train -cn tace.yaml`` from the directory containing the file.
+Use ``COMMAND --help`` for options. To train with
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`,
+run ``tace-train -cn tace.yaml`` from the directory containing the file.
 
 .. dropdown:: All commands
 

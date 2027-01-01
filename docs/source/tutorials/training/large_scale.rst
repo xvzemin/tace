@@ -1,5 +1,8 @@
-Large-scale training
-====================
+.. _large-scale-training:
+.. _train-foundation-models:
+
+How to train foundation and multi-head models
+=============================================
 
 .. _training-named-sources:
 
@@ -11,9 +14,9 @@ Train one model on the PBE and r²SCAN calculations in
 The two heads share the same TACE architecture but use separate
 isolated-atom energies and statistics.
 
-Keep :download:`tace-mh.yaml <../../../../examples/train/TACE/tace-mh.yaml>`
-beside :download:`tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
-It inherits the architecture, loss and training settings from ``tace.yaml``.
+Keep :download:`examples/train/TACE/tace-mh.yaml <../../../../examples/train/TACE/tace-mh.yaml>`
+beside :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
+The multi-head example inherits the architecture, loss and training settings from ``tace.yaml``.
 Install the Parquet reader:
 
 .. pip-install:: matpes

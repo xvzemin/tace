@@ -24,7 +24,8 @@ Neighbor lists
 Training
 --------
 
-Set ``dataset.neighborlist_backend`` in ``tace.yaml``.
+Set ``dataset.neighborlist_backend`` in
+:download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
 The default uses :ref:`NVIDIA ALCHEMI Toolkit-Ops <install-neighbors>`,
 not the full toolkit. For offline construction, ``graph_batch_size`` counts
 structures per device, independently of the training batch.
