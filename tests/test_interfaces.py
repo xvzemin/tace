@@ -401,6 +401,8 @@ def test_eval_reference_labels(tmp_path, monkeypatch, graph_input, test_mode, ca
             "cpu",
             "--nl_backend",
             "ase",
+            "--global_batch",
+            "2",
             "--test",
             str(test_mode),
         ],
@@ -422,6 +424,7 @@ def test_eval_reference_labels(tmp_path, monkeypatch, graph_input, test_mode, ca
     monkeypatch.setattr(eval_script, "load_tace", lambda *args, **kwargs: model)
     eval_script.main()
     output_log = capsys.readouterr().out
+    assert "global_batch=2" in output_log
     if test_mode:
         table = " ".join(output_log.split())
         assert "Property MAE RMSE" in table
@@ -488,7 +491,7 @@ def test_calculator_loading_options(monkeypatch, interface, enabled, previous, m
 
 
 def test_eval_devices(monkeypatch):
-    from tace.scripts.eval import evaluation_devices
+    from tace.scripts.eval import evaluation_devices, evaluation_indices
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 6)
@@ -497,6 +500,11 @@ def test_eval_devices(monkeypatch):
             torch.device("cuda", i) for i in range(min(count, 6))
         ]
     assert evaluation_devices("cuda:3", 13) == [torch.device("cuda:3")]
+    assert [evaluation_indices(12, 5, i, 3) for i in range(3)] == [
+        [0, 3, 5, 8, 10],
+        [1, 4, 6, 9, 11],
+        [2, 7],
+    ]
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert evaluation_devices("auto", 13) == [torch.device("cpu")]
 

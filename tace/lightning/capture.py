@@ -94,7 +94,7 @@ class CapturedTrainingModule(LightningWrapperModel):
         object.__setattr__(self, "canonical_model", original)
         self.training_loss = padded_force_loss(copy.deepcopy(self.loss_fn))
 
-    def _process_batch(self, batch, stage="train"):
+    def _process_batch(self, batch, stage="train", *, accumulate=False):
         if not self.training and self.canonical_model is None:
             return super()._process_batch(batch, stage)
         self.prepare_execution()
@@ -120,7 +120,9 @@ class CapturedTrainingModule(LightningWrapperModel):
             )
             self.captured_training.programs = self._training_programs()
         cutoff = self.canonical_model.readout_fn.model_config["cutoff"]
-        return self.captured_training.run_batch(dict(batch.items()), cutoff)
+        return self.captured_training.run_batch(
+            dict(batch.items()), cutoff, accumulate=accumulate
+        )
 
     def _training_programs(self):
         # The adapter invalidates its cache on device, dtype, target or fidelity

@@ -115,9 +115,12 @@ below for more details and examples.
    * - :doc:`../configuration/model`
      - ``model.config``
      - Set the cutoff, layers, channels, Interaction and Product.
+   * - :doc:`../configuration/loss`
+     - ``loss``
+     - Choose targets, loss functions and weights.
    * - :doc:`../configuration/optimization`
-     - ``loss``, ``synth_metric``, ``optimizer``, ``scheduler``
-     - Weight targets, score validation results and schedule learning rates.
+     - ``synth_metric``, ``optimizer``, ``scheduler``
+     - Select a validation metric, optimizer and learning rate schedule.
    * - :doc:`../configuration/trainer`
      - ``trainer``, ``dtype``, ``misc``, ``callbacks``, ``logger``
      - Set devices, epochs, precision, seeds, checkpoints and logging.
@@ -248,5 +251,6 @@ Load ``model.pt`` in the :doc:`ASE calculator <../deployment/ase>`:
    ../configuration/index
    ../configuration/dataset
    ../configuration/model
+   ../configuration/loss
    ../configuration/optimization
    ../configuration/trainer

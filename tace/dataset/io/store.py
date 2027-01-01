@@ -54,7 +54,6 @@ DEFAULT_SHARD_BYTES = 2048 * _MIB
 DEFAULT_MAX_BUFFER_BYTES = 64 * _MIB
 DEFAULT_TRANSACTION_BYTES = 16 * _MIB
 DEFAULT_MAP_SIZE = 64 * _MIB
-DEFAULT_CACHE_BYTES = 128 * _MIB
 DEFAULT_MAX_OPEN_SHARDS = 4096
 try:
     import resource
@@ -442,17 +441,13 @@ class GraphDatasetLMDB(Dataset):
         self,
         lmdb_paths,
         in_memory=False,
-        cache_size=0,
         shard_lengths=None,
         fields=None,
-        cache_bytes=DEFAULT_CACHE_BYTES,
         max_open_shards=DEFAULT_MAX_OPEN_SHARDS,
         readahead=False,
     ):
         self.lmdb_paths = [Path(path).resolve() for path in lmdb_paths]
         self.in_memory = in_memory
-        self.cache_size = max(0, int(cache_size))
-        self.cache_bytes = max(0, int(cache_bytes))
         self.max_open_shards = max(1, int(max_open_shards))
         self.readahead = readahead
         self.prefetch = (
@@ -462,8 +457,6 @@ class GraphDatasetLMDB(Dataset):
             and hasattr(os, "POSIX_FADV_WILLNEED")
         )
         self.fields = None if fields is None else tuple(sorted(set(fields)))
-        self.cache = OrderedDict()
-        self._cached_bytes = 0
         self._opened = OrderedDict()
         self._pid = os.getpid()
         self.metadata = None
@@ -515,8 +508,6 @@ class GraphDatasetLMDB(Dataset):
     def _ensure_process(self):
         if self._pid != os.getpid():
             self._opened = OrderedDict()
-            self.cache = OrderedDict()
-            self._cached_bytes = 0
             self._pid = os.getpid()
 
     def _release(self, path):
@@ -610,30 +601,6 @@ class GraphDatasetLMDB(Dataset):
             )
         )
 
-    def _remember(self, index, graph):
-        if not self.cache_size or not self.cache_bytes:
-            return
-        size = (
-            sum(
-                value.numel() * value.element_size()
-                for _, value in graph.items()
-                if torch.is_tensor(value)
-            )
-            + 1024
-        )
-        if size > self.cache_bytes:
-            return
-        previous = self.cache.pop(index, None)
-        if previous is not None:
-            self._cached_bytes -= previous[1]
-        self.cache[index] = (graph, size)
-        self._cached_bytes += size
-        while (
-            len(self.cache) > self.cache_size or self._cached_bytes > self.cache_bytes
-        ):
-            _, (_, evicted_size) = self.cache.popitem(last=False)
-            self._cached_bytes -= evicted_size
-
     def __getitem__(self, index):
         return self.__getitems__([index])[0]
 
@@ -699,14 +666,9 @@ class GraphDatasetLMDB(Dataset):
         output = [None] * len(indices)
         groups = {}
         for position, index in enumerate(indices):
-            cached = self.cache.get(index)
-            if cached is not None:
-                self.cache.move_to_end(index)
-                output[position] = cached[0]
-                continue
             shard = bisect.bisect_right(self._ends, index)
             local = index - (self._ends[shard - 1] if shard else 0)
-            groups.setdefault(shard, {}).setdefault(local, []).append((position, index))
+            groups.setdefault(shard, {}).setdefault(local, []).append(position)
         if self.prefetch and 1 < len(indices) and len(groups) <= self.max_open_shards:
             self.prefetch_frames(groups)
         return output, groups
@@ -718,9 +680,8 @@ class GraphDatasetLMDB(Dataset):
             local_indices = sorted(requests)
             graphs = self.map_shard(shard, local_indices, self._decode)
             for local, graph in zip(local_indices, graphs):
-                for position, index in requests[local]:
+                for position in requests[local]:
                     output[position] = graph
-                self._remember(requests[local][0][1], graph)
         return output
 
     def project(self, fields):
@@ -730,10 +691,8 @@ class GraphDatasetLMDB(Dataset):
         dataset = type(self)(
             self.lmdb_paths,
             in_memory=self.in_memory,
-            cache_size=self.cache_size,
             shard_lengths=self.lengths,
             fields=fields,
-            cache_bytes=self.cache_bytes,
             max_open_shards=self.max_open_shards,
             readahead=self.readahead,
         )
@@ -842,9 +801,7 @@ class GraphDatasetLMDB(Dataset):
 
     def __getstate__(self):
         state = dict(self.__dict__)
-        state.update(
-            _opened=OrderedDict(), cache=OrderedDict(), _cached_bytes=0, _pid=None
-        )
+        state.update(_opened=OrderedDict(), _pid=None)
         return state
 
     def __del__(self):
@@ -865,9 +822,6 @@ class RecordDataset(GraphDatasetLMDB):
     def _project(self, record):
         return record
 
-    def _remember(self, index, record):
-        return
-
     def get_record(self, index):
         return self[index]
 
@@ -885,7 +839,6 @@ def write_store_locked(
     max_buffer_bytes=DEFAULT_MAX_BUFFER_BYTES,
     transaction_bytes=DEFAULT_TRANSACTION_BYTES,
     shard_bytes=DEFAULT_SHARD_BYTES,
-    cache_size=0,
     max_open_shards=DEFAULT_MAX_OPEN_SHARDS,
     map_size=DEFAULT_MAP_SIZE,
     progress=None,
@@ -1059,7 +1012,6 @@ def write_store_locked(
         directories,
         stage,
         allow_building=True,
-        cache_size=cache_size,
         max_open_shards=max_open_shards,
     )
 
@@ -1101,7 +1053,6 @@ def build_store(builder, shard_dirs, stage, *, kind, lock_timeout=86400, **kwarg
         if metadata is not None:
             return dataset_class.from_metadata(
                 metadata,
-                cache_size=kwargs.get("cache_size", 0),
                 max_open_shards=kwargs.get("max_open_shards", DEFAULT_MAX_OPEN_SHARDS),
             )
         if failure_path.exists():
@@ -1200,7 +1151,6 @@ def build_graph_store(builder, shard_dirs, stage, **kwargs):
             directories,
             stage,
             allow_building=True,
-            cache_size=options.get("cache_size", 0),
             max_open_shards=options.get("max_open_shards", DEFAULT_MAX_OPEN_SHARDS),
         )
 

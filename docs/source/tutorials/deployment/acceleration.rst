@@ -59,21 +59,17 @@ CPU calculations use PyTorch.
 Check a training run
 --------------------
 
-Use :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`
-and run ``tace-train -cn tace.yaml`` as in :ref:`first-fit`.
-Check the log after the first validation. For example:
+After the first validation in a :ref:`training run <first-fit>`, check
+the execution mode for each stage:
 
 .. code-block:: text
 
    [INFO] Training execution: compile (joint loss and gradients)
    [INFO] Validation execution: compile (prediction graph)
 
-Training computes the loss and parameter gradients. Validation can still
-differentiate energy to get forces, but does not update weights.
-Compare timings after compilation and warm-up, using the same batch and
-precision. For a baseline, set ``TACE_EXECUTION: "eager"`` in ``misc.env``.
-This keeps EQX enabled. See :doc:`../reference/environment_variables` for
-other modes and operator switches.
+Compare runs after warm-up with the same batch and precision. For an
+:doc:`eager baseline <../reference/environment_variables>`, set
+``TACE_EXECUTION: "eager"`` in ``misc.env``. This keeps EQX enabled.
 
 .. dropdown:: Which training jobs can use a fused loss?
 

@@ -45,7 +45,8 @@ Logger
 ------
 
 Set ``logger._target_`` to a `Lightning logger <https://lightning.ai/docs/pytorch/stable/extensions/logging.html>`__
-such as ``lightning.pytorch.loggers.CSVLogger``. Use a list for multiple loggers.
+or use a list for multiple loggers. Track ``train/loss_step``,
+``train/loss_epoch`` and ``val/loss`` alongside the :ref:`metrics <config-metric>`.
 
 .. dropdown:: TensorBoard and Weights & Biases
 
@@ -83,10 +84,7 @@ For early stopping or checkpoint selection, choose a
 Resume training
 ---------------
 
-:ref:`Resume from a full checkpoint <resume-training>` to restore the optimizer,
-learning rate, random states, completed batches and accumulated errors.
-The new ``max_epochs`` and gradient clipping settings still apply.
-
-For exact sampler recovery keep the dataset, source order, repeats, seed,
-shuffle, world size, batch limit and ``drop_last`` unchanged. Use
-``limit_train_batches: 1.0`` and ``overfit_batches: 0``.
+:ref:`Resume from a full checkpoint <resume-training>` to restore training
+and sampler state. For the same batch order, keep the data, sampling settings
+and device count unchanged. Use ``limit_train_batches: 1.0`` and
+``overfit_batches: 0``.

@@ -83,6 +83,7 @@ Documentation
          * :doc:`Overview <tutorials/configuration/index>`
          * :doc:`Dataset <tutorials/configuration/dataset>`
          * :doc:`Model <tutorials/configuration/model>`
+         * :doc:`Loss functions <tutorials/configuration/loss>`
          * :doc:`Optimization <tutorials/configuration/optimization>`
          * :doc:`Trainer <tutorials/configuration/trainer>`
 

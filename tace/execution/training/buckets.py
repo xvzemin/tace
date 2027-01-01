@@ -1031,6 +1031,9 @@ def pack_efs_training_batch(
         fields.remove("source_idx")
     fields.discard("fixed")
     global_free = "_valid_free_forces_count" in batch
+    # Staged sources already share the step's denominators, even on one device.
+    if sources and "_valid_stress_count" in batch:
+        _global_stress = True
     if _global_stress and not stress:
         raise UnsupportedReplayBatch("Global stress counts require a stress objective")
     for name, keys, required in (

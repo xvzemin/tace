@@ -76,7 +76,7 @@ def test_global_batches_and_resume(ranks, batch):
 
 def test_extra_samples_are_global_and_resumable():
     data = SourceDataset([make_graphs([(3, 6)] * n) for n in (5, 2, 6)], [5, 16, 0])
-    data.extra_per_batch = {2: 2}
+    data.extra_global_batch = {2: 2}
     streams = []
     for rank in range(3):
         sampler = EpochSampler(data, global_batch=8, rank=rank, num_replicas=3, seed=19)
@@ -84,7 +84,12 @@ def test_extra_samples_are_global_and_resumable():
         sampler.advance()
         sampler.load_state_dict(sampler.state_dict())
         assert list(sampler) == streams[-1][1:]
-    batches = [sum(parts, []) for parts in zip(*streams, strict=True)]
+    batches = []
+    for parts in zip(*streams, strict=True):
+        # Two extra structures across three ranks: one rank gets a masked copy.
+        assert all(part[-1] >= 7 and max(part[:-1]) < 7 for part in parts)
+        assert sum(i >= len(data) for part in parts for i in part) == 1
+        batches.append([i for part in parts for i in part if i < len(data)])
     assert [len(b) for b in batches] == [10, 10, 7]
     assert all(len({i for i in b if i >= 7}) == 2 for b in batches)
     assert np.bincount(sum(batches, [])).tolist() == [1] * 5 + [8] * 2 + [1] * 6
@@ -220,7 +225,9 @@ def test_augmentation_resume(limit):
     graphs = make_graphs([(1, 0)] * 18)
     for g in graphs:
         g.initial_noncollinear_magmoms = torch.ones(1, 3)
-    data = AugmentedDataset(SourceDataset([graphs]), ["spin_rotation"])
+    data = AugmentedDataset(
+        SourceDataset([graphs]), {"rotate_vectors": ["initial_noncollinear_magmoms"]}
+    )
     a = EpochSampler(data, **limit)
     it = iter(a)
     next(it)
@@ -235,6 +242,49 @@ def test_augmentation_resume(limit):
     assert not torch.equal(
         first[0].initial_noncollinear_magmoms, graphs[0].initial_noncollinear_magmoms
     )
+
+
+def test_rotation_preserves_periodic_geometry_and_rotates_tensor_blocks():
+    graph = GraphData(
+        positions=torch.eye(3, dtype=torch.float64),
+        lattice=torch.diag(torch.tensor([4.0, 5.0, 6.0], dtype=torch.float64))[None],
+        edge_shifts=torch.tensor([[1, -1, 0]]),
+        forces=torch.arange(9, dtype=torch.float64).reshape(3, 3),
+        stress=torch.diag(torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64))[None],
+        hessian=torch.arange(81, dtype=torch.float64).reshape(9, 3, 3),
+        energy=torch.tensor([-1.0]),
+    )
+    ds = AugmentedDataset(
+        [graph],
+        {
+            "rotate_vectors": ["positions", "forces"],
+            "rotate_matrices": ["stress", "hessian"],
+        },
+    )
+    out = ds.transform(graph, seed=23)
+    rotation = out.positions.T
+    torch.testing.assert_close(torch.linalg.det(rotation), rotation.new_tensor(1.0))
+    torch.testing.assert_close(out.forces, graph.forces @ rotation.T)
+    for name in ("stress", "hessian"):
+        torch.testing.assert_close(out[name], rotation @ graph[name] @ rotation.T)
+
+    def edge(data):
+        shift = data.edge_shifts.double() @ data.lattice[0]
+        return data.positions[1] - data.positions[0] + shift
+
+    torch.testing.assert_close(edge(out), edge(graph) @ rotation.T)
+    assert torch.equal(out.edge_shifts, graph.edge_shifts)
+    assert torch.equal(out.energy, graph.energy)
+    assert torch.equal(graph.positions, torch.eye(3, dtype=torch.float64))
+
+    unlabeled = GraphData(
+        graph,
+        hessian=torch.zeros(1, dtype=torch.float64).expand(9, 3, 3),
+        hessian_weight=torch.zeros(1),
+    )
+    replay = ds.transform(unlabeled, seed=23)
+    assert replay.hessian is unlabeled.hessian
+    torch.testing.assert_close(replay.forces, out.forces)
 
 
 class SamplingModel(pl.LightningModule):

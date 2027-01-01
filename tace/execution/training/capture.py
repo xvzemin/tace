@@ -98,7 +98,7 @@ class CapturedTraining:
         torch.cuda.empty_cache()
         self.pool_resets += 1
 
-    def run_batch(self, data, cutoff):
+    def run_batch(self, data, cutoff, *, accumulate=False):
         """Execute one optimizer batch with a shared loss denominator across chunks."""
         from ..compile.joint import prepare_joint_labels
         from ..memory import batches, concatenate, workspace
@@ -114,7 +114,8 @@ class CapturedTraining:
         for part in parts:
             nodes = part["positions"].shape[0]
             predictions, value = self(
-                pad_batch(part, 64, 1024, cutoff=cutoff), accumulate=bool(outputs)
+                pad_batch(part, 64, 1024, cutoff=cutoff),
+                accumulate=accumulate or bool(outputs),
             )
             outputs.append(
                 {

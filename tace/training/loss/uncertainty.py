@@ -50,6 +50,7 @@ class UncertaintyLoss(NormalLoss):
 
     def weighted_term(self, i, loss, label):
         log_sigma = self.log_sigmas[self.term_keys[i]].to(DATA_DTYPE)
+        weighted = 0.5 * torch.exp(-log_sigma) * loss
         off_diagonal = "_off_diagonal_" in self.loss_function_name[i]
         key = (
             "free_forces"
@@ -57,7 +58,9 @@ class UncertaintyLoss(NormalLoss):
             else self.loss_property[i]
         )
         valid = has_valid_labels(label, key, off_diagonal)
-        return 0.5 * torch.exp(-log_sigma) * loss + log_sigma * valid
+        if "_loss_regularizer" in label:
+            valid = valid * label["_loss_regularizer"]
+        return weighted + log_sigma * valid
 
     def __repr__(self):
         task_strs = [

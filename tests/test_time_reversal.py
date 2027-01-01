@@ -109,7 +109,8 @@ def test_spin_rotation_augmentation_uses_one_rotation_per_structure():
         noncollinear_magnetic_forces=magnetic_forces,
     )
 
-    transformed = AugmentedDataset([data], ["spin_rotation"])[0]
+    fields = ["initial_noncollinear_magmoms", "noncollinear_magnetic_forces"]
+    transformed = AugmentedDataset([data], {"rotate_vectors": fields})[0]
     rotation_transpose = transformed.initial_noncollinear_magmoms
 
     assert torch.allclose(rotation_transpose @ rotation_transpose.mT, moments)
@@ -121,11 +122,11 @@ def test_spin_rotation_augmentation_uses_one_rotation_per_structure():
     assert torch.equal(data.initial_noncollinear_magmoms, moments)
 
 
-def test_time_reversal_augmentation_flips_all_time_odd_properties(monkeypatch):
+def test_sign_augmentation_flips_selected_fields_together(monkeypatch):
     monkeypatch.setattr(
         torch,
         "rand",
-        lambda *size, **kwargs: torch.zeros(*size, **kwargs),
+        lambda *size, **kwargs: torch.zeros(*size, device=kwargs["device"]),
     )
     data = GraphData(
         energy=torch.tensor([2.0]),
@@ -135,7 +136,8 @@ def test_time_reversal_augmentation_flips_all_time_odd_properties(monkeypatch):
         magnetic_field=torch.tensor([[0.1, 0.2, 0.3]]),
     )
 
-    transformed = AugmentedDataset([data], ["time_reversal"])[0]
+    fields = ["initial_noncollinear_magmoms", "noncollinear_magnetic_forces"]
+    transformed = AugmentedDataset([data], {"flip_sign": fields})[0]
 
     assert torch.equal(transformed.energy, data.energy)
     for name in ("initial_noncollinear_magmoms", "noncollinear_magnetic_forces"):
@@ -147,14 +149,21 @@ def test_time_reversal_augmentation_flips_all_time_odd_properties(monkeypatch):
     assert torch.equal(transformed.magnetic_field, data.magnetic_field)
 
 
-def test_dataset_augmentation_configuration_accepts_supported_forms():
-    assert validate_augmentations(None) == ()
-    assert validate_augmentations([]) == ()
-    assert validate_augmentations("spin_rotation") == ("spin_rotation",)
-    assert validate_augmentations(["spin_rotation", "time_reversal"]) == (
-        "spin_rotation",
-        "time_reversal",
-    )
+def test_augmentation_configuration_checks_operations_and_field_ranks():
+    assert validate_augmentations(None) == {}
+    assert validate_augmentations({"flip_sign": []}) == {}
+    with pytest.raises(TypeError, match="list"):
+        validate_augmentations({"rotate_vectors": "forces"})
+    for config in (
+        {"rotate": ["forces"]},
+        {"rotate_vectors": ["energy"]},
+        {"rotate_matrices": ["forces"]},
+        {"rotate_matrices": ["lattice"]},
+        {"flip_sign": ["forces", "forces"]},
+        {"flip_sign": ["not_a_property"]},
+    ):
+        with pytest.raises(ValueError):
+            validate_augmentations(config)
 
 
 def test_time_reversal_helpers_support_both_e3nn_variants():

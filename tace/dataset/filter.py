@@ -57,7 +57,7 @@ def filter_options(config):
         return {}
     if not isinstance(config, Mapping):
         raise TypeError("dataset.filter must be a mapping")
-    unknown = set(config) - {"enabled", "augmentation", *_DEFAULTS}
+    unknown = set(config) - {"enabled", *_DEFAULTS}
     if unknown:
         raise ValueError(f"Unknown dataset.filter options: {sorted(unknown)}")
     enabled = config.get("enabled", False)

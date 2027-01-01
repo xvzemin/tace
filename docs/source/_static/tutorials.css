@@ -4,14 +4,20 @@
 
 :root {
   --tace-accent: #4355a3;
-  --tace-tint: #ecf0fa;
   --tace-line: #cbd4e6;
+  --teal: #298d87;
+  --green: #7c9c4b;
+  --orange: #ce8145;
+  --violet: #8774b2;
 }
 
 html[data-theme="dark"] {
   --tace-accent: #bac8ff;
-  --tace-tint: #222d45;
   --tace-line: #43516c;
+  --teal: #79d9d1;
+  --green: #b2d68c;
+  --orange: #efb27e;
+  --violet: #c4b4ea;
 }
 
 html[data-theme] {
@@ -34,7 +40,60 @@ html[data-theme] {
 .bd-article h3 { font-size: 1.25rem; }
 .bd-article a { text-underline-offset: .16em; }
 .bd-article pre { border-radius: .4rem; }
-.bd-article table thead { background: var(--tace-tint); }
+
+/* Directory panels and table columns follow the same color sequence. */
+.bd-article :is(.tace-section, .table tr > *) {
+  --branch: var(--teal);
+  --tint: color-mix(in srgb, var(--branch) 9%, var(--pst-color-background));
+  --rail: color-mix(in srgb, var(--branch) 38%, var(--pst-color-background));
+  --ink: color-mix(in srgb, var(--branch) 64%, var(--pst-color-text-base));
+}
+.bd-article :is(.tace-section, .table tr > *):nth-child(4n+2) { --branch: var(--green); }
+.bd-article :is(.tace-section, .table tr > *):nth-child(4n+3) { --branch: var(--orange); }
+.bd-article :is(.tace-section, .table tr > *):nth-child(4n) { --branch: var(--violet); }
+.tace-section .rubric a::before,
+.bd-article .table thead th::before,
+.tace-flow li::before,
+.bd-article .tace-choices dt::after {
+  content: "";
+  width: .55rem;
+  height: .55rem;
+  border-radius: 50%;
+  background: var(--branch);
+  box-shadow: 0 0 0 2px var(--pst-color-background), 0 0 0 3.5px var(--branch);
+}
+
+.bd-article .table {
+  --pst-color-table-inner-border: color-mix(in srgb, var(--pst-color-text-base) 12%, transparent);
+  --pst-color-table-row-zebra-low-bg: var(--pst-color-background);
+  --pst-color-table-row-zebra-high-bg: color-mix(in srgb, var(--pst-color-text-base) 2.5%, var(--pst-color-background));
+  border: 1px solid var(--pst-color-table-inner-border);
+  border-radius: .6rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+}
+.bd-article .table thead th {
+  position: relative;
+  padding: .7rem .8rem .7rem 2.3rem;
+  vertical-align: middle;
+  background: var(--tint);
+  color: var(--pst-color-text-base);
+  border-bottom: 1px solid var(--rail);
+}
+.bd-article .table thead th::before {
+  position: absolute;
+  top: 50%;
+  left: 1.1rem;
+  transform: translate(-50%, -50%);
+}
+.bd-article .table td {
+  padding: .5rem .8rem;
+  border-bottom: 0;
+}
+.bd-article .table tbody tr + tr td { border-top: 1px solid var(--pst-color-table-inner-border); }
+.bd-article .table :is(a, code.literal) { color: var(--ink); }
+.bd-article .table code.literal { background: var(--tint); border-color: transparent; }
 
 .bd-article ul.tace-actions {
   display: flex;
@@ -73,30 +132,55 @@ html[data-theme] {
   margin-top: 1.25rem;
 }
 .tace-section {
-  border: 1px solid var(--tace-line);
+  border: 1px solid var(--rail);
   border-radius: .6rem;
   overflow: hidden;
 }
 .bd-article .tace-section .rubric {
   font-size: 1.15rem;
   font-weight: 650;
-  background: var(--tace-tint);
-  border-bottom: 1px solid var(--tace-line);
+  background: var(--tint);
+  border-bottom: 1px solid var(--rail);
   padding: 0;
 }
 .tace-section .rubric a {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: .9rem;
+  color: var(--pst-color-text-base);
   padding: .7rem 1.2rem;
 }
-.tace-section .rubric a::after { content: "→"; }
-.bd-article .tace-section dl { margin: 1rem 1.2rem 1.2rem; }
+.tace-section .rubric a::before { flex-shrink: 0; }
+.tace-section .rubric a::after { content: "→"; margin-left: auto; color: var(--ink); }
+.bd-article .tace-section dl { margin: 0 1.1rem 1.2rem 1.475rem; }
+.bd-article .tace-section dl > * {
+  margin: 0;
+  padding-left: 1.175rem;
+  background: linear-gradient(var(--rail), var(--rail)) no-repeat 0 0 / 1px 100%;
+}
 .bd-article .tace-section dt {
+  position: relative;
   font-size: .95rem;
   font-weight: 650;
-  margin: .9rem 0 .2rem;
+  padding-top: .95rem;
+  line-height: 1.5rem;
 }
+.tace-section dt::before {
+  content: "";
+  position: absolute;
+  top: 1.7rem;
+  left: .5px;
+  transform: translate(-50%, -50%);
+  width: .42rem;
+  height: .42rem;
+  border-radius: 50%;
+  background: var(--branch);
+  box-shadow: 0 0 0 2px var(--pst-color-background);
+}
+.bd-article .tace-section dt:last-of-type { background-size: 1px 1.7rem; }
+.bd-article .tace-section dd:last-child { background: none; }
 .tace-section dt a { color: inherit; }
+.tace-section li a { color: var(--ink); }
 .bd-article .tace-section :is(p, dd, li, ul) { margin: 0; }
 .bd-article .tace-section ul {
   display: flex;
@@ -141,22 +225,88 @@ html[data-theme] {
 .tace-route-map .training { aspect-ratio: 960 / 376; }
 .tace-route-map .inference { aspect-ratio: 960 / 392; }
 
-/* Three or four parallel choices, readable as a definition list in print. */
-.tace-choices {
+.tace-choices, .tace-flow {
   container-type: inline-size;
   position: relative;
   margin: 1.5rem 0;
-  --teal: #298d87;
-  --green: #7c9c4b;
-  --violet: #8774b2;
-  --orange: #ce8145;
 }
-html[data-theme="dark"] .tace-choices {
-  --teal: #79d9d1;
-  --green: #b2d68c;
-  --violet: #c4b4ea;
-  --orange: #efb27e;
+
+/* A bullet list of three inputs merges into an ordered list of steps. */
+.bd-article .tace-flow :is(ul, ol) {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .95rem;
+  line-height: 1.45;
 }
+.tace-flow li { position: relative; --branch: var(--teal); }
+.tace-flow li:nth-child(2) { --branch: var(--green); }
+.tace-flow li:nth-child(3) { --branch: var(--orange); }
+.bd-article .tace-flow ul { grid-template-columns: repeat(3, 1fr); }
+.bd-article .tace-flow ul li {
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+  padding: 0 .65rem 3.75rem;
+}
+.bd-article .tace-flow li p { margin: 0; }
+.bd-article .tace-flow ul li p:nth-child(3) {
+  margin-top: auto;
+  padding-top: .6rem;
+  font-size: .88rem;
+}
+.bd-article .tace-flow strong { font-size: 1.05rem; font-weight: 600; }
+.bd-article .tace-flow ul strong { display: block; margin-bottom: .4rem; }
+.tace-flow li::before {
+  position: absolute;
+  left: 50%;
+  bottom: 2.5rem;
+  transform: translate(-50%, 50%);
+  z-index: 1;
+}
+.tace-flow li::after {
+  content: "";
+  position: absolute;
+  top: calc(100% - 2.5rem);
+  bottom: -.8rem;
+  left: 50%;
+  border-left: 1.5px solid var(--branch);
+}
+.tace-flow ul li:not(:nth-child(2))::after {
+  width: 100%;
+  border: 0;
+  background: var(--branch);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cpath d='M0 0 C0 75 100 25 100 100' fill='none' stroke='black' stroke-width='1.7' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+.tace-flow ul li:last-child::after { left: -50%; transform: scaleX(-1); }
+.bd-article .tace-flow ol li { --branch: var(--violet); padding: 0 0 1rem; }
+.bd-article .tace-flow ol p {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2.5rem;
+}
+.tace-flow ol strong { text-align: right; }
+.tace-flow ol li::before { top: .45rem; transform: translateX(-50%); }
+.tace-flow ol li::after { top: .75rem; border-color: var(--tace-line); }
+.tace-flow ol li:last-child::after { display: none; }
+@container (max-width: 620px) {
+  .bd-article .tace-flow :is(ul, ol p) { display: block; }
+  .bd-article .tace-flow :is(ul, ol) li {
+    text-align: left;
+    padding: 0 0 1rem 2rem;
+  }
+  .bd-article .tace-flow li strong { display: block; margin: 0; text-align: left; }
+  .bd-article .tace-flow li::before {
+    left: .6rem;
+    top: .45rem;
+    transform: translateX(-50%);
+  }
+  .bd-article .tace-flow ul li::after { display: none; }
+  .bd-article .tace-flow ol li::after { left: .6rem; }
+}
+
+/* Three or four parallel choices, readable as a definition list in print. */
 .bd-article .tace-choices > p {
   position: absolute;
   top: 50%;
@@ -198,16 +348,10 @@ html[data-theme="dark"] .tace-choices {
   margin: 0 1rem;
 }
 .bd-article .tace-choices dt::after {
-  content: "";
   position: absolute;
   left: -1.25rem;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: .55rem;
-  height: .55rem;
-  border-radius: 50%;
-  background: var(--branch);
-  box-shadow: 0 0 0 2px var(--pst-color-background), 0 0 0 3.5px var(--branch);
 }
 .tace-choices dt::before {
   content: "";

@@ -936,7 +936,7 @@ class OnlineTrainingLoss:
                 from tace.training.loss.common import prepare_tensor_loss_counts
 
                 # Every rank reduces structure counts before its local route decision.
-                if "_loss_world_size" in batch:
+                if "_loss_world_size" in batch and "source_idx" not in batch:
                     batch = dict(batch.items())
                     batch.pop("_loss_world_size")
                 batch = prepare_tensor_loss_counts(batch, fields)

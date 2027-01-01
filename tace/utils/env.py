@@ -80,6 +80,36 @@ def is_rank_0():
     )
 
 
+def training_devices(cfg):
+    """Resolve Lightning's local training devices before Trainer.fit starts."""
+    from lightning.pytorch.accelerators import CUDAAccelerator
+
+    trainer = cfg.get("trainer", {})
+    accelerator = trainer.get("accelerator", "auto")
+    if accelerator == "cpu" or (
+        accelerator == "auto" and not CUDAAccelerator.is_available()
+    ):
+        return ["cpu"]
+    if accelerator not in ("auto", "gpu", "cuda"):
+        raise ValueError("TACE training requires CPU or CUDA for float64 geometry.")
+    devices = trainer.get("devices", "auto")
+    indices = CUDAAccelerator.parse_devices(-1 if devices == "auto" else devices)
+    if not indices:
+        raise ValueError("Select at least one training device with trainer.devices.")
+
+    # LOCAL_RANK indexes the selected list, not the visible CUDA ordinal.
+    if len(indices) > 1:
+        local_rank = os.environ.get("LOCAL_RANK", os.environ.get("SLURM_LOCALID"))
+        if local_rank is not None:
+            indices = [indices[int(local_rank)]]
+        elif torch.distributed.is_available() and torch.distributed.is_initialized():
+            if torch.distributed.get_world_size() > 1:
+                indices = [indices[torch.distributed.get_rank() % len(indices)]]
+        elif int(os.environ.get("WORLD_SIZE", 1)) > 1:
+            indices = [indices[int(os.environ.get("RANK", 0)) % len(indices)]]
+    return [f"cuda:{index}" for index in indices]
+
+
 def resolve_device(device=None) -> torch.device:
     """Select the execution device for FP64 geometry and model evaluation."""
     if device is None or device == "auto":

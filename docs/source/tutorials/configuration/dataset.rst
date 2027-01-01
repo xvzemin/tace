@@ -1,6 +1,33 @@
 Dataset
 =======
 
+.. container:: tace-flow
+
+   * **Raw structures**
+
+     Split the files and build or reuse graphs. Compute statistics, then filter.
+
+     ``repeats`` per retained structure
+
+   * **Isolated atoms**
+
+     Use each head's reference energies to generate atoms. No filtering.
+
+     ``repeats`` per element
+
+   * **Diatoms**
+
+     Read labeled pairs from a separate file. No filtering.
+
+     ``diatoms_repeats`` per pair
+
+   #. **Epoch sampling** Apply the specified repeats, then shuffle if enabled.
+   #. **Global batch** Group by structure count or atom budget.
+   #. **Load balancing** Distribute graphs by atom and edge counts.
+   #. **Augmentation** Apply optional transforms before batching on each device.
+   #. **Training step** Predict, compute the loss and backpropagate. Update the
+      weights after any gradient accumulation.
+
 This page uses the single-head configuration in
 :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`.
 For multiple heads and registered datasets, see :doc:`../training/large_scale`.
@@ -14,18 +41,25 @@ In the :ref:`training example <first-fit>`, set ``dataset.sources.default.train`
 to your extended XYZ file or ASE database. Keep ``valid_ratio`` to hold out
 part of the training set, or replace it with ``valid`` for a separate file.
 
-If the energy field is named ``REF_energy``, map it with ``dataset.keys``:
+By default, TACE looks up each :doc:`property <../reference/properties>` by
+its own name. Use ``dataset.keys`` to override a field name or set it to
+``null`` to skip that label. Missing labels have zero weight.
 
 .. code-block:: yaml
 
    dataset:
-     keys: {energy: REF_energy}
+     keys: {}  # TACE property: field in the input file
+     #   energy: energy
+     #   forces: forces
+     #   stress: stress
+     #   virials: virials
+     #   ...
      sources:
        default:
+         # Each split accepts a file, a directory or a flat list of paths.
          train: train.extxyz
          valid: valid.extxyz
 
-Each split accepts a file, a directory or a flat list of paths.
 Run ``tace-train -cn tace.yaml`` from the directory containing the YAML file.
 
 .. dropdown:: File formats and split selection
@@ -65,9 +99,7 @@ Reuse graphs
    ``on_the_fly``
       Rebuild neighbors for each batch.
 
-The training example keeps graphs in memory. For larger datasets,
-choose a directory on a local SSD. TACE builds the graphs on the first
-run and reuses them on later runs with the same settings:
+For larger datasets, cache graphs on a local SSD:
 
 .. code-block:: yaml
 
@@ -75,32 +107,12 @@ run and reuses them on later runs with the same settings:
      storage_mode: lmdb
      shard_dirs: [/ssd/graphCache]
 
-Each source can override ``shard_dirs``. A matching cache loads before the
-raw files are opened. **Use a fresh cache if files change in place.**
-On CUDA, ``on_the_fly`` requires ``num_workers: 0`` in every loader.
+TACE builds graphs once and reuses them on later runs. Each source can
+override ``shard_dirs``.
 
-.. dropdown:: Devices, workers and precision
+.. dropdown:: Read existing graphs
 
-   The default :doc:`neighbor list <../reference/neighbor_list>` uses
-   float64 on CUDA or CPU. Offline builds use all visible GPUs or CPU.
-   Set ``graph_device`` to ``cpu``, ``cuda:0`` or a device list to choose.
-   ``graph_batch_size`` is per device. ``graph_workers`` controls CPU
-   preprocessing, not GPU count.
-
-   In distributed runs, rank zero builds the shared disk cache. In-memory
-   and online builds default to the current device. Geometry, labels and
-   floating weights stay in float64. Graph indices and lattice shifts are integers.
-
-   ``cache_size`` counts decoded samples per worker. Set it to zero to disable
-   that cache. Formats without indexed access may need staging space under
-   ``record_cache_dir`` (default ``shard_dirs[0]/records``).
-
-.. dropdown:: Reuse or copy completed shards
-
-   To read existing TACE graphs directly, set ``reader: graph`` and point
-   each split at its completed shards. Omit raw label mappings, split
-   ratios, indices and limits. Keep all files in each shard together.
-   The cutoff, required labels and stored fidelity indices must match.
+   Set ``reader: graph`` and point each split to its graph directories.
 
    .. code-block:: yaml
 
@@ -112,99 +124,18 @@ On CUDA, ``on_the_fly`` requires ``num_workers: 0`` in every loader.
             train: [/ssd/train-a, /ssd/train-b]
             valid: /ssd/valid
 
-   Copy a split and verify each graph. Repeat the command to resume:
-
-   .. code-block:: bash
-
-      python -m tace.dataset.io.cache --source /hdd/train --destination /ssd/train
-
-.. dropdown:: Custom batching rules
-
-   ``GraphDataLoader`` concatenates tensor fields along axis 0 and stacks scalars.
-   For ``edge_index``, it concatenates along axis 1 and adds the number of preceding
-   nodes. Names containing ``index`` do not trigger an offset.
-
-   .. code-block:: python
-
-      from tace.dataset.dataloader import GraphDataLoader
-      from tace.dataset.quantity import BatchRule
-
-      rules = {
-          "triplet_index": BatchRule(dim=1, offset="edges"),
-          "graph_tensor": BatchRule(dim=None),
-      }
-      loader = GraphDataLoader(dataset, batch_size=32, rules=rules)
-
-   A property can specify a default rule in ``PROPERTIES[name]["batch"]``.
-   Loader rules take precedence. Use ``batch.to_graphs()`` to restore local indices.
-
-Labels and metrics
-------------------
-
-Set ``dataset.keys`` to map :doc:`properties <../reference/properties>`.
-Source keys take precedence. A named key reads only that field; ``null``
-disables it. Missing labels have zero weight. Supplied labels must be finite.
-
-* Use ``loss_weights`` to change a source's contribution to each loss, not
-  the number of samples.
-* Use ``l2mae_free_forces`` to exclude fixed atoms. The Boolean ``fixed``
-  mask records explicit flags, fully constrained ASE atoms and sites with
-  no movable axis in ``move_mask``. It does not depend on tags or zero the forces.
-* Omit stress or give it zero weight without a periodic direction and a
-  nonsingular cell. Nonperiodic structures still contribute energy and forces.
-
-.. dropdown:: Charge, spin and pair labels
-
-   ``total_charge`` and ``total_spin`` are float64 scalars per structure.
-   The default reader also accepts ``charge`` and ``spin``, not per-atom arrays.
-   Missing values use 0 with weight 0. A singlet has multiplicity 1.
-   Discrete embeddings convert to indices only at lookup.
-
-   Store edge and pair labels in ``atoms.info``. Edges follow ``edge_index``
-   and periodic images. Hessians contain all ordered pairs, including self
-   pairs, as ``(N**2, 3, 3)`` in ``i * N + j`` order, independent of the cutoff.
-
-MAE and RMSE include only labeled values. TACE pools errors across
-batches and devices before dividing by the number of valid components.
-
 Statistics and references
 -------------------------
 
 TACE computes ``statistics.yaml`` from the original training split before
-filtering, repetition or augmentation. Fine-tuning and resuming reuse the
-model statistics.
-
-.. dropdown:: Atomic energies and shifts
-
-   Set ``atomic_energy`` in the single entry under ``model.config.fidelity``
-   to a mapping by atomic number or symbol, or to
-   ``{file: references.yaml, key: energies}``. A list in the file is indexed
-   by atomic number and requires an element list. For charge-resolved
-   values, TACE selects charge zero.
-
-   By default, a custom dataset without references uses offsets fitted
-   to the training energies. To restrict the element set, specify
-   ``atomic_numbers`` in the same entry, or set it to ``auto`` for the
-   union of training and validation elements. A restricted set requires
-   a finite, nonzero reference for every selected element.
-
-   TACE adds the sum of the atomic references to the learned energy.
-   With ``shift_type: mean_delta_energy_per_atom``, the shift is the mean
-   of ``(energy - reference_sum) / num_atoms`` over labeled training structures.
-
-.. dropdown:: Statistics batch size
-
-   ``statistics_dataloader.global_batch`` is shared across statistics devices.
-   Workers default to zero. Prefetching increases host memory use per device.
-   ``misc.device: auto`` uses CUDA when allowed. For disk caches, ``cuda`` uses
-   all visible GPUs and ``cuda:0`` selects one. Reductions use float64.
+filtering, repetition or augmentation.
 
 Training filters
 ----------------
 
-Filters select whole training graphs. They do not change statistics,
-validation, test or cached labels. Enable them on a completed disk or
-in-memory cache, not with ``on_the_fly``.
+Set ``dataset.filter.enabled: true`` to filter training structures in memory
+or on disk. Filters do not change the cache, statistics, validation or test
+sets. For example, limit the number of directed edges per structure:
 
 .. code-block:: yaml
 
@@ -213,114 +144,122 @@ in-memory cache, not with ``on_the_fly``.
        enabled: true
        max_edges: 24000
 
-Enabled filters also check connectivity and force consistency by default.
-An isolated reference atom with no periodic neighbor always passes.
-A one-site crystal with periodic neighbors follows the usual checks.
+The example also checks connectivity and force consistency. See the
+``filter`` comments in ``tace.yaml`` for individual limits.
 
-.. dropdown:: Graph size, connectivity and label limits
+.. _training-augmentation:
 
-   * ``max_atoms`` and ``max_edges`` count atoms and directed edges per graph.
-     ``max_edges_per_atom`` limits the largest neighbor count.
-   * ``min_covalent_ratio`` bounds :math:`r_{ij}/(R_i+R_j)` from below using
-     ASE radii. Include periodic images and choose a cutoff that covers
-     the largest threshold.
-   * ``drop_isolated`` rejects multi-atom graphs with a site lacking neighbors.
-     ``drop_disconnected`` rejects graphs with multiple connected components.
-   * ``max_energy_per_atom`` bounds the signed energy before reference subtraction.
-     ``max_forces`` and ``max_stress`` bound the largest force norm and stress
-     Frobenius norm. These limits require finite, positive-weight labels.
+Training augmentation
+---------------------
 
-.. dropdown:: Translation, rotation and stress consistency
+Under ``dataset.augmentation``, list the fields to transform together.
+Each structure gets its own random transformation when read for training.
+The cache, epoch size and evaluation data stay unchanged.
 
-   These checks skip missing or zero-weight labels. Set a threshold to
-   ``null`` to disable the check.
+.. tab-set::
 
-   * ``max_translation_forces_rmse`` bounds the correction for zero net force
-     in each component :math:`C`, in eV/Å:
-     :math:`[\sum_C |\sum_{i\in C}\mathbf F_i|^2/(3N |C|)]^{1/2}`.
-   * ``max_rotation_forces_rmse`` bounds the RMS force correction for zero torque
-     on unwrapped finite fragments, excluding translational corrections.
-     The denominator is :math:`3N`. Periodic networks and single atoms
-     contribute zero.
-   * ``max_forces_stress_residual`` bounds the Frobenius norm of the mismatch
-     between configurational stress and the force virial (eV/Å³). This assumes
-     short-range energy without explicit cell terms. Only periodic cells with
-     volume are checked. Unconstrained stress components are projected out.
+   .. tab-item:: Spatial rotation
 
-.. dropdown:: Magnetic augmentation
+      .. code-block:: yaml
 
-   ``dataset.filter.augmentation`` accepts a name or list; ``null`` and ``[]`` disable it.
-   Transformations act only on training samples and preserve cached graphs.
+         dataset:
+           augmentation:
+             rotate_vectors: [positions, forces]
+             rotate_matrices: [stress]
 
-   * ``spin_rotation`` applies a uniform global rotation to
-     ``initial_noncollinear_magmoms`` and ``noncollinear_magnetic_forces``.
-   * ``time_reversal`` randomly reverses both properties together.
+      Rotate vectors as :math:`R\mathbf{v}` and matrices as :math:`R A R^\top`.
+      Rotating ``positions`` also rotates the lattice. Include all labels
+      that change with the frame, such as ``forces``, ``stress`` or ``hessian``.
 
-   Rotations are global per structure, preserving exchange interactions. For a SOC
-   architecture trained on non-SOC data, spin rotation samples the independent spin
-   symmetry; standard e3nn also needs time reversal. The explicit non-SOC
-   architecture already enforces both symmetries. For zero-field SOC data, standard
-   e3nn uses time reversal; the complete time-reversal architecture needs neither
-   augmentation.
+   .. tab-item:: Spin transformations
+
+      .. code-block:: yaml
+
+         dataset:
+           augmentation:
+             rotate_vectors: [initial_noncollinear_magmoms, noncollinear_magnetic_forces]
+             flip_sign: [initial_noncollinear_magmoms, noncollinear_magnetic_forces]
+
+      In the :doc:`CrN example <../extensions/mtace>`, the spins rotate
+      independently of the lattice. Use this rotation only without spin-orbit
+      coupling. ``flip_sign`` reverses all listed fields together with 50% probability.
 
 .. _epoch-sampling:
 
 Epoch sampling
 --------------
 
-``global_batch`` counts structures across all devices. TACE shuffles the
-training draws once per epoch, then balances atoms and directed edges
-across ranks. Each rank can receive a different number of structures.
+Without gradient accumulation, each optimizer step uses one global batch
+across all GPUs. Choose how to size the batch:
 
-.. code-block:: yaml
+.. tab-set::
 
-   dataset:
-     train_dataloader: {global_batch: 512, shuffle: true, drop_last: true}
-     valid_dataloader: {global_batch: 64, shuffle: false, drop_last: false}
-     test_dataloader: {global_batch: 64, shuffle: false, drop_last: false}
+   .. tab-item:: By structure count
 
-``repeats`` multiplies training draws without copying graphs.
-Validation, test and statistics ignore repeats. With ``drop_last: false``
-(the default), 11 structures at batch size 5 give batches of 5, 5 and 1.
-No samples carry over to the next epoch.
+      Set ``global_batch`` to use 512 structures per full batch, regardless
+      of the number of GPUs.
 
-.. dropdown:: Batch by atom count or add a fixed number of examples per step
+      .. code-block:: yaml
 
-   Set ``global_batch: null`` and ``global_max_atoms: 52000`` to use an atom
-   budget. The next structure starts a new batch if it would exceed the
-   budget. A structure larger than the budget raises an error. Only the
-   last underfilled batch can be dropped. This does not limit edges or memory.
+         dataset:
+           train_dataloader:
+             global_batch: 512
 
-   With a structure count instead, add ``extra_per_batch: 2`` to a separate
-   source to draw two extra structures per global step. This source cycles
-   independently and needs at least two eligible structures. Do not combine
-   it with repeats or diatom files. The main pool determines epoch length.
+   .. tab-item:: By atom count
 
-.. dropdown:: Isolated atoms and diatoms
+      Set ``global_max_atoms`` to limit each batch to 52,000 atoms.
+      The number of structures varies with their sizes.
+
+      .. code-block:: yaml
+
+         dataset:
+           train_dataloader:
+             global_batch: null
+             global_max_atoms: 52000
+
+In both modes, TACE balances the workload across GPUs using atom and edge
+counts. GPUs may receive different numbers of structures to reduce idle
+time and peak memory use.
+
+.. dropdown:: Independent repeats for structures, isolated atoms and diatoms
 
    .. code-block:: yaml
 
       dataset:
-        isolated_atoms: {PBE: 0.01}
+        isolated_atoms:
+          PBE: {repeats: 4}
+        sources:
+          default:
+            train: train.extxyz
+            repeats: 2
+            diatoms: pairs.extxyz
+            diatoms_repeats: 3
 
-   Supply isolated-atom energies for the example's ``PBE`` head.
-   ``{repeats: 640}`` draws each element 640 times per epoch, independently
-   of source repeats. A plain integer counts element sets. A fraction like
-   ``0.01`` targets 1% of the original structures, rounded to a whole set
-   or a partial set for small targets. Integer and fractional pools are
-   shared in proportion to source sizes before applying source repeats.
+   Each epoch draws every retained training structure twice, each isolated
+   element four times and each pair three times.
 
-   Each atom uses its reference energy and zero forces in a 20 Å box.
-   The box is periodic with zero stress only when the first graph in each
-   training source is fully periodic. Otherwise stress is absent.
+.. dropdown:: Extra structures per batch
 
-   Validation evaluates every enabled element once. The separate
-   ``val/PBE.isolated/energy_mae`` and RMSE do not affect validation totals,
-   loss or model selection.
+   Use ``extra_global_batch`` on a separate source for rare or expensive
+   labels such as Hessians.
 
-   Set ``diatoms: pairs.xyz`` on a training source. ``diatoms_repeats`` multiplies
-   its pair count before source repeats. Both reference pools bypass filtering,
-   test and statistics. Dimers in ordinary files follow the usual filters.
+   .. code-block:: yaml
+
+      dataset:
+        train_dataloader:
+          global_batch: 512
+        sources:
+          default:
+            train: train.extxyz
+          phonons:
+            train: phonons.extxyz
+            extra_global_batch: 6
+
+   Across all GPUs, TACE processes 512 regular structures and 6 from
+   ``phonons`` in two passes. Both contribute to one update, with each loss
+   normalized as if all 518 structures were processed together.
+   The extra source cycles without changing the epoch length. Use a fixed
+   ``global_batch`` and omit ``repeats`` and ``diatoms`` on the extra source.
 
 .. dropdown:: Dataset settings in the training example
 

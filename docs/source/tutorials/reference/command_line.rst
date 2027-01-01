@@ -52,8 +52,8 @@ Evaluate a dataset
    tace-eval -m TACE-OAM-L -i structures.xyz -o predictions.xyz
 
 By default, ``tace-eval`` distributes independent structures across visible
-CUDA GPUs, or uses the CPU when none are available. Each GPU processes
-up to ``-b`` structures per batch. Predictions retain input order and
+CUDA GPUs, or uses the CPU when none are available. ``-b`` or ``--global_batch``
+sets the total batch size across devices. Predictions retain input order and
 ``--test 1`` combines errors over all valid labels. To select one device,
 pass ``--device cuda:0`` or ``--device cpu``. A single structure stays on
 one device; see :ref:`lammps-multiple-gpus` for domain decomposition.

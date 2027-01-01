@@ -17,7 +17,11 @@ from torchmetrics import MeanMetric
 from tace.dataset.sources import fidelity_names, source_fidelities
 from tace.models.hessian import check_finite_difference
 from tace.training.finetune import apply_finetune
-from tace.training.loss.common import prepare_tensor_loss_counts
+from tace.training.loss.common import (
+    parameter_loss,
+    prepare_tensor_loss_counts,
+    shared_loss_counts,
+)
 from tace.training.loss.normal import evaluate_hessian
 from tace.training.loss.uncertainty import UncertaintyLoss
 from tace.training.metrics import SourceMetrics
@@ -114,7 +118,7 @@ class LightningWrapperModel(L.LightningModule):
             data["hvp_delta"] = self.hvp_delta
         return data
 
-    def _process_batch(self, batch, stage="train"):
+    def _process_batch(self, batch, stage="train", *, accumulate=False):
         if self.training and hasattr(self.model, "forward_loss"):
             return self.model.forward_loss(batch, self.loss_fn)
         batch = self.prediction_inputs(batch, stage)
@@ -134,14 +138,47 @@ class LightningWrapperModel(L.LightningModule):
         super().backward(loss, *args, **kwargs)
 
     def transfer_batch_to_device(self, batch, device, dataloader_idx):
-        if self.evaluate_hessian and isinstance(batch, list):
-            # Stage only one Hessian microbatch at a time.
+        if isinstance(batch, list):
+            # Stage only one training or Hessian evaluation batch at a time.
             return batch
         return super().transfer_batch_to_device(batch, device, dataloader_idx)
 
+    def split_training_loss(self, batches):
+        """Run two independently balanced passes with one global objective."""
+        counts = shared_loss_counts(batches, self.loss_fn.count_properties, self.device)
+        batch_size = int(counts.pop("_loss_batch_size"))
+
+        def evaluate(batch, *, accumulate):
+            label = {
+                k: v.to(self.device, non_blocking=True) if torch.is_tensor(v) else v
+                for k, v in batch.items()
+            }
+            label.update(counts)
+            if isinstance(self.loss_fn, UncertaintyLoss):
+                # Apply the regularizer once for all terms valid across either pass.
+                label["_loss_regularizer"] = counts["_loss_world_size"].new_full(
+                    (), int(not accumulate)
+                )
+            output, loss = self._process_batch(label, accumulate=accumulate)
+            with torch.no_grad():
+                self.train_metrics.update(output, label)
+            return loss
+
+        main, extra = batches
+        loss = evaluate(main, accumulate=False)
+        if self.automatic_optimization:
+            # Only the outer backward touches .grad, DDP and the optimizer.
+            precision = getattr(self._trainer, "precision_plugin", None)
+            loss = parameter_loss(
+                loss, self.parameters(), getattr(precision, "scaler", None)
+            )
+        return loss + evaluate(extra, accumulate=True), batch_size
+
     def _shared_step(self, batch, prefix):
         meter = getattr(self, f"{prefix}_metrics")
-        if prefix != "train" and isinstance(batch, list) and self.evaluate_hessian:
+        if prefix == "train" and isinstance(batch, list):
+            loss, batch_size = self.split_training_loss(batch)
+        elif prefix != "train" and isinstance(batch, list) and self.evaluate_hessian:
             loss, batch_size = evaluate_hessian(self.model, batch, self.loss_fn, meter)
         else:
             if prefix != "train" and self.sync_dist and "source_idx" in batch:

@@ -649,6 +649,8 @@ def test_split_joint_batch_preserves_loss_and_gradients(monkeypatch):
     actual = CapturedTraining.run_batch(Step(), data, cutoff=6.0)
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(weight.grad, expected_grad)
+    CapturedTraining.run_batch(Step(), data, cutoff=6.0, accumulate=True)
+    torch.testing.assert_close(weight.grad, 2 * expected_grad)
 
 
 def test_padding_with_zero_cell_preserves_force_loss_gradients(

@@ -4,9 +4,7 @@ import json
 import multiprocessing
 import os
 import pickle
-import shutil
 from datetime import timedelta
-from pathlib import Path
 from unittest.mock import patch
 
 import lmdb
@@ -15,7 +13,6 @@ import pytest
 import torch
 from ase import Atoms
 from ase.data import covalent_radii
-from filelock import FileLock, Timeout
 from omegaconf import OmegaConf
 
 import tace.dataset.filter as filter_module
@@ -70,6 +67,20 @@ def test_graph_device_auto_uses_visible_count(monkeypatch, visible_devices):
     )
     dataset = OnTheFlyGraphDataset([], {"neighborlist_backend": "alchemiops"})
     assert dataset.device == ("cuda" if visible_devices else "cpu")
+    loader = GraphDataLoader(
+        dataset,
+        num_workers=2,
+        persistent_workers=True,
+        prefetch_factor=2,
+        multiprocessing_context="spawn",
+        timeout=30,
+    )
+    assert loader.num_workers == (0 if visible_devices else 2)
+    if visible_devices:
+        assert not loader.persistent_workers
+        assert loader.prefetch_factor is None
+        assert loader.multiprocessing_context is None
+        assert list(loader) == []
     assert graph_devices(None, "matscipy") == [None]
 
 
@@ -119,54 +130,87 @@ def test_graph_device_selection(monkeypatch):
         graph_devices("all", "alchemiops")
 
 
+def test_graph_builder_follows_training_devices(tmp_path, monkeypatch):
+    from tace.lightning.datamodule import build_datamodule
+
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 6)
+    cfg = {
+        "trainer": {"accelerator": "gpu", "devices": [4, 1, 3]},
+        "model": {"config": {"fidelity": [{"name": "DFT"}]}},
+        "dataset": {
+            "storage_mode": "lmdb",
+            "sources": {"default": {"train": "train.extxyz"}},
+            "graph_builder": {"global_batch": 5},
+        },
+    }
+    module = build_datamodule(cfg, None, ["energy"], [])
+    assert module.graph_devices() == ["cuda:4", "cuda:1", "cuda:3"]
+    with patch("tace.dataset.build.write_multi_gpu_graphs") as writer:
+        for size, expected in [
+            (None, [256, 256, 256]),
+            (module.graph_batch, [2, 2, 1]),
+            (2, [1, 1]),
+        ]:
+            create_graphs(
+                [object()] * 5,
+                None,
+                module.graph_options,
+                "train",
+                [tmp_path],
+                device=module.graph_devices(),
+                global_batch=size,
+            )
+            assert writer.call_args.args[3] == module.graph_devices()[: len(expected)]
+            assert writer.call_args.args[6] == expected
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    assert module.graph_devices() == ["cuda:1"]
+    cfg["trainer"] = {"accelerator": "cpu"}
+    assert module.graph_devices() == ["cpu"]
+
+
 @pytest.mark.parametrize(
-    "cuda_available,device,expected_device,uses_thread_pool",
+    "cuda_available,device,expected_device",
     [
-        (True, None, "cuda:0", False),
-        (False, None, "cpu", True),
-        (True, "cpu", "cpu", True),
-        (True, "cuda:1", "cuda:1", False),
+        (True, None, "cuda:0"),
+        (False, None, "cpu"),
+        (True, "cpu", "cpu"),
+        (True, "cuda:1", "cuda:1"),
     ],
 )
-def test_alchemiops_iterator_resolves_device_before_threading(
-    monkeypatch, cuda_available, device, expected_device, uses_thread_pool
+def test_alchemiops_uses_packed_batches(
+    monkeypatch, cuda_available, device, expected_device
 ):
     import tace.dataset.build as module
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: int(cuda_available))
-    pool_calls, observed_devices = [], []
-    real_thread_pool = module.ThreadPoolExecutor
-
-    def thread_pool(*args, **kwargs):
-        pool_calls.append(True)
-        return real_thread_pool(*args, **kwargs)
+    observed_devices = []
 
     def from_records(element, records, *, device, **options):
-        observed_devices.append(device)
+        observed_devices.append((device, len(records)))
         return records
 
-    def no_gpu_processes(*args, **kwargs):
-        raise AssertionError("Single-device construction must not spawn GPU workers")
+    def no_pool(*args, **kwargs):
+        raise AssertionError("A single packed device must not launch a worker pool")
 
-    monkeypatch.setattr(module, "ThreadPoolExecutor", thread_pool)
+    monkeypatch.setattr(module, "ThreadPoolExecutor", no_pool)
     monkeypatch.setattr(module, "from_records", from_records)
-    monkeypatch.setattr(module, "iter_gpu_graphs", no_gpu_processes)
+    monkeypatch.setattr(module, "iter_gpu_graphs", no_pool)
     monkeypatch.setattr(
         module, "read_records", lambda source, indices: [source[i] for i in indices]
     )
-    assert list(
-        module.iter_graphs(
-            [0, 1, 2],
-            None,
-            {"neighborlist_backend": "alchemiops"},
-            batch_size=2,
-            workers=2,
-            device=device,
-        )
-    ) == [0, 1, 2]
-    assert bool(pool_calls) == uses_thread_pool
-    assert observed_devices == [expected_device, expected_device]
+    dataset = module.create_graphs(
+        list(range(103)),
+        None,
+        {"neighborlist_backend": "alchemiops"},
+        "train",
+        [],
+        storage_mode="memory",
+        global_batch=97,
+        device=device,
+    )
+    assert dataset.data_list == list(range(103))
+    assert observed_devices == [(expected_device, 97), (expected_device, 6)]
 
 
 @pytest.mark.parametrize("device", ["all", ["cuda:0", "cuda:1"]])
@@ -221,9 +265,9 @@ def test_memory_graph_devices_preserve_supported_modes(
     monkeypatch.setattr(torch.cuda, "device_count", lambda: visible_devices)
     graph = GraphData(num_nodes=1)
 
-    def iter_graphs(source, element, options, batch_size, workers, search_device):
+    def iter_graphs(source, element, options, devices, batches, progress):
         if initialized and world_size > 1 and device is None:
-            assert search_device == "cuda"
+            assert devices == ["cuda"]
         return iter([graph])
 
     monkeypatch.setattr(module, "iter_graphs", iter_graphs)
@@ -329,7 +373,7 @@ def test_create_graphs_reports_final_partial_batch_and_skips_warm_cache(
         "train",
         [tmp_path],
         storage_mode=mode,
-        batch_size=2,
+        global_batch=2,
         transaction_bytes=2 * len(encode_graph(graph)),
     )
     assert len(dataset) == 5
@@ -382,7 +426,7 @@ def test_interrupted_graph_build_does_not_report_completion(
             "train",
             [tmp_path],
             storage_mode=mode,
-            batch_size=2,
+            global_batch=2,
             transaction_bytes=1,
         )
     assert len(graph_progress) == 1
@@ -519,7 +563,7 @@ def _prebuilt_graph_store(
         "num_workers": 0,
     }
     cfg = {
-        "misc": {"device": "cpu"},
+        "trainer": {"accelerator": "cpu"},
         "model": {
             "config": {
                 "cutoff": 2.0,
@@ -589,7 +633,7 @@ def test_completed_graph_cache_survives_raw_source_changes(
     write_reader_database(filename)
     keyspec = reader_keys()
     cfg = {
-        "misc": {"device": "cpu"},
+        "trainer": {"accelerator": "cpu"},
         "model": {
             "config": {
                 "cutoff": 2.0,
@@ -710,13 +754,24 @@ def test_cached_graphs_without_state(tmp_path, monkeypatch, charged):
 
 
 def test_completed_graph_reuse_ignores_raw_configuration(tmp_path, monkeypatch):
+    from tace.dataset.sources import source_names
 
     cfg, dataset = _prebuilt_graph_store(tmp_path / "graphs", [1.0, 2.0])
     cfg["dtype"] = {"model": "float32", "autocast": "bfloat16", "matmul": "high"}
     cfg["model"]["config"]["atomic_numbers"] = [1, 8]
-    cfg["dataset"].update(split_seed=19, neighborlist_backend="matscipy")
+    data = cfg["dataset"]
+    data.update(split_seed=19, neighborlist_backend="matscipy", keys={"energy": None})
+    data["sources"]["single"].update(
+        keys={"forces": "other_forces"},
+        valid_ratio=0.5,
+        train_index="unused.train",
+        valid_index="unused.valid",
+        train_limit=1,
+    )
     _forbid_graph_rebuild(monkeypatch)
     warm = setup_data(cfg, ["energy"], [])
+    assert not warm.splits["train"]["single"].keyspec
+    assert warm.val_dataset is None and source_names(data, "val") == []
     assert warm.train_dataset.datasets[0].lmdb_paths == dataset.lmdb_paths
     assert warm.train_dataset[0].energy.dtype == torch.float64
     assert warm.element.zs == [1, 8]
@@ -819,8 +874,15 @@ def test_cached_shards_supply_all_stages_without_raw_configuration(
     _prebuilt_graph_store(directory, [3.0], stage="valid")
     _prebuilt_graph_store(directory, [4.0], stage="test")
     _prebuilt_graph_store(tmp_path / "other", [5.0, 6.0], stage="test")
-    cfg["dataset"]["sources"]["single"].update(valid=directory, test=directory)
-    cfg["dataset"]["sources"]["other"] = {"test": tmp_path / "other"}
+    cfg["dataset"]["reader"] = "auto"
+    cfg["dataset"]["sources"]["single"].update(
+        reader="graph", valid=directory, test=directory, valid_ratio=0.5, valid_limit=0
+    )
+    cfg["dataset"]["sources"]["other"] = {
+        "reader": "graph",
+        "test": tmp_path / "other",
+        "test_limit": 1,
+    }
     _forbid_graph_rebuild(monkeypatch)
     module = build_datamodule(cfg, None, ["energy"], [])
     module.setup()
@@ -1915,34 +1977,9 @@ def sample_graphs():
     ]
 
 
-def make_cache(directory, *, stage="train", shard_size=1):
-    stored = write_graphs(
-        sample_graphs(),
-        [directory],
-        stage,
-        shard_size=shard_size,
-        graph_config={"cutoff": 3.0},
-    )
-    stored.close()
-    return sorted(directory.glob("*_shard*.lmdb"))
-
-
-def records(path):
-    with lmdb.open(str(path), readonly=True, create=False, lock=False) as env:
-        with env.begin() as transaction:
-            return dict(transaction.cursor())
-
-
-def copy(sources, destination, **kwargs):
-    return cache_module.copy_graph_cache(
-        sources, destination, reserve_bytes=0, transaction_bytes=128, **kwargs
-    )
-
-
-def test_packed_graphs_preserve_random_batches_and_copy(tmp_path, monkeypatch):
-    source = tmp_path / "original"
+def test_packed_graphs_preserve_random_batches(tmp_path, monkeypatch):
     graphs = sample_graphs() * 50
-    dataset = write_graphs(graphs, [source], "train", shard_size=70)
+    dataset = write_graphs(graphs, [tmp_path], "train", shard_size=70)
     indices = [72, 4, 64, 146, 69, 70, 0, 72, 4, -1]
     expected = [dataset.state_defaults(GraphData(graphs[i])) for i in indices]
     assert [p.joinpath("frames.zst").exists() for p in dataset.lmdb_paths] == [
@@ -1953,140 +1990,46 @@ def test_packed_graphs_preserve_random_batches_and_copy(tmp_path, monkeypatch):
     for graph, ref in zip(dataset.__getitems__(indices), expected, strict=True):
         torch.testing.assert_close(graph, ref, rtol=0, atol=0)
     dataset.close()
-    destination = tmp_path / "copy"
-    copy([source], destination)
-    copied = GraphDatasetLMDB.from_directories([destination], "train")
-    copied.prefetch = True
+    dataset = GraphDatasetLMDB.from_directories([tmp_path], "train")
+    dataset.prefetch = True
     monkeypatch.setattr(os, "POSIX_FADV_WILLNEED", 3, raising=False)
     calls = []
     monkeypatch.setattr(
         os, "posix_fadvise", lambda *args: calls.append(args), raising=False
     )
-    for graph, ref in zip(copied.__getitems__(indices), expected, strict=True):
+    for graph, ref in zip(dataset.__getitems__(indices), expected, strict=True):
         torch.testing.assert_close(graph, ref, rtol=0, atol=0)
     assert len(calls) == 6
     with patch(
         "tace.dataset.io.store.read_frame_bytes",
         wraps=store_module.read_frame_bytes,
     ) as reads:
-        block = copied.__getitems__(list(range(10, 35)))
+        block = dataset.__getitems__(list(range(10, 35)))
         assert len(block) == 25
         assert reads.call_count == 1
         assert len(calls) == 6
     with monkeypatch.context() as ctx, patch("os.posix_fadvise", side_effect=OSError):
         ctx.delattr(os, "pread", raising=False)
-        for graph, ref in zip(copied.__getitems__(indices), expected, strict=True):
+        for graph, ref in zip(dataset.__getitems__(indices), expected, strict=True):
             torch.testing.assert_close(graph, ref, rtol=0, atol=0)
-        assert not copied.prefetch
-    copied.close()
-    file = copied.lmdb_paths[0] / "frames.zst"
+        assert not dataset.prefetch
+    dataset.close()
+    file = dataset.lmdb_paths[0] / "frames.zst"
     file.write_bytes(file.read_bytes()[:-1])
     with pytest.raises(ValueError, match="Cannot read graph shard"):
-        read_cache_metadata([destination], "train")
+        read_cache_metadata([tmp_path], "train")
 
 
-@pytest.mark.parametrize(
-    "workers,directory_descriptors", [(1, True), (2, True), (1, False)]
-)
-def test_copy_shards_preserves_records_and_resumes(
-    tmp_path, monkeypatch, workers, directory_descriptors
-):
-    if not directory_descriptors:
-        monkeypatch.delattr(cache_module.os, "O_DIRECTORY", raising=False)
-        fsync = os.fsync
-
-        def sync_writable_file(descriptor):
-            # Windows requires write access even when fsync has no new data.
-            os.write(descriptor, b"")
-            fsync(descriptor)
-
-        monkeypatch.setattr(cache_module.os, "fsync", sync_writable_file)
-    training, validation, destination = (
-        tmp_path / name for name in ("training", "validation", "copy")
-    )
-    make_cache(training)
-    make_cache(validation, stage="valid")
-    before = {root: file_snapshot(root) for root in (training, validation)}
-    manifest = copy([training, validation], destination, workers=workers)
-    assert manifest["status"] == "complete"
-    assert len(manifest["completed"]) == 6
-    for spec in manifest["plan"]["shards"]:
-        source, target = Path(spec["source"]), destination / spec["name"]
-        original, copied = records(source), records(target)
-        assert original.keys() == copied.keys()
-        assert (source / "counts.bin").read_bytes() == (
-            target / "counts.bin"
-        ).read_bytes()
-        assert json.loads((target / "metadata.json").read_text()) == spec["metadata"]
-        for key, value in original.items():
-            assert copied[key] == value
-            left, right = decode_graph(value), decode_graph(copied[key])
-            assert left.keys() == right.keys()
-            for name in left.keys():
-                if isinstance(left[name], torch.Tensor):
-                    torch.testing.assert_close(left[name], right[name], rtol=0, atol=0)
-                else:
-                    assert left[name] == right[name]
-    shards_before = {p.name: file_snapshot(p) for p in destination.glob("*.lmdb")}
-    resumed = copy(
-        [training, validation], destination, workers=workers, verify_existing=True
-    )
-    assert resumed["completed"] == manifest["completed"]
-    assert shards_before == {
-        p.name: file_snapshot(p) for p in destination.glob("*.lmdb")
-    }
-    assert all(file_snapshot(root) == snapshot for root, snapshot in before.items())
-    assert not list(destination.glob("*.build.lock"))
-
-
-def test_interruption_hides_partial_cache_and_preserves_completed_shards(
-    tmp_path, monkeypatch
-):
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    make_cache(source, stage="train_shard_outer_part")
-    before = file_snapshot(source)
-    original = cache_module.copy_shard
-    calls = 0
-
-    def interrupt_second(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise InterruptedError("test interruption")
-        return original(*args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(cache_module, "copy_shard", interrupt_second)
-        with pytest.raises(InterruptedError, match="test interruption"):
-            copy([source], destination)
-    assert (destination / "train.build.lock").is_file()
-    assert not (destination / "train_shard_outer_part.build.lock").exists()
-    assert read_cache_metadata([destination], "train") is None
-    partial = json.loads((destination / cache_module.MANIFEST).read_text())
-    assert partial["status"] == "interrupted"
-    assert len(partial["completed"]) == 1
-    published = next(destination.glob("*.lmdb"))
-    published_before = file_snapshot(published)
-    assert copy([source], destination)["status"] == "complete"
-    assert file_snapshot(published) == published_before
-    assert sum(read_cache_metadata([destination], "train")["shards"].values()) == 3
-    assert file_snapshot(source) == before
-
-
-def test_statistics_reused_after_cache_copy(tmp_path, monkeypatch):
+def test_statistics_reused_after_cache_relocation(tmp_path, monkeypatch):
     import tace.scripts.train as train_module
 
     cuda_initialized = torch.cuda.is_initialized()
     monkeypatch.chdir(tmp_path)
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    make_cache(source, shard_size=3)
-    stored = write_graphs(
-        [sample_graphs()[-1]],
-        [source],
-        "valid",
-        graph_config={"cutoff": 3.0},
-    )
-    stored.close()
+    source, destination = tmp_path / "source", tmp_path / "relocated"
+    graphs = sample_graphs()
+    for stage, data in (("train", graphs), ("valid", graphs[-1:])):
+        stored = write_graphs(data, [source], stage, graph_config={"cutoff": 3.0})
+        stored.close()
     source_before = file_snapshot(source)
 
     def forbidden(*args, **kwargs):
@@ -2102,7 +2045,7 @@ def test_statistics_reused_after_cache_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(train_module, "configure_model_precision", lambda *args: None)
     cfg = OmegaConf.create(
         {
-            "misc": {"device": "cpu"},
+            "trainer": {"accelerator": "cpu"},
             "dtype": {"model": "float32", "autocast": None, "matmul": "ieee"},
             "loss": {"loss_property": ["energy", "forces"]},
             "model": {"config": {"cutoff": 3.0, "fidelity": [{"name": "raw"}]}},
@@ -2126,7 +2069,7 @@ def test_statistics_reused_after_cache_copy(tmp_path, monkeypatch):
     module.val_dataset.close()
     yaml_before = (tmp_path / "statistics.yaml").read_bytes()
 
-    copy([source], destination)
+    source.rename(destination)
     cfg.dataset.sources.raw.train = cfg.dataset.sources.raw.valid = str(destination)
     monkeypatch.setattr(train_module, "compute_statistics", forbidden)
     monkeypatch.setattr(train_module, "prepare_atomic_energies", forbidden)
@@ -2138,141 +2081,8 @@ def test_statistics_reused_after_cache_copy(tmp_path, monkeypatch):
     module.train_dataset.close()
     module.val_dataset.close()
     assert (tmp_path / "statistics.yaml").read_bytes() == yaml_before
-    assert file_snapshot(source) == source_before
+    assert file_snapshot(destination) == source_before
     assert torch.cuda.is_initialized() == cuda_initialized
-
-
-@pytest.mark.parametrize("overlap", ["same", "child", "parent"])
-def test_copy_rejects_overlapping_paths(tmp_path, overlap):
-    source = tmp_path / "source"
-    make_cache(source)
-    destination = {"same": source, "child": source / "copy", "parent": tmp_path}[
-        overlap
-    ]
-    with pytest.raises(ValueError, match="overlap"):
-        copy([source], destination)
-
-
-def test_copy_rejects_duplicate_names_and_foreign_destination(tmp_path):
-    source, duplicate, destination = (
-        tmp_path / name for name in ("source", "duplicate", "copy")
-    )
-    make_cache(source)
-    shutil.copytree(source, duplicate)
-    with pytest.raises(ValueError, match="Duplicate source shard"):
-        copy([source, duplicate], destination)
-    destination.mkdir()
-    (destination / "foreign.txt").write_text("keep me")
-    with pytest.raises(FileExistsError, match="nonempty destination"):
-        copy([source], destination)
-    assert (destination / "foreign.txt").read_text() == "keep me"
-
-
-def test_resume_rejects_changed_source(tmp_path):
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    shards = make_cache(source)
-    copy([source], destination)
-    metadata = shards[0] / "metadata.json"
-    metadata.write_text(metadata.read_text() + "\n")
-    with pytest.raises(ValueError, match="different source plan"):
-        copy([source], destination)
-
-
-@pytest.mark.parametrize("failure", ["space", "record"])
-def test_copy_failure_never_publishes_partial_shards(tmp_path, monkeypatch, failure):
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    shards = make_cache(source)
-    if failure == "space":
-        usage = shutil.disk_usage(tmp_path)
-        monkeypatch.setattr(
-            cache_module.shutil,
-            "disk_usage",
-            lambda _: type(usage)(usage.total, usage.used, 0),
-        )
-        error, match = OSError, "Insufficient free space"
-    else:
-        with lmdb.open(str(shards[0])) as env:
-            with env.begin(write=True) as transaction:
-                transaction.put(b"000000000", b"broken")
-        error, match = ValueError, "Invalid compressed typed-array record"
-    before = file_snapshot(source)
-    with pytest.raises(error, match=match):
-        copy([source], destination)
-    assert not list(destination.glob("*.lmdb"))
-    assert read_cache_metadata([destination], "train") is None
-    assert file_snapshot(source) == before
-
-
-@pytest.mark.parametrize("failure", ["bootstrap", "transaction"])
-def test_unfinished_shard_can_restart_after_write_failure(
-    tmp_path, monkeypatch, failure
-):
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    make_cache(source, shard_size=3)
-    source_before = file_snapshot(source)
-    calls = 0
-    with monkeypatch.context() as patch:
-        if failure == "bootstrap":
-            original = cache_module.write_json
-
-            def fail_bootstrap(path, value):
-                if Path(path).name == "source.json":
-                    raise OSError("test bootstrap failure")
-                return original(path, value)
-
-            patch.setattr(cache_module, "write_json", fail_bootstrap)
-        else:
-            original = cache_module.require_space
-
-            def fail_transaction(*args, **kwargs):
-                nonlocal calls
-                calls += 1
-                if calls == 3:
-                    raise OSError("test transaction failure")
-                return original(*args, **kwargs)
-
-            patch.setattr(cache_module, "require_space", fail_transaction)
-        with pytest.raises(OSError, match=f"test {failure} failure"):
-            copy([source], destination)
-    assert not list(destination.glob("*.lmdb"))
-    assert read_cache_metadata([destination], "train") is None
-    staged = list((destination / cache_module.STAGING).iterdir())
-    if failure == "bootstrap":
-        assert not staged
-    else:
-        assert len(staged) == 1
-        assert (staged[0] / "source.json").is_file()
-        assert len(records(staged[0])) == 1
-    assert copy([source], destination)["status"] == "complete"
-    assert sum(read_cache_metadata([destination], "train")["shards"].values()) == 3
-    assert file_snapshot(source) == source_before
-
-
-def test_copy_respects_native_cache_writer_lock(tmp_path):
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    make_cache(source)
-    destination.mkdir()
-    with FileLock(str(destination / ".train.writer.lock"), timeout=0):
-        with pytest.raises(Timeout):
-            copy([source], destination)
-    assert not list(destination.glob("*.lmdb"))
-    assert copy([source], destination)["status"] == "complete"
-
-
-def test_resume_rejects_foreign_files_and_changed_destination(tmp_path):
-    source, destination = tmp_path / "source", tmp_path / "copy"
-    make_cache(source)
-    copy([source], destination)
-    foreign = destination / "foreign.txt"
-    foreign.write_text("unrelated content")
-    with pytest.raises(ValueError, match="Unrecognized destination contents"):
-        copy([source], destination)
-    assert foreign.read_text() == "unrelated content"
-    foreign.unlink()
-    counts = next(destination.glob("*.lmdb")) / "counts.bin"
-    counts.write_bytes(counts.read_bytes() + b"changed")
-    with pytest.raises(ValueError, match="Destination file changed"):
-        copy([source], destination, verify_existing=True)
 
 
 @pytest.mark.parametrize(

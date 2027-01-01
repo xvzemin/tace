@@ -43,18 +43,14 @@ moments to this model in ASE.
 Bring your own spin data
 ------------------------
 
-* Supply ``initial_noncollinear_magmoms`` as one three-component vector per
-  atom. For collinear data use :math:`(0,0,m_i)` with the **signed** scalar.
-  Magnetic-force labels (the examples use ``noncollinear_magnetic_forces``)
-  have the same shape and convention
-  :math:`-\partial E/\partial\mathbf m_i`. If unavailable, remove their
-  loss and validation metrics together.
-* Set ``model.config.fidelity[].magnetic_scale`` per element and fidelity,
-  in magnetic-moment units. This is **not** the neighbor cutoff in Å.
-  The Fe recipe uses ``{26: 5.0}``. With ``null``, the estimate from training
-  statistics is :math:`1.2\max_i\lVert\mathbf m_i\rVert+0.1` for that
-  element. Check that your intended moment range lies strictly below it:
-  the magnetic radial coordinate saturates at the cutoff.
+* Give each atom a vector ``initial_noncollinear_magmoms``. For collinear
+  data, use :math:`(0,0,m_i)` with the signed moment. Magnetic forces
+  :math:`-\partial E/\partial\mathbf m_i` have the same shape.
+* Set ``model.config.fidelity[].magnetic_scale`` above the largest moment
+  for each element, e.g. ``{26: 5.0}`` for Fe. Use ``null`` to estimate it
+  from the training set.
+* Choose :ref:`spin transformations <training-augmentation>` that preserve
+  the symmetries of your reference data.
 
 See :ref:`magnetic-symmetries` for the symmetry choices and :ref:`dataset-downloads`
 for the original datasets.

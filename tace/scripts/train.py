@@ -27,7 +27,7 @@ from tace.lightning.datamodule import build_datamodule
 from tace.lightning.trainer import check_training_entry, train
 from tace.training.finetune import finetune, resolve_finetune
 from tace.utils.cfg import deep_convert, save_full_cfg, training_cli
-from tace.utils.env import set_env, set_global_seed
+from tace.utils.env import set_env, set_global_seed, training_devices
 from tace.utils.logger import set_logger
 from tace.utils.precision import (
     configure_model_precision,
@@ -63,13 +63,10 @@ def initialize(cfg):
             pass
     set_env(cfg)
     trainer = cfg.setdefault("trainer", {})
-    accelerator = trainer.get("accelerator", "auto")
-    cuda = accelerator in ("auto", "cuda", "gpu") and torch.cuda.is_available()
-    if accelerator == "auto" and not cuda:
+    if trainer.get("accelerator", "auto") == "auto" and training_devices(cfg) == [
+        "cpu"
+    ]:
         trainer["accelerator"] = "cpu"
-    if cfg["misc"].get("device", "auto") == "auto":
-        cfg["misc"]["device"] = "cuda" if cuda else "cpu"
-    logging.debug("Data preparation device: %s", cfg["misc"]["device"])
     set_global_seed(cfg)
     set_precision(cfg)
     config = cfg["model"]["config"]

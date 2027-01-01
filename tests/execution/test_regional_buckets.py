@@ -1656,6 +1656,10 @@ def test_ddp_bucket_requires_nccl_and_global_counts(monkeypatch, world_size):
     torch.testing.assert_close(
         loss(predict(actual), actual), obj(predict(raw), sourced)
     )
+    # The second pass contributes two additional stress labels to the denominator.
+    shared = dict(sourced, _valid_stress_count=sourced["_valid_stress_count"] + 2)
+    staged = pack_efs_training_batch(model, shared, 8, 16, max_graphs=4)
+    torch.testing.assert_close(loss(predict(staged), staged), obj(predict(raw), shared))
     assert calls == [(4,)]
     calls.clear()
     ef = NormalLoss(["energy", "forces"], ["mse_energy", "huber_forces"], [1.0, 1.0])

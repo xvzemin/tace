@@ -20,12 +20,13 @@ from ase.data import atomic_numbers
 from tqdm import tqdm
 
 from tace.dataset.dataloader import GraphDataLoader
-from tace.utils.env import is_rank_0
+from tace.utils.env import is_rank_0, training_devices
 
 from .catalog import isolated_atom_energies
 from .element import TorchElement
 from .io.store import GraphDatasetLMDB
 from .quantity import get_need_property
+from .sampler import device_batches
 
 
 def resolve_atomic_references(config):
@@ -103,28 +104,11 @@ def log_statistics_to_yaml(statistics) -> None:
 
 
 def statistics_devices(cfg, dataset):
-    """Select statistics devices, respecting the current DDP rank."""
-    device = torch.device(cfg.get("misc", {}).get("device", "cpu"))
-    if (
-        device.type == "cuda"
-        and device.index is None
-        and isinstance(dataset, GraphDatasetLMDB)
-        and not dataset.in_memory
-    ):
-        distributed = (
-            dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
-        ) or int(os.environ.get("WORLD_SIZE", "1")) > 1
-        if distributed:
-            local_rank = os.environ.get("LOCAL_RANK")
-            return [
-                str(torch.device("cuda", int(local_rank)))
-                if local_rank is not None
-                else str(device)
-            ]
-        return [f"cuda:{index}" for index in range(torch.cuda.device_count())] or [
-            str(device)
-        ]
-    return [str(device)]
+    """Only disk shards can be read by independent statistics processes."""
+    devices = training_devices(cfg)
+    if isinstance(dataset, GraphDatasetLMDB) and not dataset.in_memory:
+        return devices
+    return devices[:1]
 
 
 def prepare_atomic_energies(cfg, datamodule):
@@ -228,7 +212,6 @@ def compute_statistics(cfg, datamodule, element, atomic_energies, cached=()):
         element.zs,
         atomic_energies,
         target_property=datamodule.target_property,
-        device=cfg.get("misc", {}).get("device", "cpu"),
         num_fidelities=len(cfg["model"]["config"]["fidelity"]),
         fidelity_names=statistics_names(datamodule),
         devices=statistics_devices(cfg, dataloader.dataset),
@@ -1175,7 +1158,7 @@ def accumulate_statistics(dataloader, accumulator, progress=None):
     reporter = None
     if progress is None:
         logging.info(
-            "Computing dataset statistics on %s: %s graphs, batch_size=%s",
+            "Computing dataset statistics on %s: %s graphs, global_batch=%s",
             accumulator.device,
             total if total is not None else "unknown number of",
             getattr(dataloader, "batch_size", "custom"),
@@ -1220,7 +1203,6 @@ def statistics_worker(task, progress=None):
         task["paths"],
         shard_lengths=task["lengths"],
         fields=task["fields"],
-        cache_size=0,
         max_open_shards=task["max_open_shards"],
         readahead=True,
     )
@@ -1290,7 +1272,8 @@ def statistics_tasks(
         boundaries = np.searchsorted(dataset.indices, [0, *dataset._ends])
         starts = [0, *dataset._ends[:-1]]
         shards = [i for i in shards if boundaries[i + 1] > boundaries[i]]
-    devices = devices[: min(len(devices), len(shards), dataloader.batch_size)]
+    batches = device_batches(dataloader.batch_size, min(len(devices), len(shards)))
+    devices = devices[: len(batches)]
     partitions = [[] for _ in devices]
     loads = [0] * len(devices)
     metadata = dataset.metadata or {}
@@ -1319,7 +1302,6 @@ def statistics_tasks(
         # CUDA is initialized in this reader before its loader starts.
         loader_options["multiprocessing_context"] = "spawn"
     tasks = []
-    base, remainder = divmod(dataloader.batch_size, len(devices))
     for rank, (device, shards) in enumerate(zip(devices, partitions)):
         shards.sort()
         indices = None
@@ -1343,7 +1325,7 @@ def statistics_tasks(
                 "fields": dataset.fields,
                 "metadata": {"fields": metadata.get("fields", [])},
                 "max_open_shards": dataset.max_open_shards,
-                "loader": dict(loader_options, batch_size=base + (rank < remainder)),
+                "loader": dict(loader_options, batch_size=batches[rank]),
                 "atomic_numbers": atomic_numbers,
                 "atomic_energies": atomic_energies,
                 "target_property": target_property,
@@ -1462,7 +1444,7 @@ def statistics_from_loader(
         Number of computational fidelities.
     devices : sequence or None
         Reduction devices. Multiple devices require distinct CUDA devices and
-        a sequential LMDB loader; batch size is per device.
+        a sequential LMDB loader. The batch size is shared across devices.
     fidelity_names : sequence of str, optional
         Model heads in index order for a shared statistics file.
     cached : sequence of dict

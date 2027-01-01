@@ -25,16 +25,38 @@ from .quantity import KeySpecification
 from .sampler import validate_integer
 from .split import IndexedSource, split_indices
 
+RAW_SPLIT_OPTIONS = {
+    "valid_ratio",
+    "train_index",
+    "valid_index",
+    "train_limit",
+    "valid_limit",
+    "test_limit",
+    "diatoms_limit",
+}
+
+
+def configured_sources(data):
+    """Use the same explicit graph splits for loading and metric reporting."""
+    for name, source in data.get("sources", {}).items():
+        if source is None:
+            continue
+        reader = source.get("reader", data.get("reader", "auto"))
+        if not isinstance(reader, str) or (
+            reader != "graph" and reader not in READER_NAMES
+        ):
+            raise ValueError(f"Unknown dataset reader: {reader!r}")
+        if reader == "graph":
+            source = {k: source[k] for k in source if k not in RAW_SPLIT_OPTIONS}
+        yield name, source, reader
+
 
 def has_stage(source, stage):
-    return source is not None and (
-        source.get(stage) is not None
-        or (
-            stage == "valid"
-            and (
-                source.get("valid_ratio") is not None
-                or source.get("valid_index") is not None
-            )
+    return source.get(stage) is not None or (
+        stage == "valid"
+        and (
+            source.get("valid_ratio") is not None
+            or source.get("valid_index") is not None
         )
     )
 
@@ -51,7 +73,7 @@ def source_fidelities(data, stage, heads=()):
     """Map each source to its model head in graph source index order."""
     field = {"train": "train", "val": "valid", "test": "test"}[stage]
     sources = {}
-    for name, source in data.get("sources", {}).items():
+    for name, source, _ in configured_sources(data):
         if has_stage(source, field):
             head = source.get("fidelity", heads[0] if len(heads) == 1 else name)
             sources[name] = head
@@ -214,18 +236,17 @@ class SourceDataset(ConcatDataset):
 class SourceSplit:
     """A named split and its independent graph cache."""
 
-    def __init__(self, parent, name, source, stage, fidelity):
+    def __init__(self, parent, name, source, stage, fidelity, reader):
         data = parent.cfg["dataset"]
         self.name = name
         self.fidelity = fidelity
-        self.reader = source.get("reader", data.get("reader", "auto"))
-        if not isinstance(self.reader, str) or (
-            self.reader != "graph" and self.reader not in READER_NAMES
-        ):
-            raise ValueError(f"Unknown dataset reader: {self.reader!r}")
+        self.reader = reader
+        graph = reader == "graph"
+        if graph and parent.storage_mode != "lmdb":
+            raise ValueError("reader: graph requires storage_mode='lmdb'")
         preset = READERS.get(self.reader)
         defaults = preset.keys if preset else {}
-        keys = {**data.get("keys", {}), **source.get("keys", {})}
+        keys = {} if graph else {**data.get("keys", {}), **source.get("keys", {})}
         self.keyspec = KeySpecification({**defaults, **keys})
         self.stage = stage
         self.selection = {}
@@ -245,17 +266,6 @@ class SourceSplit:
         self.limit = source.get(f"{field}_limit")
         if self.limit is not None:
             self.limit = validate_integer(self.limit, f"{field}_limit", 1)
-        if self.reader == "graph":
-            if (
-                parent.storage_mode != "lmdb"
-                or self.selection
-                or self.limit
-                or self.keyspec
-            ):
-                raise ValueError(
-                    "reader: graph requires complete LMDB splits without raw field mappings"
-                )
-
         selection = {
             k: file_digest(value) if isinstance(value, Path) else value
             for k, value in self.selection.items()
@@ -278,16 +288,13 @@ class SourceSplit:
                 selection,
             ]
         )
-        self.shard_dirs = graph_cache_directories(parent.cfg, source)
-        self.directories = (
-            self.files
-            if self.reader == "graph"
-            else [path / name / self.identity for path in self.shard_dirs]
-        )
+        if graph:
+            self.shard_dirs = self.directories = self.files
+        else:
+            self.shard_dirs = graph_cache_directories(parent.cfg, source)
+            self.directories = [path / name / self.identity for path in self.shard_dirs]
 
     def read(self, parent):
-        data = parent.cfg["dataset"]
-        records = data.get("record_cache_dir", self.shard_dirs[0] / "records")
         dataset = read_all_files(
             self.files,
             parent.target_property,
@@ -295,7 +302,7 @@ class SourceSplit:
             parent.embedding_property,
             self.reader,
             fidelity_idx=self.fidelity,
-            record_cache_dir=records,
+            record_cache_dir=self.shard_dirs[0] / "records",
             stream=not self.selection and parent.storage_mode != "on_the_fly",
             limit=self.limit,
         )
@@ -325,38 +332,35 @@ def source_splits(parent):
     splits = {key: {} for key in ("train", "valid", "test", "diatoms")}
     options = (
         set(splits)
-        | {f"{stage}_limit" for stage in splits}
+        | RAW_SPLIT_OPTIONS
         | {
             "fidelity",
             "keys",
             "reader",
             "shard_dirs",
             "repeats",
-            "extra_per_batch",
+            "extra_global_batch",
             "loss_weights",
             "diatoms_repeats",
-            "valid_ratio",
-            "train_index",
-            "valid_index",
         }
     )
-    for name, source in data.get("sources", {}).items():
-        if source is None:
-            continue
+    for name, source, reader in configured_sources(data):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
             raise ValueError(f"Invalid source name: {name!r}")
         if unknown := source.keys() - options:
             raise ValueError(f"Unknown options for {name}: {sorted(unknown)}")
         validate_integer(source.get("repeats", 1), f"{name}.repeats", 1)
-        if "extra_per_batch" in source:
-            validate_integer(source["extra_per_batch"], f"{name}.extra_per_batch", 1)
+        if "extra_global_batch" in source:
+            validate_integer(
+                source["extra_global_batch"], f"{name}.extra_global_batch", 1
+            )
             if (
                 not has_stage(source, "train")
                 or source.get("repeats", 1) != 1
                 or source.get("diatoms")
             ):
                 raise ValueError(
-                    f"{name}.extra_per_batch requires train without repeats or diatoms"
+                    f"{name}.extra_global_batch requires train without repeats or diatoms"
                 )
         if "diatoms_repeats" in source and not source.get("diatoms"):
             raise ValueError(f"{name}.diatoms_repeats requires a separate diatoms file")
@@ -381,24 +385,15 @@ def source_splits(parent):
         if source.get("train") is None and any(
             source.get(k) is not None for k in ("diatoms", "valid_ratio", "valid_index")
         ):
-            raise ValueError(f"{name}: splitting or augmentation requires train")
+            raise ValueError(f"{name}: splitting or adding diatoms requires train")
         for stage, parts in splits.items():
             if has_stage(source, stage):
                 parts[name] = SourceSplit(
-                    parent, name, source, stage, heads.index(head)
+                    parent, name, source, stage, heads.index(head), reader
                 )
     if not splits["train"]:
         raise ValueError("At least one source must provide train data")
     return splits
-
-
-def apportion(weights, count):
-    """Allocate an integer count proportionally, preserving its exact sum."""
-    quotas = np.asarray(weights, dtype=np.float64) / sum(weights) * count
-    counts = np.floor(quotas).astype(np.int64)
-    order = np.argsort(counts - quotas, kind="stable")
-    counts[order[: count - counts.sum()]] += 1
-    return counts.tolist()
 
 
 def isolated_graphs(parent, fidelity, *, periodic):
@@ -464,11 +459,12 @@ def isolated_sources(parent):
 
 
 def training_sources(parent):
+    """Filter ordinary sources, then count each training pool independently."""
     data = parent.cfg["dataset"]
     splits = parent.splits["train"]
     settings = [data["sources"][name] for name in splits]
     original = parent.train_dataset.datasets
-    datasets, identities, weights, pools = [], [], [], []
+    datasets, identities, weights, counts = [], [], [], []
     extra = {}
     for split, cfg, raw in zip(splits.values(), settings, original, strict=True):
         part = parent.filter_training(raw)
@@ -477,10 +473,11 @@ def training_sources(parent):
             math.isfinite(w) and w >= 0 for w in factors.values()
         ):
             raise ValueError(f"Invalid {split.name}.loss_weights: {factors}")
-        pool = {len(datasets): len(part)}
-        if "extra_per_batch" in cfg:
-            extra[len(datasets)] = cfg["extra_per_batch"]
-            pool.clear()
+        if "extra_global_batch" in cfg:
+            extra[len(datasets)] = cfg["extra_global_batch"]
+            counts.append(0)
+        else:
+            counts.append(len(part) * cfg.get("repeats", 1))
         datasets.append(part)
         identities.append((split.name, split.identity))
         weights.append(factors)
@@ -500,57 +497,39 @@ def training_sources(parent):
                 "diatoms_repeats",
                 1,
             )
-            pool[len(datasets)] = len(pairs) * repeats
+            counts.append(len(pairs) * repeats)
             datasets.append(pairs)
             identities.append((split.name, spec.identity))
             weights.append(factors)
-        pools.append(pool)
 
-    counts = [0] * len(datasets)
     for name, (members, atoms) in parent.isolated_sources.items():
         repeats = data["isolated_atoms"][name]
-        index = len(datasets)
         datasets.append(atoms)
         identities.append((name, "isolated"))
         weights.append({})
         if isinstance(repeats, Mapping):
-            # A head-level repeat count is independent of its training sources.
-            counts.append(len(atoms) * repeats["repeats"])
-            continue
-
-        counts.append(0)
-        lengths = [
-            0 if "extra_per_batch" in settings[i] else len(original[i]) for i in members
-        ]
-        if not sum(lengths):
-            continue
-        if isinstance(repeats, float) and sum(lengths) * repeats < len(atoms):
-            copies = [n * repeats for n in lengths]
-        else:
-            if isinstance(repeats, float):
-                repeats = round(sum(lengths) * repeats / len(atoms))
-            copies = apportion(lengths, len(atoms) * repeats)
-        for i, n in zip(members, copies, strict=True):
-            if n:
-                pools[i][index] = n
-
-    quotas = []
-    for cfg, pool in zip(settings, pools, strict=True):
-        factor = cfg.get("repeats", 1)
-        quotas.append(0)
-        for index, n in pool.items():
-            draws = round(n * factor)
-            counts[index] += draws
-            quotas[-1] += draws
+            repeats = repeats["repeats"]
+        if isinstance(repeats, float):
+            # Fractions refer to the original split, before filtering or repeats.
+            size = sum(
+                len(original[i])
+                for i in members
+                if "extra_global_batch" not in settings[i]
+            )
+            draws = size * repeats
+            if draws < len(atoms):
+                counts.append(round(draws))
+                continue
+            repeats = round(draws / len(atoms))
+        counts.append(len(atoms) * repeats)
     if not sum(counts):
         raise ValueError("No training structures remain after filtering")
     names = source_names(data, "train")
     if extra:
         logging.info(
-            "Extra draws per global batch: %s", {names[i]: n for i, n in extra.items()}
+            "Training: extra_global_batch=%s", {names[i]: n for i, n in extra.items()}
         )
-    logging.info("Training draws per pass: %s", dict(zip(splits, quotas, strict=True)))
     logging.info("Full pass composition: %s", dict(zip(names, counts, strict=True)))
     dataset = SourceDataset(datasets, counts, identities, weights)
-    dataset.extra_per_batch = extra
+    dataset.extra_global_batch = extra
     return dataset

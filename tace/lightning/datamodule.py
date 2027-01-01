@@ -23,12 +23,10 @@ from tace.dataset.io.cache import (
     graph_cache_directories,
     read_cache_metadata,
 )
-from tace.dataset.io.store import (
-    GraphDatasetLMDB,
-)
+from tace.dataset.io.store import GraphDatasetLMDB
 from tace.dataset.neighbors import DEFAULT_NL_BACKEND
 from tace.dataset.quantity import STATE_FIELDS, get_need_property
-from tace.dataset.sampler import EpochSampler
+from tace.dataset.sampler import EpochSampler, validate_integer
 from tace.dataset.sources import (
     SourceDataset,
     isolated_sources,
@@ -37,6 +35,7 @@ from tace.dataset.sources import (
 )
 from tace.models.hessian import check_finite_difference
 from tace.training.loss.registry import hvp_options
+from tace.utils.env import training_devices
 
 
 class GraphDataModule(LightningDataModule):
@@ -79,15 +78,10 @@ class GraphDataModule(LightningDataModule):
         self.filter_options = filter_options(data.get("filter"))
         self.splits = source_splits(self)
         self.embedding_property = list(embedding_property)
-        self.augmentation = validate_augmentations(
-            (data.get("filter") or {}).get("augmentation")
-        )
-        self.cache_size = data.get("cache_size", 0)
-        self.build_options = dict(
-            batch_size=data.get("graph_batch_size", 256),
-            workers=data.get("graph_workers", 0),
-            device=data.get("graph_device"),
-        )
+        self.augmentation = validate_augmentations(data.get("augmentation"))
+        self.graph_batch = (data.get("graph_builder") or {}).get("global_batch")
+        if self.graph_batch is not None:
+            validate_integer(self.graph_batch, "graph_builder.global_batch", 1)
         model = cfg["model"]["config"]
         self.graph_options = dict(
             cutoff=float(model.get("cutoff", 6.0)),
@@ -99,16 +93,25 @@ class GraphDataModule(LightningDataModule):
         if self.storage_mode not in ("lmdb", "memory", "on_the_fly"):
             raise ValueError(f"Unknown storage_mode: {self.storage_mode!r}")
         logging.info(
-            "Graphs: backend=%s, storage=%s, cutoff=%g Å, build device=%s",
+            "Graphs: backend=%s, storage=%s, cutoff=%g Å, devices=%s",
             self.graph_options["neighborlist_backend"],
             self.storage_mode,
             self.graph_options["cutoff"],
-            self.build_options["device"] or "auto",
+            ", ".join(self.graph_devices()),
         )
         if self.storage_mode == "on_the_fly":
             logging.info(
                 "Online graph construction enabled; benchmark loader throughput before large-scale training."
             )
+
+    def graph_devices(self):
+        """Use the training devices for packed searches and CPU for CPU-only backends."""
+        if self.graph_options["neighborlist_backend"] != "alchemiops":
+            return ["cpu"]
+        if self.trainer is not None:
+            return [str(self.trainer.strategy.root_device)]
+        devices = training_devices(self.cfg)
+        return devices[:1] if self.storage_mode == "on_the_fly" else devices
 
     def cached_dataset(self, stage, directories=None, *, allow_missing_hessian=False):
         """Open canonical graph stores without reading their structure sources."""
@@ -152,10 +155,7 @@ class GraphDataModule(LightningDataModule):
         }
         fields.update(required)
         fields.update(optional)
-        dataset = GraphDatasetLMDB.from_metadata(
-            metadata, fields=fields, cache_size=self.cache_size
-        )
-        return dataset
+        return GraphDatasetLMDB.from_metadata(metadata, fields=fields)
 
     @property
     def shard_dirs(self):
@@ -201,6 +201,7 @@ class GraphDataModule(LightningDataModule):
                         raise FileNotFoundError(
                             f"No completed {stage} graph shards in {directories}"
                         )
+                    devices = self.graph_devices()
                     result = create_graphs(
                         split.read(self),
                         self.element,
@@ -208,10 +209,10 @@ class GraphDataModule(LightningDataModule):
                         stage,
                         directories,
                         storage_mode=self.storage_mode,
-                        cache_size=self.cache_size,
+                        global_batch=self.graph_batch,
+                        device=devices if len(devices) > 1 else devices[0],
                         graph_config=self.graph_config,
                         source_name=split.name,
-                        **self.build_options,
                     )
                     if self.storage_mode == "lmdb":
                         # Another job may have published while this one waited
@@ -259,6 +260,14 @@ class GraphDataModule(LightningDataModule):
             and self.splits["test"]
         ):
             self.test_dataset = self.dataset("test")
+        if self.storage_mode == "on_the_fly" and self.trainer is not None:
+            # A spawned rank may inherit the parent's pre-fit statistics reader.
+            device = self.graph_devices()[0]
+            for split in (self.train_dataset, self.val_dataset, self.test_dataset):
+                if split is not None:
+                    split.device = device
+                    for part in split.datasets:
+                        part.device = device
 
     def dataset_elements(self, dataset, split):
         """Check the unfiltered source against its head's element set."""
@@ -268,7 +277,7 @@ class GraphDataModule(LightningDataModule):
         elif isinstance(dataset, OnTheFlyGraphDataset):
             present = set()
             source = dataset.source
-            size = self.build_options["batch_size"]
+            size = 256
             for start in range(0, len(source), size):
                 indices = range(start, min(start + size, len(source)))
                 for record in read_records(source, indices):

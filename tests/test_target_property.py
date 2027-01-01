@@ -244,7 +244,9 @@ def test_auto_graph_device_preserves_cuda_errors(monkeypatch):
     monkeypatch.setattr(module, "from_records", cuda_failure)
     options = {"neighborlist_backend": "alchemiops"}
     with pytest.raises(RuntimeError, match="CUDA initialization failed"):
-        list(module.iter_graphs([object()], None, options, workers=2))
+        module.create_graphs(
+            [object()], None, options, "train", [], storage_mode="memory"
+        )
     with pytest.raises(RuntimeError, match="CUDA initialization failed"):
         module.OnTheFlyGraphDataset([object()], options)[0]
 
@@ -455,7 +457,7 @@ def test_multi_gpu_graph_batches(
         options,
         "train",
         directories,
-        batch_size=2,
+        global_batch=4,
         shard_size=shard_size,
         device=graph_device,
     )
@@ -2005,6 +2007,82 @@ def test_mixed_hessian_batches(device, k, delta):
     assert all(g is None or not g.any() for g in gradients)
 
 
+@pytest.mark.parametrize(
+    "k,delta,objective",
+    [(0, None, "NormalLoss"), (2, None, "UncertaintyLoss"), (1, 0.003, "NormalLoss")],
+)
+def test_extra_global_batch_matches_joint_gradients(device, k, delta, objective):
+    from tace.dataset.dataloader import build_graph_dataloader
+    from tace.dataset.sources import SourceDataset
+    from tace.lightning.model import LightningWrapperModel
+
+    torch.manual_seed(27)
+    properties = ["energy", "forces", "stress", "hessian"]
+    model = small_model(DTYPE, device, joint=True, mlp_norm="layer_norm")
+    model.reset_target_property(properties)
+    cfg = {
+        "model": {"config": {}},
+        "dataset": {"sources": {"main": {"train": "a"}, "extra": {"train": "b"}}},
+        "loss": {
+            "_target_": f"tace.training.loss.{objective}",
+            "loss_property": properties,
+            "loss_function_name": [
+                "mae_per_atom_energy",
+                "l2mae_forces",
+                "mae_voigt_stress",
+                "mse_hvp_hessian" if k else "mse_hessian",
+            ],
+            "loss_property_weights": [0.7, 1.0, 0.3, 2.0],
+            "loss_function_kwargs": [{}, {}, {}, {"k": k, "delta": delta} if k else {}],
+        },
+    }
+    module = LightningWrapperModel(cfg, model, properties, [], None).to(device).train()
+
+    def graph(n, extra):
+        sample = make_graph(n, labeled=extra, key="hessian")
+        sample.update(
+            lattice=torch.eye(3, dtype=DTYPE)[None] * 12,
+            pbc=torch.ones(1, 3, dtype=torch.bool),
+            energy=torch.tensor([0.0 if extra else -1.0], dtype=DTYPE),
+            energy_weight=torch.tensor([float(not extra)]),
+            forces=torch.zeros(n, 3, dtype=DTYPE),
+            forces_weight=torch.tensor([1.0 if extra else 0.5]),
+            stress=torch.zeros(1, 3, 3, dtype=DTYPE),
+            stress_weight=torch.tensor([float(extra or n == 2)]),
+        )
+        return sample
+
+    # PFT supplies zero F/S and Hessians, but no energy. Replay has no Hessians.
+    dataset = SourceDataset(
+        [[graph(2, False), graph(3, False)] * 256, [graph(3, True)] * 6], [512, 0]
+    )
+    dataset.extra_global_batch = {1: 6}
+    loader = build_graph_dataloader(
+        {"_target_": "tace.dataset.dataloader.GraphDataLoader", "global_batch": 512},
+        dataset,
+        training=True,
+        hvp_k=k,
+    )
+    assert len(loader) == 1
+    torch.manual_seed(11)
+    joint = collate_graphs(dataset[list(range(518))], hvp_k=k).to(device)
+    predictions, reference = module._process_batch(joint)
+    metrics = deepcopy(module.train_metrics)
+    metrics.update(predictions, joint)
+    params = tuple(p for p in module.parameters() if p.requires_grad)
+    gradients = torch.autograd.grad(reference, params, allow_unused=True)
+
+    torch.manual_seed(11)
+    batches = next(iter(loader))
+    assert [b.num_graphs for b in batches] == [512, 6]
+    actual, size = module.split_training_loss(batches)
+    assert size == 518
+    torch.testing.assert_close(actual, reference)
+    torch.testing.assert_close(module.train_metrics.compute(), metrics.compute())
+    actual.backward()
+    torch.testing.assert_close(tuple(p.grad for p in params), gradients)
+
+
 @pytest.mark.parametrize("loss_cls", [NormalLoss, UncertaintyLoss])
 def test_full_hessian_evaluation_separates_labels(device, loss_cls):
     from tace.dataset.dataloader import evaluation_batches
@@ -2064,10 +2142,11 @@ def test_eval_mixed_hessian_order(monkeypatch):
         dtype="float64",
         ema=False,
         scalar_descriptor=False,
-        batch_size=3,
         test=1,
     )
-    frames, meter = script.evaluate(args, torch.device("cpu"), graphs, graph_input=True)
+    frames, meter = script.evaluate(
+        args, torch.device("cpu"), graphs, graph_input=True, batch_size=3
+    )
     assert [len(frame) for frame in frames] == sizes
     assert ["TACE_hessian" in frame.info for frame in frames] == [
         True,

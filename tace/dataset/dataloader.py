@@ -11,6 +11,8 @@ import torch
 from hydra.utils import instantiate
 from torch.utils.data import DataLoader, default_collate
 
+from tace.utils.env import training_devices
+
 from .graph import GraphBatch
 from .io.store import GraphDatasetLMDB, decode_array_record
 from .sampler import EpochSampler, validate_integer
@@ -91,6 +93,14 @@ def collate_graphs(samples, *, rules=None, exclude_keys=(), hvp_k=None):
     return default_collate(samples)
 
 
+def training_batches(samples, *, extra_sources, pack):
+    """Read both draws together, but pack the appended sources separately."""
+    split = len(samples)
+    while split and samples[split - 1]["source_idx"].item() in extra_sources:
+        split -= 1
+    return [pack(samples[:split]), pack(samples[split:])]
+
+
 def evaluation_batches(samples, *, rules=None, exclude_keys=()):
     """Split a sampler step so unlabeled structures need no second derivatives."""
     ordinary, labeled = [], []
@@ -122,6 +132,15 @@ def evaluation_batches(samples, *, rules=None, exclude_keys=()):
     return batches
 
 
+def disable_workers(options):
+    """Run the loader in the current process without worker-only options."""
+    options["num_workers"] = 0
+    options.pop("prefetch_factor", None)
+    options.pop("persistent_workers", None)
+    options.pop("multiprocessing_context", None)
+    options.pop("timeout", None)
+
+
 class GraphDataLoader(DataLoader):
     """Load batches of atomistic graphs.
 
@@ -142,6 +161,11 @@ class GraphDataLoader(DataLoader):
     """
 
     def __init__(self, dataset, *, rules=None, exclude_keys=(), hvp_k=None, **kwargs):
+        source = getattr(dataset, "dataset", dataset)
+        device = getattr(source, "device", None)
+        if device is not None and torch.device(device).type == "cuda":
+            # Online neighbor searches must run in the rank that owns the GPU.
+            disable_workers(kwargs)
         self.rules = rules
         self.exclude_keys = tuple(exclude_keys)
         collate = collate_graphs
@@ -155,6 +179,12 @@ class GraphDataLoader(DataLoader):
                 rules=rules,
                 exclude_keys=self.exclude_keys,
                 hvp_k=hvp_k,
+            )
+        if isinstance(self, EpochDataLoader) and getattr(
+            dataset, "extra_global_batch", None
+        ):
+            collate = partial(
+                training_batches, extra_sources=dataset.extra_global_batch, pack=collate
             )
         super().__init__(dataset, collate_fn=collate, **kwargs)
 
@@ -181,7 +211,6 @@ class StatisticsDataLoader(GraphDataLoader):
                 source.lmdb_paths,
                 shard_lengths=source.lengths,
                 fields=source.fields,
-                cache_size=0,
                 max_open_shards=source.max_open_shards,
                 readahead=True,
             )
@@ -223,14 +252,6 @@ def build_graph_dataloader(config, dataset, *, training=False, seed=0, hvp_k=Non
     config = dict(config)
     if hvp_k is not None:
         config["hvp_k"] = hvp_k
-    source = getattr(dataset, "dataset", dataset)
-    device = getattr(source, "device", None)
-    if (
-        device is not None
-        and torch.device(device).type == "cuda"
-        and config.get("num_workers", 0)
-    ):
-        raise ValueError("CUDA online graph construction requires num_workers=0.")
     global_batch = config.pop("global_batch", None)
     global_max_atoms = config.pop("global_max_atoms", None)
     if (
@@ -301,8 +322,8 @@ def build_statistics_dataloader(
     """Build a large, deterministic loader containing only statistics inputs."""
     config = dict(cfg["dataset"]["train_dataloader"])
     config.pop("global_max_atoms", None)
-    if config.get("global_batch") is None:
-        config["global_batch"] = 256
+    # Statistics read projected fields and do not run the model.
+    config["global_batch"] = 4096
     statistics_config = cfg["dataset"].get("statistics_dataloader", {})
     config.update(statistics_config)
     # Large statistics batches should not inherit training-time prefetch queues.
@@ -310,17 +331,12 @@ def build_statistics_dataloader(
     if config["num_workers"]:
         config["prefetch_factor"] = statistics_config.get("prefetch_factor", 1)
     else:
-        config.pop("prefetch_factor", None)
-        config.pop("persistent_workers", None)
-        config.pop("multiprocessing_context", None)
+        disable_workers(config)
     config["shuffle"] = False
     config["drop_last"] = False
     # DataLoader draws its worker base seed even for a sequential, zero-worker pass.
     config["generator"] = torch.Generator().manual_seed(torch.initial_seed())
-    config.setdefault(
-        "pin_memory",
-        str(cfg.get("misc", {}).get("device", "cpu")).startswith("cuda"),
-    )
+    config.setdefault("pin_memory", training_devices(cfg)[0].startswith("cuda"))
 
     required_keys = {
         "atomic_numbers",

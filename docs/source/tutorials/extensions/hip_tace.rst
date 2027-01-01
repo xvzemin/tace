@@ -13,12 +13,13 @@ the repository root:
 :download:`examples/train/HIP-TACE/hip-tace.yaml <../../../../examples/train/HIP-TACE/hip-tace.yaml>`
 inherits :download:`examples/train/TACE/tace.yaml <../../../../examples/train/TACE/tace.yaml>`
 and trains on energy, forces and direct Hessians.
-The output contains one ``(3, 3)`` block for every
-ordered atom pair. See :doc:`/tutorials/reference/properties` for accepted label
-formats. Both training and inference project the prediction so that each
-atom's blocks sum to zero over all partner atoms (the translational acoustic
-sum rule). The projection can give nonzero blocks outside the pair cutoff.
-It does not make the prediction an energy derivative.
+
+Each :doc:`Hessian <../reference/properties>` contains one :math:`3\times3`
+block per ordered atom pair. You can :ref:`weight diagonal and off-diagonal
+blocks separately <conservative-hessians>`.
+
+HIP-TACE enforces the acoustic sum rule: each block row sums to zero.
+This can give nonzero blocks beyond the cutoff.
 
 To recover the matrix and check the sum rule for one structure:
 

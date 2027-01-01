@@ -21,6 +21,7 @@ from tace.dataset.io.read import HOW_TO_READ, file_reader
 from tace.dataset.io.store import GraphDatasetLMDB
 from tace.dataset.neighbors import DEFAULT_NL_BACKEND, NL_BACKEND
 from tace.dataset.quantity import PROPERTIES, KeySpecification
+from tace.dataset.sampler import device_batches
 from tace.training.metrics import SourceMetrics
 from tace.utils.env import resolve_device
 from tace.utils.logger import num_params
@@ -59,7 +60,11 @@ def parse_args():
         "-e", "--ema", type=int, default=1, help="Use EMA parameters during evaluation"
     )
     parser.add_argument(
-        "-b", "--batch_size", type=int, default=16, help="Batch size per device"
+        "-b",
+        "--global_batch",
+        type=int,
+        default=16,
+        help="Structures per batch across all devices",
     )
     parser.add_argument(
         "-sd",
@@ -142,7 +147,7 @@ def read_inputs(args):
         f"Reading {len(shards)} graph shards directly. Cached neighbors must "
         "match the model cutoff."
     )
-    return GraphDatasetLMDB(shards, cache_size=0), True
+    return GraphDatasetLMDB(shards), True
 
 
 def attach_predictions(frames, batch, outputs, target_property, scalar_descriptor):
@@ -189,7 +194,7 @@ def ordered_batches(loader, primary):
             offset += step.num_graphs
 
 
-def evaluate(args, device, dataset, graph_input):
+def evaluate(args, device, dataset, graph_input, batch_size):
     """Evaluate independent structures on one device in input order."""
     if device.type == "cuda":
         torch.cuda.set_device(device)
@@ -235,7 +240,7 @@ def evaluate(args, device, dataset, graph_input):
         )
     dataloader = GraphDataLoader(
         dataset,
-        batch_size=args.batch_size,
+        batch_size=batch_size,
         shuffle=False,
         hvp_k=0 if args.test and "hessian" in target_property else None,
     )
@@ -294,6 +299,17 @@ def evaluation_devices(device, count):
     return [selected]
 
 
+def evaluation_indices(count, global_batch, rank, world_size):
+    """Restart round-robin assignment at each global batch, including the tail."""
+    if global_batch % world_size == 0:
+        return range(rank, count, world_size)
+    return [
+        i
+        for start in range(0, count, global_batch)
+        for i in range(start + rank, min(start + global_batch, count), world_size)
+    ]
+
+
 def main():
     args = parse_args()
     dataset, graph_input = read_inputs(args)
@@ -301,11 +317,15 @@ def main():
     if not count:
         raise ValueError(f"No structures found: {args.input}")
     devices = evaluation_devices(args.device, count)
-    print(f"Inference devices: {', '.join(map(str, devices))}")
     start_time = time.perf_counter()
     try:
+        batches = device_batches(args.global_batch, len(devices))
+        devices = devices[: len(batches)]
+        print(f"Inference devices: {', '.join(map(str, devices))}")
         if len(devices) == 1:
-            predictions, metrics = evaluate(args, devices[0], dataset, graph_input)
+            predictions, metrics = evaluate(
+                args, devices[0], dataset, graph_input, batches[0]
+            )
         else:
             predictions, metrics = [None] * count, None
             with ProcessPoolExecutor(
@@ -313,16 +333,22 @@ def main():
             ) as pool:
                 jobs = []
                 for i, device in enumerate(devices):
-                    indices = range(i, count, len(devices))
+                    indices = evaluation_indices(
+                        count, args.global_batch, i, len(devices)
+                    )
                     shard = (
                         torch.utils.data.Subset(dataset, indices)
                         if graph_input
-                        else dataset[i :: len(devices)]
+                        else [dataset[j] for j in indices]
                     )
-                    jobs.append(pool.submit(evaluate, args, device, shard, graph_input))
-                for i, job in enumerate(jobs):
+                    job = pool.submit(
+                        evaluate, args, device, shard, graph_input, batches[i]
+                    )
+                    jobs.append((indices, job))
+                for indices, job in jobs:
                     rows, partial = job.result()
-                    predictions[i :: len(devices)] = rows
+                    for index, row in zip(indices, rows, strict=True):
+                        predictions[index] = row
                     if metrics is None:
                         metrics = partial
                     else:
@@ -332,7 +358,7 @@ def main():
             dataset.close()
     print(
         f"Inference finished in {time.perf_counter() - start_time:.2f} s "
-        f"(batch_size={args.batch_size} per device)"
+        f"(global_batch={args.global_batch})"
     )
     if metrics is not None:
         print("\n====== Evaluation Metrics ======")

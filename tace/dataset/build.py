@@ -21,10 +21,10 @@ import torch.distributed as dist
 from torch.utils.data import Dataset
 from tqdm import tqdm
 
+from equivariantx.ops.config import physical_cpu_count
+
 from .graph import batch_geometry, from_records, record_geometry
-from .io.cache import (
-    read_cache_metadata,
-)
+from .io.cache import read_cache_metadata
 from .io.read import SourceBatches
 from .io.records import record_from_atoms
 from .io.store import (
@@ -38,6 +38,7 @@ from .io.store import (
     write_graphs,
 )
 from .neighbors import DEFAULT_NL_BACKEND, get_neighborhood_batch
+from .sampler import device_batches
 
 
 class GraphProgress:
@@ -180,10 +181,11 @@ def graph_devices(device, backend, *, single_device=False):
 
 
 def initialize_graph_writer(devices, completed):
-    """Assign each spawned writer a fixed CUDA device and a shared batch counter."""
-    global _WRITTEN_GRAPHS
+    """Assign each asynchronous writer its device and share of the global batch."""
+    global _WRITTEN_GRAPHS, _WRITER_BATCH
+    device, _WRITER_BATCH = devices.get()
     _WRITTEN_GRAPHS = completed
-    torch.cuda.set_device(devices.get())
+    torch.cuda.set_device(device)
 
 
 def write_gpu_graphs(
@@ -194,10 +196,10 @@ def write_gpu_graphs(
     stop,
     directories,
     stage,
-    batch_size,
     writer_options,
 ):
     """Build an ordered partition without transferring records or graphs over IPC."""
+    batch_size = _WRITER_BATCH
 
     def chunks():
         if stop is None:
@@ -256,13 +258,12 @@ def write_multi_gpu_graphs(
     devices,
     shard_dirs,
     stage,
-    batch_size,
+    batches,
     progress,
     **writer_options,
 ):
     """Build independent LMDB partitions and publish their ordered index."""
-    if batch_size < 1:
-        raise ValueError("Graph batch_size must be positive.")
+    batch_size = max(batches)
     if writer_options["shard_size"] < 1:
         raise ValueError("Graph shard_size must be positive.")
 
@@ -291,8 +292,8 @@ def write_multi_gpu_graphs(
         ):
             # On failure, release staged files only after the pool has stopped.
             lifetime.callback(release_trajectories)
-            for device in devices:
-                slots.put(device)
+            for slot in zip(devices, batches, strict=True):
+                slots.put(slot)
             with ProcessPoolExecutor(
                 max_workers=width,
                 mp_context=context,
@@ -315,7 +316,6 @@ def write_multi_gpu_graphs(
                         stop,
                         directories[offset:] + directories[:offset],
                         f"{build_stage}_shard{index:06d}_part",
-                        batch_size,
                         writer_options,
                     )
 
@@ -332,9 +332,9 @@ def write_multi_gpu_graphs(
                         finish_trajectory()
                     if end is not None:
                         progress.member(size, end)
-                    batches = (size + batch_size - 1) // batch_size
-                    waves = min(4, (batches + 32 * width - 1) // (32 * width))
-                    per_part = (batches + waves * width - 1) // (waves * width)
+                    count = (size + batch_size - 1) // batch_size
+                    waves = min(4, (count + 32 * width - 1) // (32 * width))
+                    per_part = (count + waves * width - 1) // (waves * width)
                     step = min(per_part * batch_size, writer_options["shard_size"])
                     pending = set()
                     start = 0
@@ -401,40 +401,55 @@ def iter_gpu_graphs(element, options, chunks, devices):
                 future.cancel()
 
 
-def iter_graphs(
-    source, element, options, batch_size=256, workers=0, device=None, *, progress=None
-):
+def split_chunks(chunks, batches):
+    """Keep the per-device limits and the original structure order across sources."""
+    slot = 0
+    for records in chunks:
+        start = 0
+        while start < len(records):
+            stop = start + batches[slot]
+            yield records[start:stop]
+            start = stop
+            slot = (slot + 1) % len(batches)
+
+
+def iter_graphs(source, element, options, devices, batches, progress):
     """Build bounded batches; source database access stays in the calling thread."""
-    if batch_size < 1 or workers < 0:
-        raise ValueError("Graph batch_size must be positive and workers non-negative.")
+    batch_size = sum(batches)
+    streaming = isinstance(source, SourceBatches)
     chunks = (
         source.batches(batch_size, progress)
-        if isinstance(source, SourceBatches)
+        if streaming
         else (
             read_records(source, range(start, min(start + batch_size, len(source))))
             for start in range(0, len(source), batch_size)
         )
     )
-    devices = graph_devices(
-        device, options.get("neighborlist_backend", DEFAULT_NL_BACKEND)
-    )
     if len(devices) > 1:
-        yield from iter_gpu_graphs(element, options, chunks, devices)
+        yield from iter_gpu_graphs(
+            element, options, split_chunks(chunks, batches), devices
+        )
         return
     device = devices[0]
-    if not workers or (device is not None and torch.device(device).type != "cpu"):
+    # ALCHEMI processes a packed batch. Concurrent first calls can race Warp JIT.
+    workers = 0
+    if options.get("neighborlist_backend", DEFAULT_NL_BACKEND) != "alchemiops":
+        size = batch_size if streaming else min(batch_size, len(source))
+        workers = min(physical_cpu_count() // torch.get_num_threads(), size // 32)
+    if workers < 2:
         for records in chunks:
             yield from from_records(element, records, **options, device=device)
         return
-    with ThreadPoolExecutor(max_workers=workers) as executor:
+    batches = device_batches(batch_size, workers)
+    with ThreadPoolExecutor(max_workers=len(batches)) as executor:
         pending = []
-        for records in chunks:
+        for records in split_chunks(chunks, batches):
             pending.append(
                 executor.submit(
                     from_records, element, records, **options, device=device
                 )
             )
-            if len(pending) >= 2 * workers:
+            if len(pending) >= 2 * len(batches):
                 yield from pending.pop(0).result()
         for future in pending:
             yield from future.result()
@@ -450,7 +465,7 @@ class OnTheFlyGraphDataset(Dataset):
     options : dict
         Arguments forwarded to graph construction.
     device : str, optional
-        Neighbor-search device. CUDA requires a loader without worker processes.
+        Neighbor-search device.
     """
 
     def __init__(self, source, options, device=None, fields=None):
@@ -498,10 +513,8 @@ def create_graphs(
     shard_dirs,
     storage_mode="lmdb",
     shard_size=DEFAULT_SHARD_SIZE,
-    cache_size=0,
     existing_dataset=None,
-    batch_size=256,
-    workers=0,
+    global_batch=None,
     device=None,
     transaction_bytes=DEFAULT_TRANSACTION_BYTES,
     shard_bytes=DEFAULT_SHARD_BYTES,
@@ -534,7 +547,6 @@ def create_graphs(
         ):
             return GraphDatasetLMDB.from_metadata(
                 metadata,
-                cache_size=cache_size,
                 max_open_shards=max_open_shards,
             )
         if atoms_list is None:
@@ -556,20 +568,20 @@ def create_graphs(
                 "DDP memory-mode preprocessing cannot use multiple graph GPUs: "
                 "every rank would build the full dataset on all selected devices. "
                 "Use storage_mode='lmdb' for rank-zero "
-                "multi-GPU preprocessing, "
-                "or select one rank-local graph_device."
+                "multi-GPU preprocessing."
             )
         writer_options = dict(
             shard_size=shard_size,
             transaction_bytes=transaction_bytes,
             shard_bytes=shard_bytes,
-            cache_size=cache_size,
             max_buffer_bytes=max_buffer_bytes,
             max_open_shards=max_open_shards,
             graph_config=graph_config,
         )
-        if workers < 0:
-            raise ValueError("Graph workers must be non-negative.")
+        if global_batch is None:
+            global_batch = 256 * len(devices)
+        batches = device_batches(global_batch, len(devices))
+        devices = devices[: len(batches)]
         streaming = isinstance(atoms_list, SourceBatches)
         label = f"{stage}/{source_name}" if source_name else stage
         progress = GraphProgress(atoms_list if streaming else len(atoms_list), label)
@@ -582,27 +594,21 @@ def create_graphs(
                 devices,
                 shard_dirs,
                 stage,
-                batch_size,
+                batches,
                 progress,
                 **writer_options,
             )
         else:
             graphs = iter_graphs(
-                atoms_list,
-                element,
-                for_dataset,
-                batch_size,
-                workers,
-                device,
-                **({"progress": progress} if streaming else {}),
+                atoms_list, element, for_dataset, devices, batches, progress
             )
             if storage_mode == "memory":
                 dataset = GraphDatasetLMDB([], in_memory=True)
-                dataset.data_list = list(progress.track(graphs, batch_size))
+                dataset.data_list = list(progress.track(graphs, global_batch))
                 dataset.length = len(dataset.data_list)
             else:
                 dataset = write_graphs(
-                    progress.track(graphs, batch_size),
+                    progress.track(graphs, global_batch),
                     shard_dirs,
                     stage,
                     **writer_options,

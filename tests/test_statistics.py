@@ -223,7 +223,7 @@ def test_training_statistics_reuse_graph_cache(tmp_path, monkeypatch, targets):
     monkeypatch.setattr(train_module, "configure_model_precision", lambda *args: None)
     cfg = OmegaConf.create(
         {
-            "misc": {"device": "cuda" if torch.cuda.is_available() else "cpu"},
+            "trainer": {"accelerator": "auto", "devices": 1},
             "dtype": {"model": "float32", "autocast": None, "matmul": "ieee"},
             "loss": {"loss_property": targets},
             "model": {
@@ -287,7 +287,7 @@ def test_training_statistics_reuse_graph_cache(tmp_path, monkeypatch, targets):
                 [1, 8],
                 [{1: 1.0, 8: 3.0}, {1: 4.0, 8: 5.0}],
                 targets,
-                device=cfg.misc.device,
+                device=statistics_devices(cfg, graphs)[0],
                 num_fidelities=2,
             )
         for actual, expected in zip(statistics, reference):
@@ -440,6 +440,7 @@ def test_explicit_statistics_workers_have_independent_prefetch_default():
         }
     }
     loader = build_statistics_dataloader(cfg, _statistics_loader_graphs(), ["energy"])
+    assert loader.batch_size == 4096
     assert loader.num_workers == 2
     assert loader.prefetch_factor == 1
     cfg["dataset"]["statistics_dataloader"]["prefetch_factor"] = 3
@@ -453,26 +454,26 @@ def test_statistics_devices_respect_visibility_and_dataset_mode(tmp_path, monkey
     dataset = write_graphs(_statistics_loader_graphs(), [tmp_path], "train")
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 3)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
-    cfg = OmegaConf.create({"dataset": {}, "misc": {"device": "cuda"}})
+    cfg = OmegaConf.create({"trainer": {"accelerator": "auto", "devices": "auto"}})
     assert statistics_devices(cfg, dataset) == ["cuda:0", "cuda:1", "cuda:2"]
-    assert statistics_devices(cfg, _statistics_loader_graphs()) == ["cuda"]
-    cfg.misc.device = "cuda:2"
-    assert statistics_devices(cfg, dataset) == ["cuda:2"]
-    cfg.misc.device = "cpu"
+    cfg.trainer.devices = 2
+    assert statistics_devices(cfg, dataset) == ["cuda:0", "cuda:1"]
+    cfg.trainer.devices = [2, 0]
+    assert statistics_devices(cfg, dataset) == ["cuda:2", "cuda:0"]
+    assert statistics_devices(cfg, _statistics_loader_graphs()) == ["cuda:2"]
+    cfg.trainer.accelerator = "cpu"
+    cfg.trainer.devices = 1
     assert statistics_devices(cfg, dataset) == ["cpu"]
-    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
-    cfg.misc.device = "cuda"
-    assert statistics_devices(cfg, dataset) == ["cuda:0"]
     dataset.close()
 
 
 @pytest.mark.parametrize(
     ("environment_size", "group_size", "local_rank", "expected"),
     [
-        (4, None, 2, ["cuda:2"]),
-        (4, None, None, ["cuda"]),
-        (1, 4, None, ["cuda"]),
-        (1, 4, 1, ["cuda:1"]),
+        (4, None, 2, ["cuda:1"]),
+        (4, None, None, ["cuda:3"]),
+        (1, 4, None, ["cuda:0"]),
+        (1, 4, 1, ["cuda:2"]),
     ],
 )
 def test_statistics_devices_do_not_expand_all_gpus_in_each_distributed_rank(
@@ -489,13 +490,14 @@ def test_statistics_devices_do_not_expand_all_gpus_in_each_distributed_rank(
         torch.distributed, "is_initialized", lambda: group_size is not None
     )
     monkeypatch.setattr(torch.distributed, "get_world_size", lambda: group_size)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda: 3)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 4)
     try:
-        cfg = {"misc": {"device": "cuda"}}
+        cfg = {"trainer": {"accelerator": "gpu", "devices": [3, 2, 1, 0]}}
         assert statistics_devices(cfg, dataset) == expected
-        cfg["misc"]["device"] = "cuda:3"
+        cfg["trainer"]["devices"] = [3]
         assert statistics_devices(cfg, dataset) == ["cuda:3"]
-        cfg["misc"]["device"] = "cpu"
+        cfg["trainer"] = {"accelerator": "cpu"}
         assert statistics_devices(cfg, dataset) == ["cpu"]
     finally:
         dataset.close()

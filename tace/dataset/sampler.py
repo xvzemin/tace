@@ -19,6 +19,14 @@ def validate_integer(value, name, minimum=None):
     return value
 
 
+def device_batches(global_batch, count):
+    """Split a structure budget across active devices, omitting empty slots."""
+    size = validate_integer(global_batch, "global_batch", 1)
+    count = min(size, validate_integer(count, "device count", 1))
+    base, extra = divmod(size, count)
+    return [base + (rank < extra) for rank in range(count)]
+
+
 def permutation(values, size, seed):
     """Permute draw slots without allocating an epoch-sized index array."""
     half = ((size - 1).bit_length() + 1) // 2
@@ -96,20 +104,20 @@ class EpochSampler(DistributedSampler):
             (len(dataset), len(dataset)),
         )
         self.dataset_size = sum(draws for _, draws in self.plan)
-        self.extra = getattr(dataset, "extra_per_batch", {})
+        self.extra = getattr(dataset, "extra_global_batch", {})
         self.extra_count = sum(self.extra.values())
         if self.extra and global_batch is None:
             raise ValueError(
-                "extra_per_batch requires global_batch, not global_max_atoms."
+                "extra_global_batch requires global_batch, not global_max_atoms."
             )
         self.extra_sources = []
         offset = 0
         for i, (length, draws) in enumerate(self.plan):
             if i in self.extra:
-                count = validate_integer(self.extra[i], "extra_per_batch", 1)
+                count = validate_integer(self.extra[i], "extra_global_batch", 1)
                 if draws or count > length:
                     raise ValueError(
-                        "extra_per_batch requires a separate source with enough eligible structures"
+                        "extra_global_batch requires a separate source with enough eligible structures"
                     )
                 self.extra_sources.append((offset, length, count))
             offset += length
@@ -209,6 +217,27 @@ class EpochSampler(DistributedSampler):
                 selected.append(i)
         return np.sort(selected).astype(np.int64, copy=False)
 
+    def rank_draws(self, indices, step, first):
+        """Balance one forward pass, padding empty ranks with a masked graph."""
+        if len(indices) < self.num_replicas:
+            loc = np.array([self.rank % len(indices)])
+        elif self.num_replicas > 1 and self.sizes is not None:
+            loc = self.partition(self.sizes[indices], step)
+        else:
+            loc = slice(self.rank, None, self.num_replicas)
+        draws = indices[loc]
+        if self.rank >= len(indices):
+            draws = draws + len(self.dataset)
+        if not getattr(self.dataset, "augmentations", ()):
+            return draws.tolist()
+        epoch_size = self.dataset_size + len(self) * self.extra_count
+        base = self.seed + self.epoch * epoch_size + first
+        slots = np.arange(len(indices))[loc].tolist()
+        return [
+            (i, (base + slot) & ((1 << 64) - 1))
+            for i, slot in zip(draws.tolist(), slots, strict=True)
+        ]
+
     def __iter__(self):
         for step in range(self.consumed, len(self)):
             if self.global_batch is not None:
@@ -218,46 +247,22 @@ class EpochSampler(DistributedSampler):
                 first, stop = map(int, self.offsets[step : step + 2])
             positions = np.arange(first, stop, dtype=np.uint64)
             indices = self.indices(positions, self.epoch)
+            start = first + step * self.extra_count
+            draws = self.rank_draws(indices, step, start)
             if self.extra_sources:
-                # Draw once globally, before assigning complete structures to ranks.
-                groups = [indices]
+                # The second pass has its own load balance and global budget.
+                groups = []
                 for offset, length, count in self.extra_sources:
-                    start = (self.epoch * len(self) + step) * count
-                    slots = np.arange(start, start + count, dtype=np.uint64) % length
+                    pos = (self.epoch * len(self) + step) * count
+                    slots = np.arange(pos, pos + count, dtype=np.uint64) % length
                     if self.shuffle:
                         slots = permutation(
                             slots, length, self.seed + self.epoch + offset + 1
                         )
                     groups.append(offset + slots.astype(np.int64))
-                indices = np.concatenate(groups)
-                width = self.global_batch + self.extra_count
-                positions = np.arange(len(indices), dtype=np.uint64) + step * width
-            if len(indices) < self.num_replicas:
-                # Ranks without a real graph participate with one masked copy.
-                loc = np.array([self.rank % len(indices)])
-            elif self.num_replicas > 1 and self.sizes is not None:
-                sizes = self.sizes[indices]
-                if self.extra_sources:
-                    # Curvature passes generally cost multiple force evaluations.
-                    sizes = sizes.astype(np.float64)
-                    sizes[stop - first :] *= 3
-                loc = self.partition(sizes, step)
-            else:
-                loc = slice(self.rank, None, self.num_replicas)
-            idx = indices[loc]
-            if self.rank >= len(indices):
-                idx = idx + len(self.dataset)
-            if getattr(self.dataset, "augmentations", ()):
-                epoch_size = self.dataset_size + (
-                    len(self) * self.extra_count if self.extra else 0
-                )
-                base = self.seed + self.epoch * epoch_size
-                yield [
-                    (i, (base + d) & ((1 << 64) - 1))
-                    for i, d in zip(idx.tolist(), positions[loc].tolist())
-                ]
-            else:
-                yield idx.tolist()
+                extra = np.concatenate(groups)
+                draws.extend(self.rank_draws(extra, step, start + len(indices)))
+            yield draws
 
     def advance(self):
         if self.consumed >= len(self):
@@ -268,7 +273,7 @@ class EpochSampler(DistributedSampler):
         return {
             "dataset_fingerprint": getattr(self.dataset, "sample_fingerprint", None),
             "plan": self.plan,
-            "extra_per_batch": self.extra,
+            "extra_global_batch": self.extra,
             "seed": self.seed,
             "shuffle": self.shuffle,
             "drop_last": self.drop_last,

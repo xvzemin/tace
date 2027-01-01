@@ -15,7 +15,6 @@ finetune: null # fine-tuning plan or YAML path; requires finetune_from_model
 misc:
   project_name: Example
   global_seed: 42 # model initialization and default split seed
-  device: auto # statistics and data loading: auto, cpu or cuda
   ignore_warning: true
   log_level: debug # info or debug
   env: # https://tace.readthedocs.io/en/latest/tutorials/reference/environment_variables.html
@@ -33,7 +32,7 @@ misc:
 #   save_dir: wandb_logs
 
 trainer:
-  # On CUDA, devices: auto uses all GPUs visible to the process.
+  # Graph construction and statistics follow the training devices.
   # EpochSampler requires limit_train_batches=1.0 and overfit_batches=0 (the defaults).
   _target_: lightning.Trainer
   num_nodes: 1
@@ -100,12 +99,17 @@ dataset:
   # Source-level reader and keys override these defaults. Use null to skip a label.
   # Graphs store total_charge and total_spin (aliases: charge, spin) as float64; missing values are 0.0.
   reader: auto # auto, ase, ase_db, aselmdb or graph (complete LMDB splits)
-  keys: {} # e.g. {energy: REF_energy, forces: REF_forces, stress: null}
+  # TACE property: field in the input file
+  keys: {} # Remove {} and uncomment only the mappings you need to change.
+  #   energy: energy
+  #   forces: forces
+  #   stress: stress
+  #   virials: virials
+  #   ...
   split_seed: ${misc.global_seed}
-  # Optional per-head augmentation: a fraction of original training structures or
-  # an integer number of element sets. Uses built-in or explicit isolated energies.
-  # Validation reports each enabled head separately, with one atom per element.
-  # isolated_atoms: {PBE: 0.01}
+  # Reference pools bypass filtering. Their repeats do not depend on source repeats.
+  # isolated_atoms: {PBE: {repeats: 4}} # four draws per element; validation uses one
+  # Or use {PBE: 0.01} for about 1% of the original training split.
   sources:
     # Each source has its own splits and metrics. Use a file, directory, archive
     # or flat list of paths per split. Choose one of valid, valid_ratio or valid_index.
@@ -115,15 +119,15 @@ dataset:
       # valid: ../../data/valid.xyz
       # test: ../../data/test.xyz
       # fidelity: PBE # prediction head in model.config.fidelity
-      # keys: {energy: REF_energy, forces: REF_forces}
-      # repeats: 1 # full passes over this source, including its reference data
+      # keys: {stress: null} # skip stress for this source
+      # repeats: 1 # passes over this source after filtering
+      # extra_global_batch: 6 # on a separate source instead of repeats; added across all ranks
       # loss_weights: {energy: 1.0, forces: 1.0} # multipliers, independent of sampling
       # diatoms: ../../data/diatoms.xyz # labelled pairs for training only
-      # diatoms_repeats: 1 # copies in the source pool before sampling
+      # diatoms_repeats: 1 # passes over the separate pair file
   neighborlist_backend: alchemiops # [alchemiops, matscipy, vesin, ase]
   storage_mode: memory # memory, lmdb (Zstandard-compressed graphs) or on_the_fly
   filter: # train only; statistics, validation and test use the complete data
-    augmentation: [] # spin_rotation, time_reversal; independent of screening
     enabled: false # screen ordinary training files only
     max_atoms: null # inclusive atom-count limit; null disables
     max_edges: null # maximum directed edges per structure
@@ -138,29 +142,30 @@ dataset:
     max_energy_per_atom: null # signed energy/atom upper bound, not absolute value; null disables
     max_stress: null # stress tensor Frobenius norm (eV/angstrom^3); null disables
 
+  augmentation: {} # train only; remove {} to select transformations
+    # rotate_vectors: [positions, forces] # positions also rotate the lattice
+    # rotate_matrices: [stress] # same rotation as the vectors
+    # flip_sign: [initial_noncollinear_magmoms, noncollinear_magnetic_forces]
+
   shard_dirs: # reusable graph and record caches; source files remain unchanged
     - graphCache
-  # Source-record cache for formats without random access; separate from graph shards.
-  # record_cache_dir: ${dataset.shard_dirs.0}/records # omitted: this path; null disables it
-  cache_size: 0 # decoded samples per loader worker; OS page cache remains active
-  # Graph construction settings affect new graphs only, not reads from completed caches.
-  graph_batch_size: 256 # structures per preprocessing/neighbor-search batch
-  graph_workers: 0 # CPU preprocessing threads; independent of loader num_workers
-  graph_device: null # all visible GPUs or CPU; rank-local for DDP memory mode; override with cpu, cuda:0, or [cuda:0, cuda:1]
+  # graph_builder:
+  #   global_batch: null # offline only; null selects the batch size automatically
+
   train_dataloader:
     _target_: tace.dataset.dataloader.GraphDataLoader
-    global_batch: 4 # structures across all ranks
+    global_batch: 64 # structures across all ranks
     global_max_atoms: null # atom budget across all ranks; set global_batch to null to use it
     drop_last: false # drop an incomplete global batch at each epoch boundary
     shuffle: true # shuffle draws across sources
-    num_workers: 4 # CPU reader processes per rank; independent of graph_workers
+    num_workers: 4 # CPU reader processes per rank
     # pin_memory: true # default false; pinned memory for CPU-to-CUDA transfer
     # persistent_workers: true # default false; reuse workers across epochs; requires num_workers > 0
     # prefetch_factor: 2 # batches per worker; default 2; set only when num_workers > 0
 
   # Statistics use the original training splits, pooled by fidelity.
   statistics_dataloader:
-    global_batch: 256 # structures across statistics devices, independent of the training atom budget
+    global_batch: 4096 # structures across devices, independent of the training batch
     num_workers: 0 # statistics reader processes per device; default 0, independent of train
     # prefetch_factor: 1 # batches per worker; statistics default 1; ignored when num_workers=0
 
@@ -170,7 +175,7 @@ dataset:
     global_max_atoms: null # mutually exclusive with global_batch
     drop_last: false
     shuffle: false
-    num_workers: 2 # CPU reader processes per rank; independent of graph_workers
+    num_workers: 2 # CPU reader processes per rank
     # pin_memory: true # default false; pinned memory for CPU-to-CUDA transfer
     # persistent_workers: true # default false; reuse workers across epochs; requires num_workers > 0
     # prefetch_factor: 2 # batches per worker; default 2; set only when num_workers > 0

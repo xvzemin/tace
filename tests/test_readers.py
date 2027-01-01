@@ -136,21 +136,21 @@ def test_named_sources_archives_and_augmentation(tmp_path, storage, capsys, capl
         assert "Reading " not in caplog.text
     assert not (tmp_path / "escaped.xyz").exists()
     b = next(iter(dm.train_dataloader()))
-    assert b.source_idx.bincount().tolist() == [4, 2, 6, 4, 2]
+    assert b.source_idx.bincount().tolist() == [4, 2, 3, 4, 1]
     assert b.fixed.dtype == torch.bool and b.fixed.shape == (b.num_nodes,)
     assert b.fixed.nonzero().flatten().tolist() == [1, 3, 5, 7]
     assert (b.forces[b.fixed] == 1).all()
-    assert b.fidelity_idx.tolist() == [1] * 4 + [0] * 8 + [1] * 4 + [0] * 2
-    assert b.energy.tolist() == [-3.0] * 4 + [-5.0] * 8 + [-1.0] * 4 + [-2.0] * 2
+    assert b.fidelity_idx.tolist() == [1] * 4 + [0] * 5 + [1] * 4 + [0]
+    assert b.energy.tolist() == [-3.0] * 4 + [-5.0] * 5 + [-1.0] * 4 + [-2.0]
     assert b.total_charge.dtype == b.total_spin.dtype == torch.float64
-    assert b.total_charge.tolist() == [0.0] * 4 + [-0.5] * 8 + [0.0] * 6
-    assert b.total_spin.tolist() == [0.0] * 4 + [2.5] * 8 + [0.0] * 6
-    assert b.total_spin_weight.tolist() == [0] * 4 + [1] * 8 + [0] * 6
-    assert b.stress_weight.tolist() == [1.0] * 4 + [0.0] * 8 + [1.0] * 4 + [0.0] * 2
-    assert b.pbc[-6:-2].all() and not b.pbc[-2:].any()
+    assert b.total_charge.tolist() == [0.0] * 4 + [-0.5] * 5 + [0.0] * 5
+    assert b.total_spin.tolist() == [0.0] * 4 + [2.5] * 5 + [0.0] * 5
+    assert b.total_spin_weight.tolist() == [0] * 4 + [1] * 5 + [0] * 5
+    assert b.stress_weight.tolist() == [1.0] * 4 + [0.0] * 5 + [1.0] * 4 + [0.0]
+    assert b.pbc[-5:-1].all() and not b.pbc[-1].any()
     assert torch.equal(b.lattice[-1], 20 * torch.eye(3))
-    assert not b.stress[-6:].any()
-    assert not b.forces[-6:].any()
+    assert not b.stress[-5:].any()
+    assert not b.forces[-5:].any()
     assert len(dm.train_dataset) == 3
     isolated = dict(dm.isolated_validation_batches())
     assert list(isolated) == ["solid.isolated", "mol.isolated"]
@@ -184,16 +184,65 @@ def test_named_sources_archives_and_augmentation(tmp_path, storage, capsys, capl
     assert [b.source_idx.tolist() for b in dm.val_dataloader()] == [[0], [1]]
 
     if storage == "memory":
-        cfg["dataset"]["filter"] = {"enabled": True, "max_atoms": 1}
+        cfg["dataset"]["filter"] = {"enabled": True, "max_energy_per_atom": -99}
         filtered = build_datamodule(cfg, None, props, [])
         filtered.setup()
         b = next(iter(filtered.train_dataloader()))
-        assert b.source_idx.bincount().tolist() == [0, 0, 6, 4, 2]
+        assert b.source_idx.bincount().tolist() == [0, 0, 3, 4, 1]
         cfg["model"]["config"]["fidelity"][0].update(
             atomic_numbers=[8], atomic_energy={8: -3.0}
         )
         with pytest.raises(ValueError, match=r"train/mol: elements outside mol"):
             build_datamodule(cfg, None, props, []).setup("fit")
+
+
+@pytest.mark.parametrize("storage", ["memory", "lmdb"])
+def test_training_pools_and_augmentation_are_independent(tmp_path, storage):
+    path = tmp_path / "train.extxyz"
+    pair = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
+    pair.calc = SinglePointCalculator(
+        pair, energy=-2.0, forces=np.array([[1.0, 0, 0], [-1.0, 0, 0]])
+    )
+    write(path, [pair, pair])
+    write(tmp_path / "diatoms.extxyz", pair)
+    loader = {"_target_": "tace.dataset.dataloader.GraphDataLoader", "global_batch": 32}
+    cfg = {
+        "dataset": {
+            "storage_mode": storage,
+            "neighborlist_backend": "ase",
+            "shard_dirs": [str(tmp_path / "graphs")],
+            "sources": {
+                "a": {
+                    "train": path,
+                    "valid": path,
+                    "repeats": 3,
+                    "diatoms": tmp_path / "diatoms.extxyz",
+                    "diatoms_repeats": 5,
+                },
+                "b": {"train": path, "repeats": 2},
+            },
+            "augmentation": {"rotate_vectors": ["positions", "forces"]},
+            "isolated_atoms": {"solid": 0.5},
+            "train_dataloader": loader,
+            "valid_dataloader": loader,
+        },
+        "model": {
+            "config": {"fidelity": [{"name": "solid", "atomic_energy": {1: -1.0}}]}
+        },
+    }
+    for enabled, counts in [(False, [6, 5, 4, 2]), (True, [0, 5, 0, 2])]:
+        cfg["dataset"]["filter"] = {"enabled": enabled, "max_energy_per_atom": -10}
+        dm = build_datamodule(cfg, [1], ["energy", "forces"], [])
+        dm.setup("fit")
+        batch = next(iter(dm.train_dataloader()))
+        assert batch.source_idx.bincount().tolist() == counts
+        assert not torch.equal(batch.forces[0], batch.forces[2])
+        torch.testing.assert_close(batch.positions[1], batch.forces[0] * 0.7)
+        valid = next(iter(dm.val_dataloader()))
+        assert torch.equal(
+            valid.forces, torch.from_numpy(pair.get_forces()).repeat(2, 1)
+        )
+        assert torch.equal(dm.train_dataset[0].forces, valid.forces[:2])
 
 
 def test_omol_isolated_reference_states(tmp_path):
@@ -526,7 +575,7 @@ def test_pft_with_cached_replay(tmp_path):
     cfg["dataset"]["sources"]["phonons"] = {
         "reader": "pft",
         "train": path,
-        "extra_per_batch": 1,
+        "extra_global_batch": 1,
     }
     cfg["dataset"]["train_dataloader"] = {
         "_target_": "tace.dataset.dataloader.GraphDataLoader",
@@ -552,12 +601,14 @@ def test_pft_with_cached_replay(tmp_path):
     module = build_datamodule(cfg, [1], [*targets, "hessian"], [])
     assert module.hvp_k == 1
     module.setup("fit")
-    batch = next(iter(module.train_dataloader()))
-    assert batch.energy_weight.tolist() == [1, 0]
-    assert batch.forces_weight.tolist() == batch.stress_weight.tolist() == [1, 1]
-    assert batch.hessian_weight.tolist() == [0, 1]
-    assert batch.hessian_nodes.tolist() == [2, 3]
-    torch.testing.assert_close(batch.hvp, batch.hvp_directions)
+    replay, phonons = next(iter(module.train_dataloader()))
+    assert replay.energy_weight.item() == 1 and phonons.energy_weight.item() == 0
+    assert all(
+        b.forces_weight.item() == b.stress_weight.item() == 1 for b in (replay, phonons)
+    )
+    assert replay.hessian_weight.item() == 0 and phonons.hessian_weight.item() == 1
+    assert not replay.hvp.numel()
+    torch.testing.assert_close(phonons.hvp, phonons.hvp_directions)
     for loader in (module.val_dataloader(), module.test_dataloader()):
         replay, phonons = next(iter(loader))
         assert not replay.hessian.numel()
@@ -975,7 +1026,7 @@ def test_storage_modes_cold_statistics_and_warm_training(tmp_path, monkeypatch):
     atoms_list = write_reader_database(filename)
     keys = reader_keys()
     cfg = {
-        "misc": {"device": "cpu"},
+        "trainer": {"accelerator": "cpu"},
         "model": {
             "config": {
                 "cutoff": 2.0,
@@ -988,8 +1039,7 @@ def test_storage_modes_cold_statistics_and_warm_training(tmp_path, monkeypatch):
             "keys": keys,
             "shard_dirs": [str(tmp_path / "cache")],
             "neighborlist_backend": "ase",
-            "graph_batch_size": 2,
-            "graph_workers": 1,
+            "graph_builder": {"global_batch": 2},
             "train_dataloader": {
                 "_target_": "tace.dataset.dataloader.GraphDataLoader",
                 "global_batch": 2,
@@ -1176,7 +1226,7 @@ def test_offline_graphs_release_raw_source_and_split_readers(
         "num_workers": 0,
     }
     cfg = {
-        "misc": {"device": "cpu", "seed": 42},
+        "trainer": {"accelerator": "cpu"},
         "model": {"config": {"cutoff": 2.0}},
         "dataset": {
             "reader": "ase_db",

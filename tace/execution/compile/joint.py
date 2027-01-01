@@ -9,13 +9,12 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 
 import torch
-from torch.autograd.function import once_differentiable
 from torch.func import functional_call
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from tace.dataset.quantity import PROPERTIES
 from tace.training.loss import BUILTIN_LOSSES
-from tace.training.loss.common import prepare_tensor_loss_counts
+from tace.training.loss.common import ParameterLoss, prepare_tensor_loss_counts
 from tace.training.loss.normal import NormalLoss
 from tace.training.loss.registry import LOSS_FN
 from tace.training.loss.uncertainty import UncertaintyLoss
@@ -57,34 +56,6 @@ def supports_joint_loss(model, loss_fn):
         and supports_joint_runtime()
         and any(p.requires_grad for p in (*model.parameters(), *loss_fn.parameters()))
     )
-
-
-class ParameterLoss(torch.autograd.Function):
-    """Attach precomputed first parameter derivatives to a scalar loss."""
-
-    @staticmethod
-    def forward(ctx, loss, gradients, *parameters):
-        ctx.save_for_backward(*gradients)
-        return loss.clone()
-
-    @staticmethod
-    @once_differentiable
-    def backward(ctx, scale):
-        # Multiplication gives each parameter independent storage even if the
-        # compiler shared outputs. It also applies Lightning's loss scaling.
-        gradients = ctx.saved_tensors
-        result = [None] * len(gradients)
-        groups = {}
-        for i, gradient in enumerate(gradients):
-            if gradient is not None:
-                groups.setdefault((gradient.device, gradient.dtype), []).append(i)
-        for (device, dtype), indices in groups.items():
-            values = torch._foreach_mul(
-                [gradients[i] for i in indices], scale.to(device=device, dtype=dtype)
-            )
-            for i, value in zip(indices, values):
-                result[i] = value
-        return None, None, *result
 
 
 class TrainingLoss(torch.nn.Module):
