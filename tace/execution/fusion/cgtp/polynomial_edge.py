@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Exact polynomial factoring across weighted CG terms and mixed adjoints."""
 
 from collections import defaultdict
 

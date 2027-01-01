@@ -1,5 +1,3 @@
-"""CUDA execution for O(2)-aligned O(3) tensor-product convolutions."""
-
 from collections import deque
 from functools import lru_cache
 

@@ -1,5 +1,3 @@
-"""Explicit compiler passes preserve state, derivatives and storage semantics."""
-
 import copy
 import os
 import pickle

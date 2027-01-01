@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Frozen four-head rotary score on projected angular blocks."""
 
 import math
 from functools import lru_cache

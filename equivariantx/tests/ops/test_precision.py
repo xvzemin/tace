@@ -1,5 +1,3 @@
-"""Test supported operator dtypes and matrix precision policies."""
-
 import os
 import subprocess
 import sys

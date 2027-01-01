@@ -1,5 +1,3 @@
-"""Independent values for compiled and eager multilinear transforms."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx
 

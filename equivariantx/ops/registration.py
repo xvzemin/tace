@@ -1,5 +1,3 @@
-"""Register EQX operators for loading exported graphs."""
-
 from importlib import import_module
 
 for module in (

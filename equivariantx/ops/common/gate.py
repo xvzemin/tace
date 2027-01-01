@@ -1,5 +1,3 @@
-"""Fused O(2) scalar activations, basis permutations and gating."""
-
 from ...o2.layout import irrep_layout
 from .. import config
 

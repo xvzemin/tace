@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Degree-major matrix projections for frozen CUDA interactions and products."""
 
 from functools import lru_cache
 

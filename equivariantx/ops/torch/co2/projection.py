@@ -1,5 +1,3 @@
-"""Plane projection and detracing with independent ordinary Torch references."""
-
 import torch
 
 from ... import config

@@ -1,5 +1,3 @@
-"""Three-input tensor products with equivalent Racah coupling trees."""
-
 import math
 from functools import lru_cache
 

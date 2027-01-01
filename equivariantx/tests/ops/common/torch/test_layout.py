@@ -1,5 +1,3 @@
-"""Group packing and sparse sums against explicit dense maps."""
-
 import pytest
 import torch
 

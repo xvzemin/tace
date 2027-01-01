@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Evaluate a PDB structure with the OpenMM-ML ASE potential."""
-
 import argparse
 
 import openmm as mm
@@ -16,7 +14,9 @@ from tace.interface.ase import TACEAseCalc
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Evaluate a PDB structure with the OpenMM-ML ASE potential."
+    )
     parser.add_argument("pdb", help="PDB structure")
     parser.add_argument("--model", default="TACE-OAM-L", help="TACE model name or file")
     args = parser.parse_args()

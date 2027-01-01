@@ -1,5 +1,3 @@
-"""Literal bilinear transposes agree with independent dense contractions."""
-
 import pytest
 import torch
 

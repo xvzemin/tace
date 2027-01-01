@@ -2,11 +2,8 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Receiver-owned forward and tangent CG with optional asynchronous staging.
 
-See E3J Appendix E.3, https://arxiv.org/html/2609.35099v1 . This implementation
-keeps every independent path weight and recursively differentiated term.
-"""
+# E3J, Appendix E.3: https://arxiv.org/html/2609.35099v1
 
 import re
 from collections import defaultdict, deque

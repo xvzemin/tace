@@ -1,5 +1,3 @@
-"""Test symmetric and asymmetric contractions of O(2) features."""
-
 import pytest
 import torch
 

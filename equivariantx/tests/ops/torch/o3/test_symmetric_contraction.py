@@ -1,5 +1,3 @@
-"""CPU polynomial prefix schedules through the public ACE contraction."""
-
 import subprocess
 import sys
 import zipfile

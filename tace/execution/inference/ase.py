@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""ASE deployment for calculators with a single model."""
 
 from contextlib import nullcontext
 

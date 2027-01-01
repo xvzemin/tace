@@ -1,5 +1,3 @@
-"""Compiler-visible local IEEE matrix products with recursive derivatives."""
-
 import math
 
 import torch

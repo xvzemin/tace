@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Execution providers for model-specific operators."""
 
 from equivariantx.ops import register_kernel
 

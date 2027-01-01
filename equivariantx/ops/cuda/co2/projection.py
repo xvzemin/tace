@@ -1,5 +1,3 @@
-"""Native plane polynomials and broadcast tensor-axis projection."""
-
 import torch
 
 from ...common.cuda.pointwise import broadcast_offset, launch, scalar_type

@@ -1,5 +1,3 @@
-"""Test spherical O(3) tensor-product paths, symmetry and normalization."""
-
 import math
 from itertools import product
 

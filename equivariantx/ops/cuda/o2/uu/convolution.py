@@ -1,5 +1,3 @@
-"""Native channelwise direction contractions."""
-
 import torch
 
 from ....torch.o2.uu import convolution as torch_kernel

@@ -1,5 +1,3 @@
-"""Warp reductions for vectorized Fourier mode projections."""
-
 from .pointwise import launch, scalar_type
 
 

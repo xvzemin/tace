@@ -1,5 +1,3 @@
-"""Native planar reductions and independently loaded force-loss packages."""
-
 import os
 import subprocess
 import sys

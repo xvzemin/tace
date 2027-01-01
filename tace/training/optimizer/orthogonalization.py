@@ -8,8 +8,6 @@
 # Flash-Muon: Tianyang Lin (MIT), https://github.com/lintianyang/flash-muon
 # Gram Newton–Schulz: https://github.com/Dao-AILab/gram-newton-schulz
 
-"""Newton–Schulz matrix iterations used by Muon."""
-
 import torch
 
 # DeepSeek-V4 §2.4: a fast polynomial followed by two polishing iterations.
@@ -114,7 +112,7 @@ def batched_newton_schulz(
 class GramNewtonSchulz:
     """
     Orthogonalize rectangular matrices with the fixed Gram Newton-Schulz setup
-    used by HybridMuon.
+    used by Muon.
     """
 
     def __init__(self) -> None:

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""OMC25 molecular crystal train and validation archives."""
 
 from .base import OCP, DatasetReader
 

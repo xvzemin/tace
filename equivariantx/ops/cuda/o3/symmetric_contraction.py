@@ -1,5 +1,3 @@
-"""Native symmetric contractions with recursively differentiated programs."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

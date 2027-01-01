@@ -1,5 +1,3 @@
-"""Numerical force-loss problems shared by Wigner-6j kernel tests."""
-
 import os
 import subprocess
 import sys

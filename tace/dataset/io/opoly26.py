@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""OPoly26 polymer splits within one shared archive."""
 
 from .base import OCP, DatasetReader
 

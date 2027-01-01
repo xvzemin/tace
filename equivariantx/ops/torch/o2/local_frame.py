@@ -1,5 +1,3 @@
-"""Grouped frame rotations and explicit gather/scatter operations."""
-
 import torch
 
 from ....utils.layout import permute

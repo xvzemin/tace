@@ -1,5 +1,3 @@
-"""Grouped spherical couplings with channel GEMMs and exact CG coefficients."""
-
 import torch
 from e3nn import o3
 

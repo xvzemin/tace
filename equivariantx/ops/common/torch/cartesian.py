@@ -1,5 +1,3 @@
-"""Cartesian delta/epsilon products and their exact sparse coefficients."""
-
 import math
 from functools import lru_cache
 from itertools import product

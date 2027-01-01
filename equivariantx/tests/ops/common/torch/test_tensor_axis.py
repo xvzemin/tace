@@ -1,5 +1,3 @@
-"""Broadcast tensor-axis values, exact derivatives and functional transforms."""
-
 import pytest
 import torch
 

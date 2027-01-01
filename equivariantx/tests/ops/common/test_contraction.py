@@ -1,5 +1,3 @@
-"""Shared projection scheduling for native convolution programs."""
-
 import pytest
 import torch
 

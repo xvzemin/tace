@@ -1,5 +1,3 @@
-"""Native angular/channel products and differentiable CUDA adjoints."""
-
 from ....torch.co3.ictd import tensor_product as torch_kernel
 
 

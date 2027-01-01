@@ -1,5 +1,3 @@
-"""Test Cartesian O(2) gate derivatives and compilation."""
-
 import pytest
 import torch
 

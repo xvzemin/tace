@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Model precision contract; optimizer implementations are outside this boundary."""
 
 import torch
 from torch.utils._pytree import tree_leaves

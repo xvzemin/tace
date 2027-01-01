@@ -1,5 +1,3 @@
-"""Exact harmonic tensor products through coordinate-free O(2) restriction."""
-
 import torch
 from e3nn import o3
 

@@ -1,5 +1,3 @@
-"""Quaternion polynomials against independent Wigner degree recursion."""
-
 import pytest
 import torch
 

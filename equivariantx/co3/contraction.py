@@ -1,5 +1,3 @@
-"""Channel-wise contractions of Cartesian O(3) tensors."""
-
 from ..o3.contraction import AsymmetricContraction as SphericalContraction
 from ..o3.paths import symmetric_contraction_paths
 from .ictd import TensorProduct

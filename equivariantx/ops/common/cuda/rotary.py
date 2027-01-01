@@ -1,5 +1,3 @@
-"""CUDA evaluation of rotary products."""
-
 from functools import lru_cache
 
 import torch

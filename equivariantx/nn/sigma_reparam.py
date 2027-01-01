@@ -1,5 +1,3 @@
-"""Spectral reparameterization of matrices and complete irrep channel maps."""
-
 import torch
 from torch.nn import functional as F
 

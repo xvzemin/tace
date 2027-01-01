@@ -1,5 +1,3 @@
-"""Indexed bilinear contractions and their transposes."""
-
 from math import gcd
 
 import torch

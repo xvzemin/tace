@@ -1,5 +1,3 @@
-"""Aligned spherical products without magnetic copies of channel weights."""
-
 import math
 
 import torch

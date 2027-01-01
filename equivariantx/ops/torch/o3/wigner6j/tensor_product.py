@@ -1,5 +1,3 @@
-"""Shared channel projections and exact angular transposes for Racah products."""
-
 import math
 
 import torch

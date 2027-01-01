@@ -1,5 +1,3 @@
-"""Cartesian harmonic polynomials and sparse delta/epsilon contractions."""
-
 import math
 from collections import defaultdict
 from fractions import Fraction

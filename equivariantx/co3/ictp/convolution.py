@@ -1,5 +1,3 @@
-"""Edge-local irreducible Cartesian products and graph reduction."""
-
 import math
 from collections import defaultdict
 from functools import lru_cache

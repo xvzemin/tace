@@ -1,5 +1,3 @@
-"""Shared numerical-test settings and isolation of process-wide state."""
-
 import pytest
 
 import equivariantx as eqx  # noqa: F401 - Load constants before importing legacy e3nn modules.

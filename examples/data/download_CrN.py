@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Download and split the CrN collinear magnetic dataset."""
-
 import urllib.request
 from contextlib import ExitStack
 from pathlib import Path

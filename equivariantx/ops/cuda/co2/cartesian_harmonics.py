@@ -1,5 +1,3 @@
-"""Native planar Cartesian harmonics and exact compact-space adjoints."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

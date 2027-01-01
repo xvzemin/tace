@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""MAD-2.0 r²SCAN data from Materials Cloud, record v2cas-xh553."""
 
 from itertools import islice
 

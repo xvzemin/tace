@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Whole-model CUDA programs for TACE-7M, TACE-L and TECE-RRA."""
 
 from importlib import import_module
 

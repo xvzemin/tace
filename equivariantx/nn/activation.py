@@ -1,5 +1,3 @@
-"""Polynomial approximations of scalar activation functions."""
-
 import math
 
 import torch

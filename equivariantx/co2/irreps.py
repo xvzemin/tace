@@ -1,5 +1,3 @@
-"""Representation metadata for two-dimensional Cartesian tensors."""
-
 from collections import namedtuple
 from typing import NamedTuple
 

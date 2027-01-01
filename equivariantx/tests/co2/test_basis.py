@@ -1,5 +1,3 @@
-"""Test planar projectors, path matrices and Cartesian O(2) basis changes."""
-
 import pytest
 import torch
 

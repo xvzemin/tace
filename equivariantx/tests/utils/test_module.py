@@ -1,5 +1,3 @@
-"""Test module copying, conversion and default floating-point dtypes."""
-
 import pytest
 import torch
 

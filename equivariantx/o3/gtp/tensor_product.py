@@ -1,5 +1,3 @@
-"""Gaunt tensor products of spherical features."""
-
 import math
 
 import torch

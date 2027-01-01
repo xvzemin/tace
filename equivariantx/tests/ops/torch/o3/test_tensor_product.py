@@ -1,5 +1,3 @@
-"""Factorized products, radial fusion and joint force-training graphs."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

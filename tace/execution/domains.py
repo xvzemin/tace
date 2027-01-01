@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Exact center-energy domains with shrinking directed message-passing halos."""
 
 from functools import cached_property
 

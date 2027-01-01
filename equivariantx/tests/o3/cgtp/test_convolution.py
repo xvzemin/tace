@@ -1,5 +1,3 @@
-"""Test sparse spherical Clebsch–Gordan convolution and path weights."""
-
 import os
 
 import pytest

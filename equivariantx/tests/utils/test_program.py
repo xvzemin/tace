@@ -1,5 +1,3 @@
-"""Analytic direction programs against ordinary automatic differentiation."""
-
 import pytest
 import torch
 

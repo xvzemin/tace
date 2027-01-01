@@ -1,5 +1,3 @@
-"""Cached operator specifications."""
-
 import json
 import zlib
 from ast import literal_eval

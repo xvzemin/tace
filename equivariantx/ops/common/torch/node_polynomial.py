@@ -1,5 +1,3 @@
-"""Angular polynomials of a single node channel and their transposes."""
-
 from functools import lru_cache
 from itertools import permutations
 

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""OMol25 training and validation releases with graph-level electronic states."""
 
 from .base import OCP, DatasetReader
 

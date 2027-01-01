@@ -1,18 +1,3 @@
-"""Time equivalent CGTP implementations and alternative tensor-product families.
-
-Exact rows must reproduce the same e3nn map before timing. Family rows need
-not have equal expressivity, parameter counts, or storage. Gaunt omits odd
-angular-sum couplings; matrix factors tie paths; O(2)-Linear applies a single
-source-only local map without a gate and is not an arbitrary binary TP.
-Aligned CGTP uses one axis per edge but multiple axes for an arbitrary tensor.
-Wigner 6j uses a fixed unit third input here, not a magnetic convolution.
-ICTP and ICTD both take and return full irreducible tensors in Cartesian space.
-Each exact interaction keeps one channel block per path through scatter.
-A binary product does not measure gather/scatter or radial/graph fusion. Even a
-complete interaction is not an end-to-end benchmark: fix the architecture,
-weights, requested derivatives and hardware to compare deployed MLIPs.
-"""
-
 import argparse
 import statistics
 import time
@@ -340,8 +325,24 @@ def plot(rows, output):
         save_figure(fig, output / stage)
 
 
+BENCHMARK_DESCRIPTION = """Time equivalent CGTP implementations and alternative tensor-product families.
+
+Exact rows must reproduce the same e3nn map before timing. Family rows need
+not have equal expressivity, parameter counts, or storage. Gaunt omits odd
+angular-sum couplings; matrix factors tie paths; O(2)-Linear applies a single
+source-only local map without a gate and is not an arbitrary binary TP.
+Aligned CGTP uses one axis per edge but multiple axes for an arbitrary tensor.
+Wigner 6j uses a fixed unit third input here, not a magnetic convolution.
+ICTP and ICTD both take and return full irreducible tensors in Cartesian space.
+Each exact interaction keeps one channel block per path through scatter.
+A binary product does not measure gather/scatter or radial/graph fusion. Even a
+complete interaction is not an end-to-end benchmark: fix the architecture,
+weights, requested derivatives and hardware to compare deployed MLIPs.
+"""
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=BENCHMARK_DESCRIPTION)
     p.add_argument("--suites", nargs="+", choices=SUITES, default=list(SUITES))
     p.add_argument(
         "--workloads", nargs="+", choices=("conv", "tp"), default=["conv", "tp"]
@@ -398,7 +399,7 @@ def main():
     dtype = getattr(torch, args.dtype)
     torch.set_default_dtype(dtype)
     torch.set_float32_matmul_precision("highest")
-    print(__doc__, flush=True)
+    print(BENCHMARK_DESCRIPTION, flush=True)
     rows = sweep(args, device, dtype, backend)
     plot(rows, args.output)
     print(args.output.resolve())

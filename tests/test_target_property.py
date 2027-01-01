@@ -1,5 +1,3 @@
-"""Data handling, equivariance and training for target properties."""
-
 from copy import deepcopy
 from unittest.mock import Mock, patch
 
@@ -35,9 +33,9 @@ from tace.models.spherical.readout import (
 )
 from tace.models.spherical.representation import PairRepresentation
 from tace.models.utils import get_target_irreps
-from tace.training.loss import WeightedSumLoss
-from tace.training.loss.common import hessian_loss, prepare_tensor_loss_counts
-from tace.training.loss.uncertainty import UncertaintyLoss
+from tace.training.loss import UncertaintyLoss, WeightedSumLoss
+from tace.training.loss.hessian import hessian_loss
+from tace.training.loss.labels import prepare_tensor_loss_counts
 from tace.training.metrics import SourceMetrics
 from tace.utils.precision import configure_model_precision, torch_default_dtype
 
@@ -2100,7 +2098,7 @@ def test_extra_global_batch_matches_joint_gradients(
 @pytest.mark.parametrize("loss_cls", [WeightedSumLoss, UncertaintyLoss])
 def test_full_hessian_evaluation_separates_labels(device, loss_cls):
     from tace.dataset.dataloader import evaluation_batches
-    from tace.training.loss.weighted_sum import evaluate_hessian
+    from tace.training.loss.hessian import evaluate_hessian
 
     model = small_model(DTYPE, device, joint=True, mlp_norm="layer_norm").eval()
     model.reset_target_property(["hessian"])

@@ -3,18 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Demonstrate why pair data do not uniquely determine magnetic one-body energy.
-
-The synthetic collinear model is
-
-    E(m1, m2) = U(m1) + U(m2) + J m1 m2,
-    U(m) = W[0] m**2 + W[1] m**4.
-
-Run with::
-
-    python examples/misc/magnetic_onebody_demo.py --output /tmp/onebody.png
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -156,7 +144,19 @@ def main(output: Path) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="""Demonstrate why pair data do not uniquely determine magnetic one-body energy.
+
+The synthetic collinear model is
+
+    E(m1, m2) = U(m1) + U(m2) + J m1 m2,
+    U(m) = W[0] m**2 + W[1] m**4.
+
+Run with::
+
+    python examples/misc/magnetic_onebody_demo.py --output /tmp/onebody.png
+"""
+    )
     parser.add_argument(
         "--output", type=Path, default=Path("magnetic_onebody_demo.png")
     )

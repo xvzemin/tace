@@ -1,5 +1,3 @@
-"""Degree-wise frame rotations and their recursive transposes."""
-
 import torch
 
 from ...utils.outputs import rotation_output

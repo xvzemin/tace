@@ -1,5 +1,3 @@
-"""Test spherical sampling grids, quadrature and harmonic transforms."""
-
 import math
 
 import pytest

@@ -1,1 +1,0 @@
-"""Gaunt tensor-product tests."""

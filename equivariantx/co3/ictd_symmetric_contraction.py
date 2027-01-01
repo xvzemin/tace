@@ -1,5 +1,3 @@
-"""ICTD uuu symmetric contractions with fully connected coefficient maps."""
-
 import math
 
 from ..o3.symmetric_contraction import UuuFullyConnectedSymmetricContraction

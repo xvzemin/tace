@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Native edge scheduling with exact recursively generated mixed adjoints."""
 
 import os
 from functools import lru_cache

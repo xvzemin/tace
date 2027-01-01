@@ -1,5 +1,3 @@
-"""Bounded element groups expressed as ordinary differentiable Torch operations."""
-
 import torch
 from torch._subclasses.fake_tensor import is_fake
 from torch.fx.experimental.proxy_tensor import get_proxy_mode

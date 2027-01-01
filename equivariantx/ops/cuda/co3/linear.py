@@ -1,5 +1,3 @@
-"""Native shared channel maps in the CO3 representation layout."""
-
 from ....utils.autograd import forward_ad_active
 from ...common.cuda.channel_linear import evaluate
 from ...common.torch.channel_linear import supported

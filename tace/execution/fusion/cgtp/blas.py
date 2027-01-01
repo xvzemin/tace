@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Process-local cuBLAS heuristics for concurrent kernel experiments."""
 
 import ctypes
 from contextlib import contextmanager

@@ -82,7 +82,7 @@ def update_sigma_reparam(model, iterations=1):
 @torch.no_grad()
 def spectral_step(model, optimizer):
     """Replay fixed-shape power iterations after the sharded optimizer update."""
-    from tace.training.optimizer.hybrid_muon import ShardedMuon
+    from tace.training.optimizer.muon import ShardedMuon
 
     if not isinstance(optimizer, ShardedMuon) or hasattr(model, "finetune_config"):
         return update_sigma_reparam(model)

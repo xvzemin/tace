@@ -1,5 +1,3 @@
-"""Download the HEA25 training structures from Materials Cloud."""
-
 import hashlib
 import shutil
 from pathlib import Path

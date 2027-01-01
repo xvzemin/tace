@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Eager Kokkos ML-IAP: host halo exchange, rank-local message reductions."""
 
 import logging
 from pathlib import Path

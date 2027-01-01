@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""OC25 energy and force labels for catalyst structures."""
 
 from .base import OCP, DatasetReader
 

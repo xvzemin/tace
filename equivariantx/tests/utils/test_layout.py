@@ -1,5 +1,3 @@
-"""Feature permutations composed with nonlinear upstream operations."""
-
 import pytest
 import torch
 

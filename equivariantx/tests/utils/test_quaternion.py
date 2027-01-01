@@ -1,5 +1,3 @@
-"""Test quaternion rotation coefficients."""
-
 import torch
 from e3nn import o3
 

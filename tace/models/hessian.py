@@ -3,25 +3,21 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Direct Hessian geometry, acoustic sum rule and conservative curvature.
-
-References
-----------
-* Hutchinson (1989), stochastic trace estimation with random signs.
-  https://doi.org/10.1080/03610918908812806
-* Pearlmutter (1994), Fast Exact Multiplication by the Hessian.
-  https://doi.org/10.1162/neco.1994.6.1.147
-* Burger et al. (2026), HIP: Hessian Interatomic Potentials without derivatives.
-  https://doi.org/10.1038/s43588-026-01066-x
-* Rodriguez et al. (2026), Projected Hessian Learning.
-  https://doi.org/10.1088/2632-2153/aeac9b
-* Yin et al. (2026), Hessian-informed training with stochastic projections.
-  https://arxiv.org/abs/2603.25373
-* Koker et al. (2026), PFT: Phonon Fine-tuning for Machine Learned Interatomic Potentials.
-  https://proceedings.mlr.press/v306/koker26a.html
-* Burger et al. (2026), Scaling Hessian Interatomic Potentials via Self-Distillation.
-  https://arxiv.org/abs/2612.36853
-"""
+# References:
+# * Hutchinson (1989), stochastic trace estimation with random signs.
+#   https://doi.org/10.1080/03610918908812806
+# * Pearlmutter (1994), Fast Exact Multiplication by the Hessian.
+#   https://doi.org/10.1162/neco.1994.6.1.147
+# * Burger et al. (2026), HIP: Hessian Interatomic Potentials without derivatives.
+#   https://doi.org/10.1038/s43588-026-01066-x
+# * Rodriguez et al. (2026), Projected Hessian Learning.
+#   https://doi.org/10.1088/2632-2153/aeac9b
+# * Yin et al. (2026), Hessian-informed training with stochastic projections.
+#   https://arxiv.org/abs/2603.25373
+# * Koker et al. (2026), PFT: Phonon Fine-tuning for Machine Learned Interatomic Potentials.
+#   https://proceedings.mlr.press/v306/koker26a.html
+# * Burger et al. (2026), Scaling Hessian Interatomic Potentials via Self-Distillation.
+#   https://arxiv.org/abs/2612.36853
 
 import torch
 from torch.fx.experimental.symbolic_shapes import statically_known_true

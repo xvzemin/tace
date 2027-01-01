@@ -1,5 +1,3 @@
-"""Cartesian reference paths and compact projected angular contractions."""
-
 import math
 
 import torch

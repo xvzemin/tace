@@ -1,5 +1,3 @@
-"""Fourier transforms for real O(2) representations."""
-
 import math
 from collections import Counter
 

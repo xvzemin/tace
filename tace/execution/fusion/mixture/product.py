@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Frozen degree-wise channel projections for the 7M bilinear product."""
 
 from ast import literal_eval
 from functools import lru_cache

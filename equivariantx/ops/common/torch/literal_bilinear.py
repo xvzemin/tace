@@ -1,5 +1,3 @@
-"""Short fixed bilinear expressions with recursive exact transposes."""
-
 import torch
 
 from ....utils.autograd import torch_gradient_mask

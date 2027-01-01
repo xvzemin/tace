@@ -1,5 +1,3 @@
-"""Test frame transforms for Cartesian O(2) features."""
-
 import pytest
 import torch
 from e3nn import o3

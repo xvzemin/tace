@@ -1,5 +1,3 @@
-"""Aligned frame products through a complete force-loss parameter gradient."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

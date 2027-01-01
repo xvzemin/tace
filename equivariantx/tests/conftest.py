@@ -1,5 +1,3 @@
-"""Numerical-test settings for EQX."""
-
 import pytest
 import torch
 

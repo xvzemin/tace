@@ -1,5 +1,3 @@
-"""Native channelwise AOTI packages independent of EQX at runtime."""
-
 import os
 import subprocess
 import sys

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Structural checks shared by TACE execution schedules."""
 
 import torch
 from e3nn import o3

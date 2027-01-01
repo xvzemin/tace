@@ -1,5 +1,3 @@
-"""Check the angular constructions used only by the runnable examples."""
-
 import pytest
 import torch
 from e3nn import o3

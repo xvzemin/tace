@@ -1,5 +1,3 @@
-"""Cartesian graph convolutions with edge-local ICTP or a deferred ICTD projection."""
-
 import math
 from collections import defaultdict
 

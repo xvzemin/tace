@@ -1,5 +1,3 @@
-"""Compare Cartesian local-frame tensor products with O(3) coupling."""
-
 import pytest
 import torch
 from e3nn import o3

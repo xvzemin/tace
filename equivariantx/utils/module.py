@@ -1,5 +1,3 @@
-"""Module conversion and construction helpers."""
-
 from contextlib import contextmanager
 from copy import deepcopy
 

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Shared release paths and reader defaults for published datasets."""
 
 from dataclasses import dataclass
 from pathlib import Path

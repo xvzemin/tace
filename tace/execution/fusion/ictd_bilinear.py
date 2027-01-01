@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Gated ICTD products with element and expert coefficients."""
 
 from equivariantx.co3 import ChangeOfBasis, Projector
 from equivariantx.co3.ictd_symmetric_contraction import (

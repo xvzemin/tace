@@ -1,5 +1,3 @@
-"""Node-level angular coupling with shared edge channel projections."""
-
 from .... import config
 
 

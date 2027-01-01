@@ -1,5 +1,3 @@
-"""Operands and expression schedules for local O(2) convolutions."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from torch.fx.experimental.symbolic_shapes import statically_known_true

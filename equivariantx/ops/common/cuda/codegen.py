@@ -1,5 +1,3 @@
-"""CUDA source generation for sparse contractions and frame geometry."""
-
 import math
 from collections import Counter, defaultdict
 from functools import lru_cache

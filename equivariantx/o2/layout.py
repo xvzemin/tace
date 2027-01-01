@@ -1,5 +1,3 @@
-"""O(2) feature layouts and Wigner matrix indexing."""
-
 import math
 
 from ..utils.layout import TransposeIrrepsLayout as BaseTransposeIrrepsLayout

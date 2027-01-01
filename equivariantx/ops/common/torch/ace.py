@@ -1,5 +1,3 @@
-"""Differentiable sparse products for indexed ACE and expert schedules."""
-
 import torch
 
 from ....utils.metadata import decode_plans, parse_metadata

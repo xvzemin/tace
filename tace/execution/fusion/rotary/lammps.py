@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""TECE-RRA inference with complete receiver neighborhoods."""
 
 from functools import partial
 from pathlib import Path

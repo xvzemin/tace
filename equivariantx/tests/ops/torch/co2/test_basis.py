@@ -1,5 +1,3 @@
-"""Planar signed projections and independent matrix derivatives."""
-
 import pytest
 import torch
 from torch.fx.experimental.dynamic_spec import (

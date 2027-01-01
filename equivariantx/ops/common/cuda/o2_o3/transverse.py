@@ -1,5 +1,3 @@
-"""Spherical contractions of transverse irreducible tensors."""
-
 import math
 from collections import Counter
 from functools import lru_cache

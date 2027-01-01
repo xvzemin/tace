@@ -1,5 +1,3 @@
-"""Native quaternion programs preserve ordinary forward-mode tangents."""
-
 import pytest
 import torch
 

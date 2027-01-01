@@ -1,5 +1,3 @@
-"""Shared channel GEMMs followed by a native fixed angular readout."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

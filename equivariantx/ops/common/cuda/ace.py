@@ -1,5 +1,3 @@
-"""Specialized sparse ACE kernels and transposed contractions."""
-
 from collections import Counter, defaultdict
 from functools import lru_cache
 

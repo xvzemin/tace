@@ -1,5 +1,3 @@
-"""Native circular powers with an exact differentiable analytic adjoint."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

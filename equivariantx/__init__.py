@@ -1,5 +1,3 @@
-"""Spherical and Cartesian O(3)/O(2) operators and fused convolutions."""
-
 from contextlib import nullcontext
 from importlib import import_module
 

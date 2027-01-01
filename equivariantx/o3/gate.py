@@ -1,5 +1,3 @@
-"""Scalar activations and gated spatial representations."""
-
 import math
 
 import torch

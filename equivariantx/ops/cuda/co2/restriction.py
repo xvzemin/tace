@@ -1,5 +1,3 @@
-"""Native coordinate-free restriction built from reusable tensor axes."""
-
 import torch
 
 from ....utils.autograd import forward_ad_active

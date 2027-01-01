@@ -2,5 +2,3 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-
-"""Structure readers and on-disk graph storage."""

@@ -1,5 +1,3 @@
-"""Shared symmetry checks and joint training fixtures for O(2) tests."""
-
 import torch
 
 from equivariantx import o2

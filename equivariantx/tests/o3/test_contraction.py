@@ -1,5 +1,3 @@
-"""Path and backend checks for independent and repeated factors."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Bounded CPU contraction ordering and force-training gradients."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

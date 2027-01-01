@@ -1,5 +1,3 @@
-"""Shared numerical test utilities."""
-
 import sys
 
 import pytest

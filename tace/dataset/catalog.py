@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Registry of pretraining readers and per-head isolated-atom references."""
 
 from functools import cache
 from pathlib import Path

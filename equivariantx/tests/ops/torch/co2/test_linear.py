@@ -1,5 +1,3 @@
-"""Cartesian channel paths against the ordinary Torch reference switch."""
-
 import torch
 
 from equivariantx import co2

@@ -1,5 +1,3 @@
-"""Couple spherical features to edge harmonics in a local frame."""
-
 import math
 from typing import Optional, Sequence
 

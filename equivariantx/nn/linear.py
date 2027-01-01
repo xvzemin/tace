@@ -1,5 +1,3 @@
-"""Weight layouts shared by equivariant linear maps."""
-
 import math
 
 import torch

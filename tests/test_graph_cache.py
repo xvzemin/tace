@@ -1,5 +1,3 @@
-"""Graph construction, cache storage and restart behavior."""
-
 import json
 import multiprocessing
 import os

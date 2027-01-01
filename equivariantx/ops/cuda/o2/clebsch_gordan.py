@@ -1,5 +1,3 @@
-"""Native sparse real O(2) products and exact recursive adjoints."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

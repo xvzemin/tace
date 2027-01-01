@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Select live TF32 GEMM algorithms for radial and node-gradient reductions.
-
-This opt-in post-autodiff operator retains FP32 tensors and accumulation.
-Plans contain layouts/algorithm choices, never cached parameter values or
-output buffers. Calibration runs before CUDA Graph capture.
-"""
 
 import ctypes as ct
 import json

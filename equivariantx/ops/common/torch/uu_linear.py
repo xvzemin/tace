@@ -1,5 +1,3 @@
-"""Channel-preserving path sums with exact bilinear adjoints."""
-
 import math
 
 import torch

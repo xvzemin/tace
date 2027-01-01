@@ -1,5 +1,3 @@
-"""Compiler passes and AOTInductor packaging."""
-
 import hashlib
 import re
 from pathlib import Path

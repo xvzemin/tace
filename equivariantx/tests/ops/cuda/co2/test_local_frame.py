@@ -1,5 +1,3 @@
-"""Native rectangular frame contractions in independent joint AOTI packages."""
-
 import os
 import subprocess
 import sys

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""TACE model conversion, parameter ownership and local-owner ML-IAP export."""
 
 import copy
 from pathlib import Path

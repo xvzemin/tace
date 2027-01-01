@@ -1,5 +1,3 @@
-"""Fixed sparse coefficients for projected Cartesian delta/epsilon products."""
-
 from .sparse_coefficients import bilinear_tables
 from .torch.cartesian import normalized_coefficients
 

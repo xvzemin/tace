@@ -2,14 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Whole-training scheduling of explicit mixed parameter derivatives.
-
-A force-training graph often computes node and weight adjoints during the tangent
-sweep, computes its second contribution during the final reverse sweep, then
-adds the two arrays. When the early result has no other consumer, it can be
-evaluated in the later native program. This preserves all terms while avoiding
-one materialized output and its subsequent full-array addition.
-"""
 
 import hashlib
 import logging

@@ -31,7 +31,7 @@ from tace.models.spherical.mtace import MagneticBasis
 from tace.models.spherical.product import SymmetricContraction
 from tace.models.spherical.readout import DirectHessianReadout, EdgeReadout
 from tace.models.spherical.scatter_norm import ScatterNorm
-from tace.training.loss.uncertainty import UncertaintyLoss
+from tace.training.loss import UncertaintyLoss
 
 # Exclude all parameters recursively, including those of child modules.
 NO_WEIGHT_DECAY_MODULES = (
@@ -385,7 +385,7 @@ def get_optimizer_param_groups(
     weight_decay : float
         Decay for parameters outside the exclusion rules.
     use_muon : bool
-        Automatically select semantic matrices for HybridMuon.
+        Automatically select semantic matrices for Muon.
     muon_mode : {'2d', 'flat', 'slice'}
         Validate the optimizer's requested default. Automatic Muon groups use
         ``'slice'``: ordinary matrices are unchanged, while leading element,
@@ -444,13 +444,13 @@ def get_optimizer_param_groups(
         ]
         if packed:
             logging.warning(
-                "HybridMuon keeps %d packed weights on Adam. Their element, expert, "
+                "Muon keeps %d packed weights on Adam. Their element, expert, "
                 "channel and instruction axes must not be inferred from shape.",
                 len(packed),
             )
         if unknown:
             logging.warning(
-                "HybridMuon uses Adam for parameters without a declared role: %s. "
+                "Muon uses Adam for parameters without a declared role: %s. "
                 "Define their module rules in parameter_rules before using Muon.",
                 ", ".join(unknown),
             )
@@ -476,7 +476,7 @@ def get_optimizer_param_groups(
         )
         total_count = sum(param.numel() for _, param in named_params)
         logging.info(
-            "HybridMuon parameters: Muon=%d, Adam=%d",
+            "Optimizer parameters: Muon=%d, Adam=%d",
             muon_count,
             total_count - muon_count,
         )

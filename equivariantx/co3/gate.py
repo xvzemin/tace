@@ -1,5 +1,3 @@
-"""Normalized scalar activations and gated Cartesian tensors."""
-
 import torch
 from e3nn.nn import Activation as ScalarActivation
 

@@ -1,5 +1,3 @@
-"""Independent quadrature and coefficient evaluation for Gaunt products."""
-
 import torch
 
 

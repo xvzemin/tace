@@ -1,5 +1,3 @@
-"""O(2) feature blocks and Wigner row selection."""
-
 import pytest
 
 from equivariantx import o2

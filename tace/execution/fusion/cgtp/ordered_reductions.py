@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Stable node ownership for explicit matrix index-adds, including density.
-
-These post-differentiation rewrites preserve all summands. They remove atomic
-update order from early model values, where TF32 and a force-loss derivative
-can amplify otherwise tiny differences between identical executions.
-"""
 
 from functools import lru_cache
 

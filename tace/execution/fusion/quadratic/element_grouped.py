@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Species-grouped FP32/FP64 maps on native TACE-L features, without packing rows.
-
-One warp computes 32 output channels on four magnetic rows. Features stay
-in atom-major order; adjacent lanes reuse input channels via warp shuffles.
-The per-step permutation includes every species and is shared by all layers.
-"""
 
 from functools import lru_cache
 

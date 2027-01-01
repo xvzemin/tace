@@ -1,5 +1,3 @@
-"""Test Cartesian O(2) linear maps and their derivatives."""
-
 import pytest
 import torch
 

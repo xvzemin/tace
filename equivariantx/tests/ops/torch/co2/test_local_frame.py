@@ -1,5 +1,3 @@
-"""Shared CPU frame maps through the public Cartesian LocalFrame module."""
-
 import os
 import subprocess
 import sys

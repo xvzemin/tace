@@ -1,5 +1,3 @@
-"""Fused solid harmonics using EQX's differentiable row programs."""
-
 import torch
 
 from ....utils.harmonics import harmonic_row_program

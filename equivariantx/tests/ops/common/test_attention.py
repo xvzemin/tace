@@ -1,5 +1,3 @@
-"""Native segmented normalization with arbitrary functional derivatives."""
-
 import pytest
 import torch
 

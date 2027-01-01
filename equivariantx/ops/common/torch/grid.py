@@ -1,5 +1,3 @@
-"""Exact sheet changes and constant grid projections."""
-
 import math
 
 import torch

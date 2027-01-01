@@ -1,5 +1,3 @@
-"""Scalar activations and gate application in the declared storage layout."""
-
 import torch
 
 from ....utils.layout import permute

@@ -2,11 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Optional PTX cache priorities for streamed radial and reused node operands.
-
-Cache hints affect residency only; arithmetic, indexing and memory ordering
-remain unchanged. SM80+ fractional L2 hints are documented in NVIDIA PTX ISA.
-"""
 
 import os
 import re

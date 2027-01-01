@@ -1,5 +1,3 @@
-"""CUDA evaluation of packed Wigner matrices."""
-
 from weakref import ref
 
 import torch

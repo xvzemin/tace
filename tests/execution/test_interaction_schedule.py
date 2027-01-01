@@ -1,5 +1,3 @@
-"""Parity of a scheduled, non-release O3 interaction with the original layer."""
-
 import pickle
 from copy import deepcopy
 from functools import wraps

@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Replay the complete compiled loss and gradient program.
-
-Parameters and optimizer matrices retain their original addresses. Input
-buffers belong to each shape bucket; temporary allocations share one graph
-pool. The optimizer and all training state updates remain outside capture.
-"""
 
 import gc
 import logging

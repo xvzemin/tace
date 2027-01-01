@@ -1,5 +1,3 @@
-"""Coordinate-free restriction using shared tensor and symmetric axes."""
-
 import torch
 
 from ... import config

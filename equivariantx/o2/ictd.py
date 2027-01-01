@@ -1,5 +1,3 @@
-"""Irreducible decomposition of two-dimensional Cartesian tensors."""
-
 import torch
 
 from ..ops import resolve_backend

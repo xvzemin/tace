@@ -1,5 +1,3 @@
-"""Differentiable fixed cubic interpolation."""
-
 import math
 
 import torch

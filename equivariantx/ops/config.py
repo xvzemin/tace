@@ -1,5 +1,3 @@
-"""Internal execution switches, read before operator dispatch."""
-
 import shutil
 import sys
 from pathlib import Path

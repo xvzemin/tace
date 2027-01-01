@@ -1,5 +1,3 @@
-"""Torch angular products, grouped channel GEMMs, and reference paths."""
-
 from ... import config
 from ...common.torch import channel_product
 

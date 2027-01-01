@@ -1,5 +1,3 @@
-"""Fixed spherical transforms and their complete joint gradients."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

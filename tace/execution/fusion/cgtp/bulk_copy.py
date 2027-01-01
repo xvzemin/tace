@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Stage contiguous channel spans using Hopper bulk asynchronous copies."""
 
 import re
 from collections import defaultdict

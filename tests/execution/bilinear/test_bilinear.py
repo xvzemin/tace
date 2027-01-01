@@ -1,5 +1,3 @@
-"""Bilinear product outputs, derivatives and compiled execution."""
-
 import pytest
 import torch
 from e3nn import o3

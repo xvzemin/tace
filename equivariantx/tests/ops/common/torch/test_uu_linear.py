@@ -1,5 +1,3 @@
-"""Channelwise path algebra, broadcasts and recursive functional derivatives."""
-
 import pytest
 import torch
 

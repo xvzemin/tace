@@ -1,5 +1,3 @@
-"""Native tensor-axis dynamic compilation and independent AOTI loading."""
-
 import os
 import subprocess
 import sys

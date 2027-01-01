@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Single-rank Kokkos ML-IAP protocol for frozen local-owner force programs."""
 
 import torch
 

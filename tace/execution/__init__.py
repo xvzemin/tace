@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Execution planning for TACE models."""
 
 __all__ = ["optimize"]
 

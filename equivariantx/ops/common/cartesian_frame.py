@@ -1,5 +1,3 @@
-"""Cartesian frame and channel paths for streamed planar convolutions."""
-
 import torch
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 

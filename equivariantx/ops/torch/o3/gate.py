@@ -1,5 +1,3 @@
-"""Spherical gate evaluation using ordinary Torch operations."""
-
 import torch
 from e3nn.nn import Gate
 from torch.fx.experimental.proxy_tensor import get_proxy_mode

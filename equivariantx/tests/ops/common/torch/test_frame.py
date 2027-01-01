@@ -1,5 +1,3 @@
-"""Frame kernel transposes against native contractions."""
-
 import os
 import subprocess
 import sys

@@ -1,5 +1,3 @@
-"""Segmented softmax values and derivatives."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Native staged Cartesian transforms with an optional inline Torch schedule."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

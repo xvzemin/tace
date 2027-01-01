@@ -1,5 +1,3 @@
-"""Scalar activations and gate application in the declared storage layout."""
-
 import torch
 
 from ....co2.tensor_product import quarter_turn

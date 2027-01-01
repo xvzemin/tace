@@ -1,5 +1,3 @@
-"""Channel-linear maps for Cartesian O(2) tensors."""
-
 import torch
 
 from equivariantx import o2

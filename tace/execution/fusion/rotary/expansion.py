@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Local rotary-attention edge expansion and its input derivatives."""
 
 from collections import defaultdict
 from functools import lru_cache, partial

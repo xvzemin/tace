@@ -1,5 +1,3 @@
-"""Test Cartesian O(3) convolutions against explicit edge products."""
-
 import pytest
 import torch
 from e3nn import o3

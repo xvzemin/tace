@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Overlap independent parameter GEMMs with the explicit edge adjoint sweep.
-
-This module rewrites already differentiated graphs only. A paired operator
-forks and rejoins CUDA streams within one call, so Inductor sees its ordinary
-input/output lifetime contract and can keep its existing memory planner.
-"""
 
 import logging
 import operator

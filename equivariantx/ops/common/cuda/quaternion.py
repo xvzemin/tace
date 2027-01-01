@@ -1,5 +1,3 @@
-"""CUDA evaluation of quaternion polynomials."""
-
 from collections import defaultdict
 from functools import lru_cache
 

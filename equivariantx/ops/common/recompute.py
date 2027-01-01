@@ -1,5 +1,3 @@
-"""Bounded activation replay, including recursively replayed derivatives."""
-
 from collections import OrderedDict
 from itertools import count
 from threading import RLock

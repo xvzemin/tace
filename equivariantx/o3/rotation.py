@@ -1,5 +1,3 @@
-"""Infinitesimal rotations in the real spherical basis."""
-
 import math
 from functools import lru_cache
 

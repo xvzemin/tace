@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Share cotangent loads across all node-product adjoint outputs.
-
-A thread owns one node/channel and streams complete CG paths. It accumulates
-input adjoints in registers and writes each gate adjoint at the end of its
-path. Unlike separate output tiles, input and gate gradients reuse the same
-loaded cotangents. This is an opt-in component experiment after autodiff.
-"""
 
 import math
 from collections import defaultdict

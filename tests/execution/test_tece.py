@@ -1,5 +1,3 @@
-"""Test rotary TECE execution, compilation and export."""
-
 from types import SimpleNamespace
 
 import pytest

@@ -1,5 +1,3 @@
-"""Native fused sparse products with exact recursive transpose kernels."""
-
 import torch
 
 from ...precision import validate_uniform

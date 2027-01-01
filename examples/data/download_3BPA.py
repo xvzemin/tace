@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Download and extract the complete 3BPA dataset to ~/dataset/3BPA."""
-
 import shutil
 import urllib.request
 from pathlib import Path

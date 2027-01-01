@@ -1,5 +1,3 @@
-"""Symmetric polynomials and recursive multilinear adjoints."""
-
 import math
 from fractions import Fraction
 from functools import lru_cache

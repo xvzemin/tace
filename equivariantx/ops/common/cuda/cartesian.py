@@ -1,5 +1,3 @@
-"""Native Cartesian contractions before STF projection."""
-
 import math
 
 import torch

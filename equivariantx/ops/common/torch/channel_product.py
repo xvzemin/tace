@@ -1,5 +1,3 @@
-"""Sparse channel polynomials using differentiable gathers and reductions."""
-
 import math
 from collections import defaultdict
 from functools import lru_cache

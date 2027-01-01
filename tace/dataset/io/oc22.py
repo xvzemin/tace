@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Read OC22 S2EF-Total LMDB values without importing PyG."""
 
 import io
 import pickle

@@ -1,5 +1,3 @@
-"""Gradient selection and reduction utilities."""
-
 import torch
 
 

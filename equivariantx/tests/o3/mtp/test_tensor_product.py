@@ -1,5 +1,3 @@
-"""Compare matrix tensor products with Clebsch–Gordan coupling."""
-
 import math
 
 import pytest

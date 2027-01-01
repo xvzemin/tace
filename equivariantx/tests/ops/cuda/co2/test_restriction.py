@@ -1,5 +1,3 @@
-"""Native restriction and transverse maps in independently loaded force-loss packages."""
-
 import os
 import subprocess
 import sys

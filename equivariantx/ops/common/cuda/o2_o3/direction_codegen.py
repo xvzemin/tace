@@ -1,5 +1,3 @@
-"""CUDA contractions with sparse angular tensors and vector adjoints."""
-
 from functools import lru_cache
 
 from .....utils.geometry import angular_coefficients

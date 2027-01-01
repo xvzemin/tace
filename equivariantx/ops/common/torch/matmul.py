@@ -1,5 +1,3 @@
-"""Local IEEE matrix arithmetic for functional transformations."""
-
 import torch
 
 from ...precision import validate_uniform

@@ -1,5 +1,3 @@
-"""Test channel mixing in Cartesian convolution layouts."""
-
 import os
 import subprocess
 import sys

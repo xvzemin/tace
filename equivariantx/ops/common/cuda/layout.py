@@ -1,5 +1,3 @@
-"""CUDA permutations, gathers and indexed reductions."""
-
 from functools import lru_cache
 
 import torch

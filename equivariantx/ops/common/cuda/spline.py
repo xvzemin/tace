@@ -1,5 +1,3 @@
-"""Fixed cubic splines without an edge-by-coefficients workspace."""
-
 from .pointwise import evaluate as pointwise
 
 

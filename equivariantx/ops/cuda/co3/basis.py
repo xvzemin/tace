@@ -1,5 +1,3 @@
-"""CUDA Cartesian projection with compiler-visible rank-two kernels."""
-
 import torch
 
 from ....utils.autograd import forward_ad_active

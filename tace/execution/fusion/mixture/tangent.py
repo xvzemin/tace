@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Frozen distance-tangent evaluation of the two-hidden-layer 7M radial heads."""
 
 from contextvars import ContextVar
 from functools import lru_cache

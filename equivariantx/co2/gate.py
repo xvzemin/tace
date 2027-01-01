@@ -1,5 +1,3 @@
-"""Normalized scalar activations and Cartesian O(2) gates."""
-
 import torch
 
 from equivariantx import o2

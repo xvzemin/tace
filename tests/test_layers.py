@@ -1823,7 +1823,7 @@ def test_sigma_step_replay_and_weight_swap():
         spectral_step,
         update_sigma_reparam,
     )
-    from tace.training.optimizer.hybrid_muon import ShardedMuon
+    from tace.training.optimizer.muon import ShardedMuon
 
     model = enable_sigma_reparam(torchLinear(9, 16).cuda())
     reference = deepcopy(model)
@@ -2122,7 +2122,7 @@ def test_instruction_matrices_muon_and_sigma(device):
         fold_sigma_reparam,
         update_sigma_reparam,
     )
-    from tace.training.optimizer import HybridMuonOptimizer
+    from tace.training.optimizer import MuonOptimizer
     from tace.training.parameters import get_optimizer_param_groups, get_parameter_roles
 
     if device == "cuda" and not torch.cuda.is_available():
@@ -2141,7 +2141,7 @@ def test_instruction_matrices_muon_and_sigma(device):
     assert roles["sigma_reparam.0.gamma"] == "adam"
     assert tp.weight[0].shape == (8, 5) and tp.weight[1].shape == (3,)
     groups = get_optimizer_param_groups(tp, 0.0, use_muon=True)
-    optim = HybridMuonOptimizer(
+    optim = MuonOptimizer(
         groups, lr=0.01, muon_mode="slice", flash_muon=False, magma_muon=False
     )
     x, y = [
@@ -2171,7 +2171,7 @@ def test_effective_matrix_axes(kind, device):
         fold_sigma_reparam,
         update_sigma_reparam,
     )
-    from tace.training.optimizer import HybridMuonOptimizer
+    from tace.training.optimizer import MuonOptimizer
     from tace.training.parameters import get_optimizer_param_groups
 
     if device == "cuda" and not torch.cuda.is_available():
@@ -2200,7 +2200,7 @@ def test_effective_matrix_axes(kind, device):
     assert tuple(layer.weight[0].shape) == shape
     enable_sigma_reparam(layer)
     assert layer.sigma_reparam.blocks[0].gamma.shape == shape[:-2]
-    opt = HybridMuonOptimizer(
+    opt = MuonOptimizer(
         get_optimizer_param_groups(layer, 0.0, use_muon=True),
         lr=0.01,
         flash_muon=False,
@@ -2213,7 +2213,7 @@ def test_effective_matrix_axes(kind, device):
         initial = matrix[index].detach().clone()
         single = torch.nn.Parameter(initial.clone())
         single.grad = matrix.grad[index].clone()
-        reference = HybridMuonOptimizer(
+        reference = MuonOptimizer(
             [{"params": [single], "use_muon": True, "weight_decay": 0.0}],
             lr=0.01,
             flash_muon=False,

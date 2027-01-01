@@ -1,5 +1,3 @@
-"""Real spherical and solid harmonics."""
-
 import math
 
 import torch

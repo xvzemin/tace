@@ -1,5 +1,3 @@
-"""CUDA indexed channel contractions and their transposes."""
-
 from collections import defaultdict
 from functools import lru_cache
 

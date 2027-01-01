@@ -1,5 +1,3 @@
-"""Real O(2) irreducible representations and their direct sums."""
-
 from dataclasses import dataclass
 from typing import Iterator, NamedTuple, Optional, Sequence, Tuple, Union
 

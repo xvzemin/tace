@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Single-rank ML-IAP execution of the periodic TACE-L force graph."""
 
 from pathlib import Path
 

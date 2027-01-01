@@ -2,11 +2,8 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""
-This is an example for relaxing extended systems.
-Optimize the position and the cell simultaneously with autobatching.
-Before run, please pip install vesin
-"""
+
+# pip install vesin
 
 from pathlib import Path
 

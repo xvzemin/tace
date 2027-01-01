@@ -1,5 +1,3 @@
-"""Compiler-visible fused Clenshaw evaluation and exact polynomial adjoints."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CG, gate and irrep packing with recursive mixed derivatives.
-
-The physical result stores each irrep's complete node matrix contiguously.
-Its logical shape stays ``(nodes, features)``; :func:`packed_linear` consumes
-this layout. Learned matrices retain their original identities.
-"""
 
 import os
 import re

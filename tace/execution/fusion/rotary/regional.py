@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Trainable rotary-attention convolution on the host's existing local frames."""
 
 import torch
 

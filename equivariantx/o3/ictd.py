@@ -1,5 +1,3 @@
-"""Irreducible decomposition of three-dimensional Cartesian tensors."""
-
 import torch
 from e3nn import o3
 from e3nn.util import explicit_default_types

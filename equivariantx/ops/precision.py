@@ -1,5 +1,3 @@
-"""Operand precision shared by Torch and native kernels."""
-
 import torch
 
 SUPPORTED_DTYPES = (torch.float32, torch.float64)

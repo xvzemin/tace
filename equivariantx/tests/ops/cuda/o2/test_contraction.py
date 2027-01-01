@@ -1,5 +1,3 @@
-"""Native O(2) force-loss packages load without EQX in a separate process."""
-
 import pytest
 import torch
 

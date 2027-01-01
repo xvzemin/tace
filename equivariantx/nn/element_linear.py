@@ -1,5 +1,3 @@
-"""Indexed channel maps shared by the representation modules."""
-
 import torch
 
 from ..ops.precision import validate_module_precision

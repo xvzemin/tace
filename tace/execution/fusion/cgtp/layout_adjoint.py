@@ -2,11 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Partition and permutation adjoints without full-size zero scatter buffers.
-
-These are exact layout maps. Their explicit transposes remain differentiable,
-including mixed parameter/coordinate derivatives and forward-mode tangents.
-"""
 
 import torch
 

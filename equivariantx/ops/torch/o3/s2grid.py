@@ -1,5 +1,3 @@
-"""Fixed spherical quadratures with exact linear adjoints."""
-
 from ... import config
 from ...common.torch import grid
 

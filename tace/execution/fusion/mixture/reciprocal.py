@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Reciprocal radial projections for the frozen five-layer 7M force graph."""
 
 from contextvars import ContextVar
 from functools import lru_cache

@@ -2,9 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""
-This is an example for Static caculation for extended systems with autobatching.
-"""
 
 import torch
 import torch_sim as ts

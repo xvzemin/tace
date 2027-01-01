@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Channel-contiguous sparse bilinear programs with bucketed parallel reductions."""
 
 from collections import defaultdict
 from functools import lru_cache

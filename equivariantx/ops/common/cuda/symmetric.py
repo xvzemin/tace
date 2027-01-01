@@ -1,5 +1,3 @@
-"""CUDA evaluation of symmetric polynomials with indexed coefficients."""
-
 from collections import Counter
 from functools import lru_cache
 

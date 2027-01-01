@@ -1,5 +1,3 @@
-"""Neural network modules shared across representations."""
-
 from ..ops.common.fourier import fourier_radial
 from ..ops.common.spline import uniform_cubic_spline
 from ..ops.common.weights import ConvolutionWeights, indexed_rows, indexed_weights

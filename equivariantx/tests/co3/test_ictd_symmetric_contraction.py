@@ -1,5 +1,3 @@
-"""ICTD uuu fully connected symmetric contractions."""
-
 import pytest
 import torch
 

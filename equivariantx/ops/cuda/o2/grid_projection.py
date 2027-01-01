@@ -1,5 +1,3 @@
-"""Projected channelwise functions on two- and four-sheet Fourier grids."""
-
 from functools import lru_cache
 from math import isfinite
 

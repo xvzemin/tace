@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Opt-in provider for a TACE interaction's existing spherical RMS normalization."""
 
 from functools import partial
 from struct import Struct

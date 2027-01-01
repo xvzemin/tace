@@ -1,4 +1,3 @@
-// Compile and launch CUDA kernels for EquivariantX operators.
 // Copyright (c) 2026 Zemin Xu.
 #include <cuda.h>
 #include <nvrtc.h>

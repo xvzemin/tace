@@ -1,5 +1,3 @@
-"""Native transverse kernels with compact angular and channel scheduling."""
-
 from ...torch.co2 import o3_tensor_product as torch_kernel
 
 

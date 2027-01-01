@@ -1,5 +1,3 @@
-"""Native grid force gradients load from AOTI independently of EQX."""
-
 import os
 import subprocess
 import sys

@@ -760,8 +760,7 @@ def test_joint_training_gradients(
     from tace.execution.compile import joint
     from tace.models.adapter import TensorModel
     from tace.models.sigma_reparam import update_sigma_reparam
-    from tace.training.loss import WeightedSumLoss
-    from tace.training.loss.uncertainty import UncertaintyLoss
+    from tace.training.loss import UncertaintyLoss, WeightedSumLoss
 
     if "dynamic_shapes" not in inspect.signature(torch.compile).parameters:
         pytest.skip("Joint training requires explicit dynamic shapes")

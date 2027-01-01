@@ -1,5 +1,3 @@
-"""Local-owner ML-IAP protocol; the shared runner does not depend on a release."""
-
 import sys
 from types import SimpleNamespace
 

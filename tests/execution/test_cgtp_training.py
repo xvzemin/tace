@@ -1,5 +1,3 @@
-"""Compare joint CGTP training with the native model."""
-
 import os
 import subprocess
 import sys

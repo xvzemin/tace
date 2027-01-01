@@ -1,5 +1,3 @@
-"""Shared grid adjoints retain constants and support nested differentiation."""
-
 import pytest
 import torch
 

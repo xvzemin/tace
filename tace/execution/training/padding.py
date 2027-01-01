@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Bounded graph shapes with exactly masked dummy atoms for joint training.
-
-The real ``ptr`` and graph labels are retained. Dummy atoms have no connection
-to real atoms, contribute no energy, and are excluded from force-loss counts.
-Stress is optional; E/F runs do not create a strain graph.
-"""
 
 import torch
 

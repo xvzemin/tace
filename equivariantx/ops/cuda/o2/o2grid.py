@@ -1,5 +1,3 @@
-"""O(2) Fourier transforms and projected grid functions."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

@@ -1,1 +1,0 @@
-"""Gaunt-product Torch kernels."""

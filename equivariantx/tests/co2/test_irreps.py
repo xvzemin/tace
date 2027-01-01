@@ -1,5 +1,3 @@
-"""Test Cartesian O(2) representation matrices and time reversal."""
-
 import pytest
 import torch
 

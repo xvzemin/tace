@@ -1,5 +1,3 @@
-"""Test polynomial activations, their derivatives and equivariance."""
-
 import pytest
 import torch
 from e3nn import o3

@@ -1,5 +1,3 @@
-"""Compare local-frame tensor products with spherical O(3) coupling."""
-
 import pytest
 import torch
 from e3nn import o3

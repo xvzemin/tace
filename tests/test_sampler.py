@@ -1,5 +1,3 @@
-"""Coverage, distribution, bounded memory and checkpoint semantics of sampling."""
-
 import itertools
 import tracemalloc
 from pathlib import Path

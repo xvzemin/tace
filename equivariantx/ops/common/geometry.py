@@ -1,5 +1,3 @@
-"""Periodic displacements, their adjoints and angular derivatives."""
-
 import torch
 
 from ...utils.autograd import forward_ad_active, gradient_mask

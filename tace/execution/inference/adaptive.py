@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Choose direct evaluation or bounded CUDA Graph replay for frozen potentials."""
 
 from threading import get_ident
 

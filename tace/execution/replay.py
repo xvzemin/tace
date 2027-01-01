@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CUDA Graph execution for stateless tensor programs."""
 
 import logging
 from collections.abc import Sequence

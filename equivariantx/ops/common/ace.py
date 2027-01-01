@@ -1,5 +1,3 @@
-"""Sparse channel-wise products and their transposed contractions."""
-
 import torch
 
 from ...utils.autograd import gradient_mask

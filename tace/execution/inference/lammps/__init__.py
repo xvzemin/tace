@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""LAMMPS deployment helpers."""
 
 from ...registry import require_cuda
 

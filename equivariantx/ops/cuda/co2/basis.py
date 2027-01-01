@@ -1,5 +1,3 @@
-"""Native planar symmetric-traceless projection and compiler-visible reduction."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

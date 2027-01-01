@@ -1,5 +1,3 @@
-"""Local matrix arithmetic without reduced-precision products."""
-
 import pytest
 import torch
 

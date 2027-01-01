@@ -1,5 +1,3 @@
-"""One true graph package, one ASE runner and one bounded CUDA capture."""
-
 import json
 from concurrent.futures import ThreadPoolExecutor
 

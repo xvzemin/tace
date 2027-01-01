@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Download and split the Fe-DeepSpin LCAO dataset."""
-
 import urllib.request
 import zipfile
 from contextlib import ExitStack

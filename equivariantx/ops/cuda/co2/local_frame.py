@@ -1,5 +1,3 @@
-"""Native Cartesian frame maps sharing the rectangular tensor-axis kernel."""
-
 from functools import lru_cache
 
 import torch

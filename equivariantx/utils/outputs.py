@@ -1,5 +1,3 @@
-"""Output allocations shared by operator tracing and CUDA kernels."""
-
 import torch
 
 from .metadata import decode_plans, parse_metadata

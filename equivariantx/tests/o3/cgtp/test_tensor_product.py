@@ -1,5 +1,3 @@
-"""CG providers preserve e3nn paths, weights and mixed derivatives."""
-
 import os
 import subprocess
 import sys

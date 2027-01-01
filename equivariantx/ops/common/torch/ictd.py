@@ -1,5 +1,3 @@
-"""Complete and single-path irreducible Cartesian transforms."""
-
 import torch
 
 from ... import config

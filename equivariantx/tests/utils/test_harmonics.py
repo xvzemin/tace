@@ -1,5 +1,3 @@
-"""Exact harmonic coefficients and their expression programs."""
-
 import pytest
 import torch
 from e3nn import o3

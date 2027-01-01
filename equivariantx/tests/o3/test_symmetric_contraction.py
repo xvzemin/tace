@@ -1,5 +1,3 @@
-"""Uuu symmetric contractions with and without channel mixing."""
-
 import pytest
 import torch
 from e3nn import o3

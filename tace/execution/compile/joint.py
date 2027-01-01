@@ -13,8 +13,9 @@ from torch.func import functional_call
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from tace.dataset.quantity import PROPERTIES
+from tace.execution.training.gradients import ParameterLoss
 from tace.training.loss import BUILTIN_LOSSES, UncertaintyLoss, WeightedSumLoss
-from tace.training.loss.common import ParameterLoss, prepare_tensor_loss_counts
+from tace.training.loss.labels import prepare_tensor_loss_counts
 from tace.training.loss.registry import LOSS_FN
 
 from .compile import (

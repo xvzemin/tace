@@ -1,5 +1,3 @@
-"""Native geometry programs and their ordinary Torch evaluator."""
-
 import pytest
 import torch
 

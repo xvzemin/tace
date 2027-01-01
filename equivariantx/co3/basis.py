@@ -1,5 +1,3 @@
-"""Orthonormal path matrices and Cartesian coupling normalization."""
-
 from collections import defaultdict
 from functools import lru_cache
 from math import factorial, ldexp, prod, sqrt

@@ -1,5 +1,3 @@
-"""Two-dimensional Cartesian harmonic polynomials."""
-
 import torch
 
 from equivariantx import o2

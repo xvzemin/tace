@@ -1,5 +1,3 @@
-"""Indexed restriction and lifting in spherical transverse storage."""
-
 from .... import config
 from ...co2 import spherical as spherical_kernel
 

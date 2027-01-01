@@ -1,5 +1,3 @@
-"""Differentiable gathers, group packing and sparse column sums."""
-
 import torch
 
 from ....utils.metadata import parse_metadata

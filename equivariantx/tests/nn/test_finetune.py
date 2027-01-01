@@ -1,5 +1,3 @@
-"""Channel-only adaptation, derivatives and merging across representations."""
-
 import pytest
 import torch
 

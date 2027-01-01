@@ -1,5 +1,3 @@
-"""Segmented normalization against independent node-wise sums."""
-
 import pytest
 import torch
 

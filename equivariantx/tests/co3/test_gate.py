@@ -1,5 +1,3 @@
-"""Test Cartesian O(3) gates and elementwise products."""
-
 import pytest
 import torch
 from e3nn import nn

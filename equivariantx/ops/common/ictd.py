@@ -1,5 +1,3 @@
-"""Sparse CG schedules shared by two- and three-dimensional decompositions."""
-
 from functools import lru_cache
 
 import torch

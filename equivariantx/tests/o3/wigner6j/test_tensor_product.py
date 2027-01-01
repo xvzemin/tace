@@ -1,5 +1,3 @@
-"""Test Wigner-6j tensor products and shared path weights."""
-
 import pytest
 import torch
 from e3nn import o3

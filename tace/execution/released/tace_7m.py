@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Element-conditioned radial heads and node updates of TACE-7M."""
 
 import torch
 from torch.nn import functional as F

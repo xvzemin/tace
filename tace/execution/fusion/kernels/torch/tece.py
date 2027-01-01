@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Receiver-normalized local interactions in ordinary and tiled PyTorch."""
 
 from functools import lru_cache
 

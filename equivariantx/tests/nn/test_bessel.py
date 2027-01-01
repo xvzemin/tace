@@ -1,5 +1,3 @@
-"""Spherical Bessel values, radial derivatives and normalization."""
-
 import math
 
 import numpy as np

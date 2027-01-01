@@ -1,5 +1,3 @@
-"""Lightning training, graph replay and EMA state."""
-
 from copy import deepcopy
 from unittest.mock import Mock, call
 

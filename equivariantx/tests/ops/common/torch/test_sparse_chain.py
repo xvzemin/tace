@@ -1,5 +1,3 @@
-"""Sparse linear chains preserve arbitrary reverse and forward derivatives."""
-
 import pytest
 import torch
 

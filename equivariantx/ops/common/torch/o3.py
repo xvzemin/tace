@@ -1,5 +1,3 @@
-"""Sparse O(3) contractions and their ordinary Torch transposes."""
-
 import math
 from functools import lru_cache
 

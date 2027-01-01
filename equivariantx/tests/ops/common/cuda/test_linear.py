@@ -1,5 +1,3 @@
-"""Compiler-visible indexed maps and force-training adjoints."""
-
 import pytest
 import torch
 from e3nn import o3

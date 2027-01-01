@@ -8,13 +8,11 @@ import pytest
 import torch
 
 from equivariantx.nn import LoRAFT
-from tace.training.loss.uncertainty import UncertaintyLoss
-from tace.training.optimizer.hybrid_muon import HybridMuonOptimizer
+from tace.training.loss import UncertaintyLoss
+from tace.training.optimizer import MuonOptimizer
 
 
-@pytest.mark.parametrize(
-    "optimizer_name", ["Adam", "AdamW", "SGD", "HybridMuonOptimizer"]
-)
+@pytest.mark.parametrize("optimizer_name", ["Adam", "AdamW", "SGD", "MuonOptimizer"])
 @pytest.mark.parametrize("weight_decay", [None, 0.1])
 def test_optimizer_weight_decay(optimizer_name, weight_decay):
     from e3nn.nn import BatchNorm
@@ -43,8 +41,8 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
             self.cfg = {
                 "optimizer": {
                     "_target_": (
-                        "tace.training.optimizer.HybridMuonOptimizer"
-                        if optimizer_name == "HybridMuonOptimizer"
+                        "tace.training.optimizer.MuonOptimizer"
+                        if optimizer_name == "MuonOptimizer"
                         else f"torch.optim.{optimizer_name}"
                     ),
                     "lr": 0.01,
@@ -91,7 +89,7 @@ def test_optimizer_weight_decay(optimizer_name, weight_decay):
     optimizer = model.configure_optimizers()["optimizer"]
     expected_decay = weight_decay
     if expected_decay is None:
-        expected_decay = 0.001 if optimizer_name == "HybridMuonOptimizer" else 0.0
+        expected_decay = 0.001 if optimizer_name == "MuonOptimizer" else 0.0
     params = [p for group in optimizer.param_groups for p in group["params"]]
     assert len(params) == len({id(p) for p in params})
     assert {id(p) for p in params} == {
@@ -511,7 +509,7 @@ def test_optimizer_external_parameter_rules(callable_rules, caplog):
         with pytest.raises(TypeError, match="sequence of globs"):
             get_weight_decay_exclusions(model, {Channels: lambda module: patterns})
     assert "unknown" in caplog.text
-    optimizer = HybridMuonOptimizer(
+    optimizer = MuonOptimizer(
         groups, lr=0.01, muon_mode="flat", flash_muon=False, magma_muon=False
     )
     for param in model.parameters():
@@ -600,12 +598,12 @@ sys.meta_path.insert(0, NoTriton())
 
 import torch
 import tace.training.optimizer as optimizers
-assert "tace.training.optimizer.hybrid_muon" not in sys.modules
+assert "tace.training.optimizer.muon" not in sys.modules
 torch.set_num_threads(2)
 device = sys.argv[1]
 if device == "cpu":
     assert not torch.cuda.is_available()
-for optimizer_type in (torch.optim.Adam, torch.optim.AdamW, optimizers.HybridMuonOptimizer):
+for optimizer_type in (torch.optim.Adam, torch.optim.AdamW, optimizers.MuonOptimizer):
     model = torch.nn.Linear(8, 4).to(device)
     optimizer = optimizer_type(model.parameters(), lr=1e-3)
     for step in range(4):
@@ -614,7 +612,7 @@ for optimizer_type in (torch.optim.Adam, torch.optim.AdamW, optimizers.HybridMuo
         loss.backward()
         optimizer.step()
         assert torch.isfinite(loss)
-    if optimizer_type is optimizers.HybridMuonOptimizer:
+    if optimizer_type is optimizers.MuonOptimizer:
         assert bool(optimizer._graphs) == (device == "cuda")
 assert not any(name == "triton" or name.startswith("triton.") for name in sys.modules)
 """
@@ -632,7 +630,7 @@ assert not any(name == "triton" or name.startswith("triton.") for name in sys.mo
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_hybrid_muon_constructor_defaults():
+def test_muon_constructor_defaults():
     from inspect import Parameter, signature
 
     expected = {
@@ -651,13 +649,13 @@ def test_hybrid_muon_constructor_defaults():
         "use_foreach": None,
         "adam_patterns": (),
     }
-    parameters = signature(HybridMuonOptimizer).parameters
+    parameters = signature(MuonOptimizer).parameters
     assert tuple(parameters) == tuple(expected)
     for name, default in expected.items():
         assert parameters[name].default == default
         assert parameters[name].kind is Parameter.POSITIONAL_OR_KEYWORD
 
-    optimizer = HybridMuonOptimizer([torch.nn.Parameter(torch.ones(2, 3))])
+    optimizer = MuonOptimizer([torch.nn.Parameter(torch.ones(2, 3))])
     assert optimizer.defaults == {
         name: expected[name]
         for name in (
@@ -677,13 +675,13 @@ def test_hybrid_muon_constructor_defaults():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64, torch.bfloat16])
 @pytest.mark.parametrize("use_foreach", [False, True])
-def test_hybrid_muon_checkpoint(dtype, use_foreach):
+def test_muon_checkpoint(dtype, use_foreach):
     names = ("bias", "weight")
     params = [
         torch.nn.Parameter(torch.linspace(-0.3, 0.7, 3, dtype=dtype)),
         torch.nn.Parameter(torch.linspace(-0.8, 0.5, 6, dtype=dtype).reshape(2, 3)),
     ]
-    optimizer = HybridMuonOptimizer(
+    optimizer = MuonOptimizer(
         [{"params": params, "use_muon": False}],
         named_parameters=zip(names, params),
         use_foreach=use_foreach,
@@ -694,7 +692,7 @@ def test_hybrid_muon_checkpoint(dtype, use_foreach):
         optimizer.step()
 
     restored_params = [torch.nn.Parameter(p.detach().clone()) for p in params]
-    restored = HybridMuonOptimizer(
+    restored = MuonOptimizer(
         [{"params": restored_params, "use_muon": False}],
         named_parameters=zip(names, restored_params),
         use_foreach=use_foreach,
@@ -721,8 +719,8 @@ def test_hybrid_muon_checkpoint(dtype, use_foreach):
             torch.testing.assert_close(restored_param, param, rtol=0, atol=0)
 
 
-def test_hybrid_muon_parameter_groups():
-    optimizer = HybridMuonOptimizer([{"params": []}])
+def test_muon_parameter_groups():
+    optimizer = MuonOptimizer([{"params": []}])
     assert optimizer.shard() is optimizer
     optimizer.step()
     params = [torch.nn.Parameter(torch.ones(3)) for _ in range(2)]
@@ -741,11 +739,11 @@ def test_hybrid_muon_parameter_groups():
 
 @pytest.mark.parametrize("adam_patterns", [(), ("weight",)])
 @pytest.mark.parametrize("weight_decay", [0.0, 0.2])
-def test_hybrid_muon_zero_gradient_decay(adam_patterns, weight_decay):
+def test_muon_zero_gradient_decay(adam_patterns, weight_decay):
     shapes = ((), (4,), (2, 3), (3, 1, 4), (3, 4, 1), (3, 2, 1, 4))
     params = [torch.nn.Parameter(torch.ones(shape)) for shape in shapes]
     names = [f"weight_{index}" for index in range(len(params))]
-    optimizer = HybridMuonOptimizer(
+    optimizer = MuonOptimizer(
         params,
         lr=0.1,
         weight_decay=weight_decay,
@@ -768,10 +766,10 @@ def test_hybrid_muon_zero_gradient_decay(adam_patterns, weight_decay):
     assert ("momentum_buffer" in optimizer.state[params[2]]) == (not adam_patterns)
 
 
-def test_hybrid_muon_explicit_routes_and_patterns():
+def test_muon_explicit_routes_and_patterns():
     names = ("bias", "adam_weight", "adamw_weight", "adapter.weight", "weight")
     params = [torch.nn.Parameter(torch.ones(2, 3)) for _ in names]
-    optimizer = HybridMuonOptimizer(
+    optimizer = MuonOptimizer(
         [{"params": params[:-1]}, {"params": params[-1:], "use_muon": False}],
         named_parameters=zip(names, params),
         adam_patterns=("adapter",),
@@ -805,12 +803,12 @@ def test_hybrid_muon_explicit_routes_and_patterns():
         ("muon_mode", "unknown"),
     ],
 )
-def test_hybrid_muon_invalid_options_are_atomic(option, value):
+def test_muon_invalid_options_are_atomic(option, value):
     param = torch.nn.Parameter(torch.ones(2, 3))
     invalid = {option: value}
     with pytest.raises(ValueError):
-        HybridMuonOptimizer([param], **invalid)
-    optimizer = HybridMuonOptimizer(
+        MuonOptimizer([param], **invalid)
+    optimizer = MuonOptimizer(
         [param], named_parameters=[("weight", param)], adam_patterns=("weight",)
     )
     other = torch.nn.Parameter(torch.ones(2, 3))
@@ -828,9 +826,9 @@ def test_hybrid_muon_invalid_options_are_atomic(option, value):
     assert not optimizer.state
 
 
-def test_hybrid_muon_sparse_gradient_rejection_is_atomic():
+def test_muon_sparse_gradient_rejection_is_atomic():
     params = [torch.nn.Parameter(torch.ones(2, 3)) for _ in range(2)]
-    optimizer = HybridMuonOptimizer(
+    optimizer = MuonOptimizer(
         [{"params": params[:1], "use_muon": False}, {"params": params[1:]}]
     )
     params[0].grad = torch.ones_like(params[0])
@@ -847,14 +845,14 @@ def test_hybrid_muon_sparse_gradient_rejection_is_atomic():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("use_foreach", [False, True])
-def test_hybrid_muon_cuda_graph(dtype, use_foreach):
+def test_muon_cuda_graph(dtype, use_foreach):
     names = ("weight", "tensor_weight", "bias", "auxiliary_weight")
     params = [
         torch.nn.Parameter(torch.randn(shape, dtype=dtype, device="cuda"))
         for shape in ((4, 8), (2, 4, 8), (8,), (4, 8))
     ]
     eager_params = [torch.nn.Parameter(param.detach().clone()) for param in params]
-    optimizer = HybridMuonOptimizer(
+    optimizer = MuonOptimizer(
         [
             {"params": params[:2], "use_muon": True},
             {"params": params[2:], "use_muon": False},
@@ -862,7 +860,7 @@ def test_hybrid_muon_cuda_graph(dtype, use_foreach):
         named_parameters=zip(names, params),
         use_foreach=use_foreach,
     )
-    eager = HybridMuonOptimizer(
+    eager = MuonOptimizer(
         [
             {"params": eager_params[:2], "use_muon": True},
             {"params": eager_params[2:], "use_muon": False},
@@ -899,20 +897,20 @@ def test_hybrid_muon_cuda_graph(dtype, use_foreach):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
-def test_hybrid_muon_capture_with_pin_memory_thread():
+def test_muon_capture_with_pin_memory_thread():
     # A fresh process ensures pinning requests a new CUDA host allocation.
     script = r"""
 from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
-from tace.training.optimizer.hybrid_muon import HybridMuonOptimizer
+from tace.training.optimizer import MuonOptimizer
 
 torch.manual_seed(17)
 parameter = torch.nn.Parameter(torch.randn(4, 8, device="cuda"))
 reference = torch.nn.Parameter(parameter.detach().clone())
-optimizer = HybridMuonOptimizer([parameter])
-eager = HybridMuonOptimizer([reference])
+optimizer = MuonOptimizer([parameter])
+eager = MuonOptimizer([reference])
 eager._graph_enabled = False
 step = optimizer._step_impl
 pinned = []
@@ -1084,8 +1082,8 @@ def test_muon_linear_matrices_are_independent(elements, experts):
         for p in selected
         for row in p.reshape(-1, *p.shape[-2:])
     ]
-    grouped = HybridMuonOptimizer(groups, lr=0.003)
-    reference = HybridMuonOptimizer(
+    grouped = MuonOptimizer(groups, lr=0.003)
+    reference = MuonOptimizer(
         [{"params": separate, "use_muon": True, "weight_decay": 0.001}], lr=0.003
     )
     torch.manual_seed(190)
@@ -1136,9 +1134,9 @@ def test_muon_gram_width_buckets_preserve_independent_updates(device):
     shapes = ((8, 17), (8, 31), (8, 2049), (25, 8), (3, 8, 19))
     params = [torch.nn.Parameter(torch.randn(shape, device=device)) for shape in shapes]
     reference = [torch.nn.Parameter(p.detach().clone()) for p in params]
-    optimizer = HybridMuonOptimizer([{"params": params, "use_muon": True}], lr=0.003)
-    separate = HybridMuonOptimizer([{"params": reference, "use_muon": True}], lr=0.003)
-    process = HybridMuonOptimizer._process_merged_gram_buckets
+    optimizer = MuonOptimizer([{"params": params, "use_muon": True}], lr=0.003)
+    separate = MuonOptimizer([{"params": reference, "use_muon": True}], lr=0.003)
+    process = MuonOptimizer._process_merged_gram_buckets
 
     def one_width(self, gram_buckets, **kwargs):
         for key, entries in gram_buckets.items():

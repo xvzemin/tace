@@ -1,6 +1,3 @@
-"""Native angular/channel products and differentiable CUDA adjoints."""
-
-
 def evaluate(module, input1, input2, weight):
     """Execute native product kernels for the validated instruction layout."""
     from equivariantx.ops.common.channel_product import tensor_product as cuda_product

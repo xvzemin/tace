@@ -1,5 +1,3 @@
-"""CUDA evaluation of channel-wise products."""
-
 from collections import defaultdict
 from functools import lru_cache
 

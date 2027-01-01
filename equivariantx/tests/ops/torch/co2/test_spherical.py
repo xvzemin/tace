@@ -1,5 +1,3 @@
-"""Sparse spherical operators in complete joint parameter gradients."""
-
 import os
 import subprocess
 import sys

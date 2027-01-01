@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""MDR Phonon PBE supercells from the PFT release (Figshare 31049869)."""
 
 from .base import DatasetReader
 

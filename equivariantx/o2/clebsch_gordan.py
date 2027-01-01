@@ -1,5 +1,3 @@
-"""Real O(2) coupling maps shared by tensor products, gates and contractions."""
-
 import math
 
 import torch

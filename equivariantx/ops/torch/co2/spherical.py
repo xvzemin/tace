@@ -1,5 +1,3 @@
-"""Sparse transverse couplings and an independent ordinary Torch reference."""
-
 import math
 
 import torch

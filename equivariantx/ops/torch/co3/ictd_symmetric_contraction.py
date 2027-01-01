@@ -1,5 +1,3 @@
-"""Cartesian projection and basis conversion for PyTorch contractions."""
-
 from collections import defaultdict
 
 from ...common.torch.basis import project_features

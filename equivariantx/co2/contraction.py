@@ -1,5 +1,3 @@
-"""Channel-wise contractions of planar Cartesian tensors."""
-
 from collections import defaultdict
 from functools import lru_cache
 

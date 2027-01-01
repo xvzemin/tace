@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""AOTInductor export and loading for TACE execution and EquivariantX operators."""
 
 import json
 import sys

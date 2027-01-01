@@ -1,5 +1,3 @@
-"""Shared feature permutations with inverse-permutation derivatives."""
-
 import torch
 
 from ..ops import config

@@ -1,5 +1,3 @@
-"""Degree-wise frame rotation entrypoints."""
-
 import pytest
 import torch
 

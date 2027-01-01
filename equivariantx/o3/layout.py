@@ -1,5 +1,3 @@
-"""Irrep feature layouts."""
-
 from e3nn.o3 import Irreps
 
 from ..utils.layout import TransposeIrrepsLayout as BaseTransposeIrrepsLayout

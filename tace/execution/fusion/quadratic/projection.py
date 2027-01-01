@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Bounded radial-projection reuse in the frozen TACE-L force graph."""
 
 import torch
 

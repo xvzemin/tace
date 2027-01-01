@@ -17,7 +17,7 @@ from omegaconf import ListConfig
 
 from tace.dataset.quantity import PROPERTIES
 
-from .common import free_force_mask, loss_inputs, prepare_tensor_loss_counts
+from .labels import free_force_mask, loss_inputs, prepare_tensor_loss_counts
 
 LOSS_FN: dict[str, Callable] = {}
 
@@ -31,7 +31,8 @@ def register_loss(func: Callable = None, *, key: str = None):
         scope = PROPERTIES.get(name, {}).get("scope")
         per_atom = scope == "per-atom"
         local_mean = (
-            not loss_name.endswith(("_free_forces", "_curl_direct_forces"))
+            not loss_name.endswith("_free_forces")
+            and not is_regularizer(loss_name)
             and scope in {"per-system", "per-atom"}
             and name
             not in {
@@ -112,8 +113,8 @@ def loss_property_name(loss_name: str) -> str:
     return loss_name
 
 
-def is_special_loss(loss_fn) -> bool:
-    return loss_fn.__module__.endswith(".special_fn")
+def is_regularizer(name: str) -> bool:
+    return name.endswith("_curl_direct_forces")
 
 
 def available_losses_by_property(
@@ -121,8 +122,8 @@ def available_losses_by_property(
     include_special: bool = False,
 ) -> dict[str, list[str]]:
     losses_by_property: dict[str, list[str]] = defaultdict(list)
-    for loss_name, loss_fn in LOSS_FN.items():
-        if not include_special and is_special_loss(loss_fn):
+    for loss_name in LOSS_FN:
+        if not include_special and is_regularizer(loss_name):
             continue
         losses_by_property[loss_property_name(loss_name)].append(loss_name)
 

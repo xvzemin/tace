@@ -1,5 +1,3 @@
-"""Local-frame rotation expressions."""
-
 import math
 
 from ..o2.layout import wigner_indices, wigner_orders

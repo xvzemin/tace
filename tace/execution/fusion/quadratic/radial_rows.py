@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Shared radial rows and incoming CG segments for frozen TACE force graphs."""
 
 import torch
 

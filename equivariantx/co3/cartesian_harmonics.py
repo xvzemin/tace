@@ -1,5 +1,3 @@
-"""Cartesian harmonics from symmetric traceless powers of vectors."""
-
 import math
 
 import torch

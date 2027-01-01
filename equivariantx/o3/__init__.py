@@ -1,5 +1,3 @@
-"""Spherical O(3) operators and Cartesian tensor decomposition."""
-
 from e3nn.o3 import Irrep, Irreps
 
 from . import cgtp, gtp, mtp

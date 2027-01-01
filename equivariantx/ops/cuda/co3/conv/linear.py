@@ -1,5 +1,3 @@
-"""Cartesian layout, geometry and compact coefficient execution."""
-
 import torch
 
 from .....utils.layout import permute

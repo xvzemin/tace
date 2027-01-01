@@ -1,5 +1,3 @@
-"""Ordinary sparse ACE schedules and every transposed factor role."""
-
 import os
 import subprocess
 import sys

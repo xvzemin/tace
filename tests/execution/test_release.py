@@ -1,5 +1,3 @@
-"""Checkpoint contracts, force derivatives and training buckets for TACE models."""
-
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,7 +40,7 @@ def test_release_hessian_training(checkpoint, schedule):
     from tace.execution.planner import prepare
     from tace.training.finetune import finetune
     from tace.training.loss import WeightedSumLoss
-    from tace.training.loss.weighted_sum import evaluate_hessian
+    from tace.training.loss.hessian import evaluate_hessian
     from tace.training.metrics import SourceMetrics
 
     path = Path.home() / ".cache" / "tace" / f"{checkpoint}.pt"

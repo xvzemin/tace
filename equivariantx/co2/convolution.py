@@ -1,5 +1,3 @@
-"""Equivariant convolutions in planar Cartesian space."""
-
 import torch
 
 from equivariantx.utils.layout import check_layout, feature_layout

@@ -1,5 +1,3 @@
-"""O3 Cartesian decomposition using shared Cuda stages."""
-
 from ...common.cuda import ictd
 
 

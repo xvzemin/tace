@@ -1,5 +1,3 @@
-"""Indexed frame rotations and their multilinear adjoints."""
-
 import torch
 
 from ...utils.autograd import forward_ad_active

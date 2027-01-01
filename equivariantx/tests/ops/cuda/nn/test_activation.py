@@ -1,5 +1,3 @@
-"""Native Chebyshev operand derivatives and independent AOTI loading."""
-
 import os
 import subprocess
 import sys

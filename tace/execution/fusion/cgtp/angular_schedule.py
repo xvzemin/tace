@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Schedule scalar CG temporaries close to their final derivative consumers."""
 
 import re
 from collections import Counter

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Gated products with element-dependent and shared channel coefficients."""
 
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode

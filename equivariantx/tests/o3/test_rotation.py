@@ -1,5 +1,3 @@
-"""Compare spherical rotation generators with Wigner matrices."""
-
 import pytest
 import torch
 from e3nn import o3

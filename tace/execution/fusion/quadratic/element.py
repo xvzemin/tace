@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Species coefficient maps for the released TACE-L architecture."""
 
 import torch
 

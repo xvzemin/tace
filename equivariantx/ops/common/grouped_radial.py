@@ -1,5 +1,3 @@
-"""Batched radial affine chains with operand-only VJPs and force adjoints."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

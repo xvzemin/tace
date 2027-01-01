@@ -1,5 +1,3 @@
-"""Structural product conversion and mixed-gradient parity for unnamed models."""
-
 import pytest
 import torch
 from e3nn import o3

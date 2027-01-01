@@ -70,5 +70,5 @@ layers without residual connections do not contribute.
 ``layerscale`` learns one coefficient per irrep/channel, shared across its
 components and initialized to 0.1. ``rezero`` learns one scalar per addition,
 initialized to zero. These coefficients use Adam without weight decay when
-HybridMuon is selected. All four methods keep the shortcut coefficient at one
+Muon is selected. All four methods keep the shortcut coefficient at one
 and work independently of feature normalization.

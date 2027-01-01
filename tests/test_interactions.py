@@ -1,5 +1,3 @@
-"""TACE interactions, equivariance and accelerated execution."""
-
 import sys
 import types
 from copy import deepcopy

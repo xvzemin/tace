@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Pass irrep cotangent blocks directly to explicit node-product programs.
-
-The transformation runs after differentiation. It replaces only a contiguous
-flat concatenation whose pieces exactly match the packed irrep layout. Every
-piece remains a live graph input; neither values nor model parameters are
-cached. Forward and higher derivative formulas are already explicit here.
-"""
 
 from functools import lru_cache
 

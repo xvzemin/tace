@@ -1,5 +1,3 @@
-"""CUDA source generation and launches for scalar tensor maps."""
-
 from functools import lru_cache
 
 import torch

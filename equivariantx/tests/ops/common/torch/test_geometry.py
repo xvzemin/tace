@@ -1,5 +1,3 @@
-"""Direction-contraction providers and their multilinear transposes."""
-
 import pytest
 import torch
 

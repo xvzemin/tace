@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Joint expert contractions with recursively transposed derivatives."""
 
 import torch
 

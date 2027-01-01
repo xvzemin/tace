@@ -1,5 +1,3 @@
-"""Coupling paths for symmetric and asymmetric O(3) contractions."""
-
 import math
 from collections import defaultdict
 from typing import NamedTuple, Union

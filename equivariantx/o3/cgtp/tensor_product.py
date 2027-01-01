@@ -1,5 +1,3 @@
-"""Clebsch--Gordan tensor products with e3nn instructions and normalization."""
-
 import torch
 from e3nn import o3
 

@@ -1,5 +1,3 @@
-"""Test convolution plan selection for aligned Clebsch–Gordan coupling."""
-
 import pytest
 import torch
 

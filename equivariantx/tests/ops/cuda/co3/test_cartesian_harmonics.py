@@ -1,5 +1,3 @@
-"""Exact native harmonic derivatives and independent AOTI execution."""
-
 import os
 import subprocess
 import sys

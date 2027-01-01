@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""MatPES 2025.3 PBE and r²SCAN structures from the original Parquet files."""
 
 import numpy as np
 from ase.data import atomic_numbers

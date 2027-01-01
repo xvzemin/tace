@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Match CGTP layers to the joint training plan."""
 
 TASKS = {"joint_training"}
 

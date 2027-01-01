@@ -1,5 +1,3 @@
-"""Classify eight Tetris shapes with independently chosen interaction and product operators."""
-
 import argparse
 import itertools
 import math
@@ -398,7 +396,12 @@ def plot(rows, final, output):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(
+        description=(
+            "Classify eight Tetris shapes with independently chosen "
+            "interaction and product operators."
+        )
+    )
     p.add_argument(
         "--interaction", nargs="+", choices=INTERACTIONS, default=list(INTERACTIONS)
     )

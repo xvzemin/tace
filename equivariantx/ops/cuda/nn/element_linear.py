@@ -1,5 +1,3 @@
-"""Indexed channel maps using the native bilinear contraction and its adjoints."""
-
 import torch
 
 from ...common.linear import affine_cuda, contract

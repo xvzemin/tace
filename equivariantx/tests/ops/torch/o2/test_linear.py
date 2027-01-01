@@ -1,5 +1,3 @@
-"""Grouped channel paths compared with independent ordinary Torch paths."""
-
 import pytest
 import torch
 

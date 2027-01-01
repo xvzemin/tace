@@ -1,5 +1,3 @@
-"""Channel-wise contractions of spherical O(3) tensors."""
-
 import math
 from itertools import groupby
 

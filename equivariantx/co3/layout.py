@@ -1,5 +1,3 @@
-"""Irrep feature layouts."""
-
 from ..utils.layout import TransposeIrrepsLayout as BaseTransposeIrrepsLayout
 from .irreps import Irreps
 

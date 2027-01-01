@@ -2,11 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Local execution rules for ordinary spherical TACE ACE products.
-
-Only immutable angular programs are prepared. Coefficients, gates, species
-and residuals stay live; no rule needs an architecture name or fixed N.
-"""
 
 from functools import partial
 

@@ -1,5 +1,3 @@
-"""Normalization of direct sums of irreducible representations."""
-
 from math import isfinite
 
 import torch

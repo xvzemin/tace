@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Execution plans for TACE representations."""
 
 from dataclasses import dataclass, field
 from typing import Callable

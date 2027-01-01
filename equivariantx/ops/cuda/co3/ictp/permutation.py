@@ -1,5 +1,3 @@
-"""Small symmetrized epsilon contractions and their transposes."""
-
 import math
 from functools import lru_cache
 from itertools import permutations

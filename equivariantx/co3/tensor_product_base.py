@@ -1,5 +1,3 @@
-"""Shared paths, weights and channel layouts for Cartesian tensor products."""
-
 import math
 from collections import defaultdict
 from typing import NamedTuple

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Use the magnetic Uv program with the host's magnetic attributes and frames."""
 
 import torch
 

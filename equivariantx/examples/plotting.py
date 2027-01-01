@@ -1,5 +1,3 @@
-"""Headless figure and CSV output for the examples."""
-
 import csv
 
 import matplotlib

@@ -1,5 +1,3 @@
-"""Optional real-MPI verification; source the Open MPI/Kokkos environment first."""
-
 import os
 import re
 import shutil

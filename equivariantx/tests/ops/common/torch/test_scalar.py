@@ -1,5 +1,3 @@
-"""Scalar geometry saves operands while retaining arbitrary Torch derivatives."""
-
 import torch
 
 from equivariantx.ops.common.torch.scalar import evaluate, primal

@@ -1,5 +1,3 @@
-"""Test Cartesian O(2) tensor products and symmetric powers."""
-
 import pytest
 import torch
 

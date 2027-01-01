@@ -1,5 +1,3 @@
-"""Analytic STF projection, arbitrary-order AD and joint compilation."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

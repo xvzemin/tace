@@ -15,15 +15,12 @@ from omegaconf import OmegaConf
 from torchmetrics import MeanMetric
 
 from tace.dataset.sources import fidelity_names, source_fidelities
+from tace.execution.training.gradients import parameter_loss
 from tace.models.hessian import check_finite_difference
 from tace.training.finetune import apply_finetune
-from tace.training.loss.common import (
-    parameter_loss,
-    prepare_tensor_loss_counts,
-    shared_loss_counts,
-)
-from tace.training.loss.uncertainty import UncertaintyLoss
-from tace.training.loss.weighted_sum import evaluate_hessian
+from tace.training.loss import UncertaintyLoss
+from tace.training.loss.hessian import evaluate_hessian
+from tace.training.loss.labels import prepare_tensor_loss_counts, shared_loss_counts
 from tace.training.metrics import SourceMetrics
 from tace.training.parameters import clip_gradient_norm, get_optimizer_param_groups
 
@@ -409,7 +406,7 @@ class LightningWrapperModel(L.LightningModule):
 
     def configure_optimizers(self, *, shard_muon: bool = False):
         """Build the optimizer and attach its scheduler after optional sharding."""
-        from tace.training.optimizer import HybridMuonOptimizer
+        from tace.training.optimizer import MuonOptimizer
 
         optimizer_cfg = copy.deepcopy(self.cfg["optimizer"])
 
@@ -422,22 +419,22 @@ class LightningWrapperModel(L.LightningModule):
         module = importlib.import_module(module_path)
         OptimizerClass = getattr(module, class_name)
 
-        hybrid_muon = inspect.isclass(OptimizerClass) and issubclass(
-            OptimizerClass, HybridMuonOptimizer
+        use_muon = inspect.isclass(OptimizerClass) and issubclass(
+            OptimizerClass, MuonOptimizer
         )
         default_weight_decay = (
             inspect.signature(OptimizerClass).parameters["weight_decay"].default
-            if hybrid_muon
+            if use_muon
             else 0.0
         )
         weight_decay = float(optimizer_cfg.pop("weight_decay", default_weight_decay))
         param_groups = get_optimizer_param_groups(
             self,
             weight_decay,
-            use_muon=hybrid_muon,
+            use_muon=use_muon,
             muon_mode=optimizer_cfg.get("muon_mode", "slice"),
         )
-        if hybrid_muon:
+        if use_muon:
             optimizer = OptimizerClass(
                 params=param_groups,
                 named_parameters=[

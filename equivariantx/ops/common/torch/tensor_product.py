@@ -1,5 +1,3 @@
-"""Batched contractions with independent instruction weights."""
-
 import math
 from collections import defaultdict
 from typing import NamedTuple

@@ -1,5 +1,3 @@
-"""Order-wise channel contractions for large packed local O(2) convolutions."""
-
 from functools import lru_cache
 
 import torch

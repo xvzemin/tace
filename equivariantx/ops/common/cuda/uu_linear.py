@@ -1,5 +1,3 @@
-"""CUDA channel-preserving path sums in either storage layout."""
-
 import torch
 
 from ....utils.metadata import parse_metadata

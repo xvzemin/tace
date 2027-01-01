@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Fused CGTP layers for energy and force training with optional stress."""
 
 from __future__ import annotations
 

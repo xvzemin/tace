@@ -1,5 +1,3 @@
-"""Shared channel maps with operand-only storage and exact bilinear adjoints."""
-
 import torch
 
 from ....utils.autograd import nested_forward_ad, torch_gradient_mask

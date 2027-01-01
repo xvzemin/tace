@@ -1,5 +1,3 @@
-"""Equivariant linear maps between O(2) features."""
-
 import math
 from typing import NamedTuple, Optional, Sequence, Union
 

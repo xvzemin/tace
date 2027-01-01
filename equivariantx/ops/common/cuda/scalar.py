@@ -1,5 +1,3 @@
-"""AOT-visible native scalar geometry and recursively generated transpose kernels."""
-
 from functools import lru_cache
 
 import torch

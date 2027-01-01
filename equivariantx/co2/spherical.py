@@ -1,5 +1,3 @@
-"""Transverse couplings acting directly on spherical coefficients."""
-
 import math
 from functools import lru_cache
 

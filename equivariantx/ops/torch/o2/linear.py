@@ -1,5 +1,3 @@
-"""Channel maps in the module's representation layout."""
-
 import torch
 
 from ....utils.layout import component_channels, flatten_channels

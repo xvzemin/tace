@@ -1,5 +1,3 @@
-"""Ordinary real O(2) formulas and sparse operand-only coupling adjoints."""
-
 import math
 from functools import lru_cache
 

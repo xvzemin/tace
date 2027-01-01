@@ -1,5 +1,3 @@
-"""Grouped CG paths and exact coefficient dtype conversions."""
-
 import pytest
 import torch
 from e3nn import o3

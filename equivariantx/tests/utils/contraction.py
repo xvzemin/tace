@@ -1,5 +1,3 @@
-"""Shared independent checks for spherical and Cartesian ACE interfaces."""
-
 import pytest
 import torch
 

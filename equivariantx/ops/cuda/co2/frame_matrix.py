@@ -1,5 +1,3 @@
-"""Fused Cartesian frame matrices and their mixed directional derivatives."""
-
 from functools import lru_cache
 from pathlib import Path
 

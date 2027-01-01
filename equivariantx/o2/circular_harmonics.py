@@ -1,5 +1,3 @@
-"""Real circular harmonics for planar vectors."""
-
 import torch
 
 from ..ops import resolve_backend

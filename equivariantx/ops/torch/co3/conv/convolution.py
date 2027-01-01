@@ -1,5 +1,3 @@
-"""Cartesian layout, geometry and compact coefficient execution."""
-
 import torch
 
 from .... import config

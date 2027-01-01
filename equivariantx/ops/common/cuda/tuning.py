@@ -1,5 +1,3 @@
-"""Device-local timings for numerically checked CUDA schedules."""
-
 import hashlib
 import json
 import math

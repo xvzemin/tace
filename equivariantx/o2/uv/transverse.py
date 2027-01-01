@@ -1,5 +1,3 @@
-"""Order restriction in spherical storage without a transverse frame."""
-
 import math
 
 import torch

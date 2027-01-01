@@ -1,5 +1,3 @@
-"""Indexed feature sums and their transposes."""
-
 import torch
 
 from ...utils.outputs import (

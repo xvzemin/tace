@@ -1,5 +1,3 @@
-"""End-to-end regional AOTInductor deployment, including a clean runtime."""
-
 import json
 import os
 import subprocess

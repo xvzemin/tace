@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Post-autodiff extension boundary, with no extensions enabled.
-
-Future compensated GEMMs can be introduced here after an explicit policy
-change and mixed-derivative tests. A graph pass receives live operands; it must
-not capture parameter values. The current contract forbids reduced arithmetic,
-including hidden casts inside a custom operator.
-"""
 
 import hashlib
 import inspect

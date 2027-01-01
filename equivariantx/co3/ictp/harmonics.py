@@ -1,5 +1,3 @@
-"""Cartesian harmonics from the finite delta expansion."""
-
 import math
 from functools import lru_cache
 

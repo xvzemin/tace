@@ -1,5 +1,3 @@
-"""Normalized storage and contractions for symmetric Cartesian tensors."""
-
 import math
 from functools import lru_cache
 

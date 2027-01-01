@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Overlap a future ready matrix product with the current edge program.
-
-Scheduling acts on the explicit joint derivative graph. Only pure metadata
-views and bounded parameter arithmetic may move ahead of an edge, and every
-CUDA fork is joined inside a single dispatcher operation.
-"""
 
 import operator
 import os

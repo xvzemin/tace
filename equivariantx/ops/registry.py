@@ -1,5 +1,3 @@
-"""Lazy execution providers with independent Torch reference implementations."""
-
 from functools import wraps
 from importlib import import_module
 

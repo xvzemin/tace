@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Conservative inference over host-resident or file-backed spatial domains."""
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor

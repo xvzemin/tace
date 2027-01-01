@@ -1,5 +1,3 @@
-"""Test restriction of Cartesian tensors to a transverse plane."""
-
 import math
 
 import pytest

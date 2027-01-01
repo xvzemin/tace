@@ -1,5 +1,3 @@
-"""Test aligned O(2) convolution and its derivatives."""
-
 import pytest
 import torch
 from e3nn import o3

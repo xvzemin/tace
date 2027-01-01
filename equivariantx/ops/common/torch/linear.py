@@ -1,5 +1,3 @@
-"""Channel contractions on separate irreducible blocks."""
-
 import math
 
 import torch

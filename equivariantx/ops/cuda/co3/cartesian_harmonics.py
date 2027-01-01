@@ -1,5 +1,3 @@
-"""Native low-order Cartesian harmonics and exact higher-order derivatives."""
-
 import math
 
 import torch

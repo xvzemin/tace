@@ -1,5 +1,3 @@
-"""Native spherical quadratures using the shared channel GEMM."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

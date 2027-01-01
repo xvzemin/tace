@@ -1,5 +1,3 @@
-"""Model outputs and foundation checkpoints through ASE, TorchSim and LAMMPS."""
-
 import ctypes
 import importlib
 import os

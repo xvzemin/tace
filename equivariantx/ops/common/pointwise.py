@@ -1,5 +1,3 @@
-"""Shared row-local expression execution and compiler-visible lowering."""
-
 import math
 
 import torch

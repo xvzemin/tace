@@ -1,5 +1,3 @@
-"""Fixed generator contractions in the real spherical-harmonic basis."""
-
 import math
 from functools import lru_cache
 

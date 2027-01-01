@@ -1,5 +1,3 @@
-"""Uuu symmetric contractions and fully connected coefficient maps."""
-
 from collections import defaultdict
 
 import torch

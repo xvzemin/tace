@@ -1,5 +1,3 @@
-"""Cartesian contractions and irreducible projection with independent paths."""
-
 from functools import lru_cache
 
 import torch

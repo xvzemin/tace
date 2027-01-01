@@ -31,7 +31,7 @@ def test_hea25_training_recipe():
 
 
 @pytest.mark.parametrize(
-    "optimizer", ["torch.optim.Adam", "tace.training.optimizer.HybridMuonOptimizer"]
+    "optimizer", ["torch.optim.Adam", "tace.training.optimizer.MuonOptimizer"]
 )
 def test_training_policy(monkeypatch, optimizer):
     from tace.execution.training import policy

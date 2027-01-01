@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""One feature row per remote owner, independent of the number of periodic images."""
 
 import atexit
 from functools import lru_cache

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Atomic forces and stress from one derivative per directed displacement."""
 
 import torch
 

@@ -1,5 +1,3 @@
-"""Convolution operations."""
-
 from ..tensor_product import TensorProductConv
 from .tensor_product import MatrixTensorProduct
 

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Tiled layer sweeps and reverse accumulation for local message-passing programs."""
 
 import torch
 

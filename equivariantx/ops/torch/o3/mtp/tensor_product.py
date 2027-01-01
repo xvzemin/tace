@@ -1,6 +1,3 @@
-"""Independent matrix-basis evaluation for spherical products."""
-
-
 def transform(module, features, basis):
     return (features @ basis).reshape(
         features.shape[:-1] + (module.matrix_dim, module.matrix_dim)

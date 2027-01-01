@@ -1,5 +1,3 @@
-"""Indexed channel maps with bounded packing and an ordinary Torch oracle."""
-
 import torch
 
 from ...common.torch.linear import (

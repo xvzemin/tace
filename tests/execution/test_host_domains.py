@@ -1,5 +1,3 @@
-"""Directed spatial domains preserve periodic images, energies and their derivatives."""
-
 import numpy as np
 import pytest
 import torch

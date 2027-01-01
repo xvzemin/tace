@@ -1,5 +1,3 @@
-"""Shared linear values, recursive derivatives and functional transforms."""
-
 from copy import deepcopy
 
 import pytest

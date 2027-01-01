@@ -1,5 +1,3 @@
-"""Shared block layout and dense basis-matrix operations."""
-
 import torch
 
 

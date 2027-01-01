@@ -3,11 +3,12 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-from . import functions as functions
-from . import special_fn as special_fn
+from . import huber as huber
+from . import l2mae as l2mae
+from . import mae as mae
+from . import mse as mse
 from .registry import LOSS_FN
-from .uncertainty import UncertaintyLoss
-from .weighted_sum import WeightedSumLoss
+from .weighted import UncertaintyLoss, WeightedSumLoss
 
 BUILTIN_LOSSES = LOSS_FN.copy()
 

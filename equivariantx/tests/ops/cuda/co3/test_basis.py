@@ -1,5 +1,3 @@
-"""Native projection derivatives and standalone joint AOTI execution."""
-
 import os
 import subprocess
 import sys

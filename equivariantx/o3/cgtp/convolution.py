@@ -1,5 +1,3 @@
-"""Spherical O(3) tensor-product convolutions."""
-
 import math
 
 import torch

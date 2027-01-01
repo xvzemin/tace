@@ -1,5 +1,3 @@
-"""Exact normalized symmetric-power matrix plans."""
-
 import pytest
 import torch
 

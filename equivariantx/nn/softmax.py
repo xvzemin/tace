@@ -1,5 +1,3 @@
-"""Segmented softmax."""
-
 from math import prod
 
 import torch

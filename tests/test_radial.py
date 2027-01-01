@@ -1,5 +1,3 @@
-"""Radial bases, covalent radii and cutoff derivatives."""
-
 import math
 from decimal import Decimal, localcontext
 

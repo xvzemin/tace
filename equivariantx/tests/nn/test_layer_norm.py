@@ -1,5 +1,3 @@
-"""Shared equivariant normalization."""
-
 import pytest
 import torch
 from e3nn import o3

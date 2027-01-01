@@ -1,5 +1,3 @@
-"""Plane projection and analytic detracing in Cartesian storage."""
-
 from fractions import Fraction
 from functools import lru_cache
 

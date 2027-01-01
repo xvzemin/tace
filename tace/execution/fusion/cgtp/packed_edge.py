@@ -2,11 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Physical irrep blocks shared by convolution and its following GEMMs.
-
-The logical tensor shape is unchanged. Every read and write of role four,
-including recursive mixed adjoints, uses the same physical address map.
-"""
 
 import re
 from functools import lru_cache

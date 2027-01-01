@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""ODAC25 filtered train and validation releases."""
 
 from .base import PUBLIC, DatasetReader
 

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Native reciprocal radial rows and exact recursively generated adjoints."""
 
 import operator
 import os

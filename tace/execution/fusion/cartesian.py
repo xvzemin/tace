@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Regional schedules for native Cartesian TACE (no change of angular basis)."""
 
 from functools import partial
 

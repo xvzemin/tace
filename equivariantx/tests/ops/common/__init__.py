@@ -1,1 +1,0 @@
-"""Shared operator kernel tests."""

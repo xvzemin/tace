@@ -1,5 +1,3 @@
-"""Tensor-product path metadata and variance normalization."""
-
 import math
 from typing import NamedTuple, Optional, Sequence
 

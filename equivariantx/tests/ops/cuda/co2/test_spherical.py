@@ -1,5 +1,3 @@
-"""Native sparse spherical recurrences in independently loaded force-loss packages."""
-
 import os
 import subprocess
 import sys

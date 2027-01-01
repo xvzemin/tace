@@ -1,5 +1,3 @@
-"""Native aligned projection schedules and higher-order derivatives."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CUDA device checks and lazy registration of compiled TACE operations."""
 
 REGISTRATION_MODULES = {
     "eqx": "equivariantx",

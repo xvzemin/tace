@@ -1,5 +1,3 @@
-"""Restriction of three-dimensional STF tensors to a transverse plane."""
-
 import torch
 
 from equivariantx import co3, o2

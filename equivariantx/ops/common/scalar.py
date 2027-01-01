@@ -1,5 +1,3 @@
-"""Pruned scalar expression schedules shared by Torch and CUDA."""
-
 from functools import lru_cache
 
 import torch

@@ -1,5 +1,3 @@
-"""Native sparse chains and their transpose, visible to joint AOT compilation."""
-
 import torch
 
 from ....utils.autograd import forward_ad_active

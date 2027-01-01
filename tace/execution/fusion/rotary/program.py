@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Static expressions for the TECE-RRA interaction."""
 
 from equivariantx.utils.metadata import parse_metadata
 

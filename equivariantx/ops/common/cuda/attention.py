@@ -1,5 +1,3 @@
-"""CUDA graph attention and derivatives."""
-
 import struct
 from functools import lru_cache
 

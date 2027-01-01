@@ -1,5 +1,3 @@
-"""Periodic gather and its coordinate and cell adjoints on the caller stream."""
-
 from functools import lru_cache
 
 from .pointwise import launch, scalar_type

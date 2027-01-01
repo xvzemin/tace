@@ -1,5 +1,3 @@
-"""Unit-sphere sampling and spherical-harmonic quadrature transforms."""
-
 import math
 
 import torch

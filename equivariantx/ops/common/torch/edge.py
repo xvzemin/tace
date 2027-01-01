@@ -1,5 +1,3 @@
-"""PyTorch evaluation of edge expressions."""
-
 from functools import lru_cache
 
 import torch

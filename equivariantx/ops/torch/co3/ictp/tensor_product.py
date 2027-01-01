@@ -1,5 +1,3 @@
-"""Exact analytic reference and fused sparse STF tensor products."""
-
 import math
 
 import torch

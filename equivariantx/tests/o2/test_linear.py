@@ -1,5 +1,3 @@
-"""Test O(2) linear maps with internal and external weights."""
-
 import pytest
 import torch
 from e3nn import o3

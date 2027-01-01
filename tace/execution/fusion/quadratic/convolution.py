@@ -2,15 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Frozen TACE-L affine projection with bounded sparse CG contraction.
-
-Keep the 128 real hidden coordinates (the checkpoint bias isn't a learned
-feature). Emit the projection with addmm's bias epilogue, recompute in the
-force VJP, and project path-weight cotangents to just those 128 coordinates.
-A shared 65,536-edge scratch tile covers both sweeps. All learned and
-geometry operands are read on this invocation; no projected weights survive
-forward. Standard EQX supplies identical sparse CG factors and reductions.
-"""
 
 import torch
 

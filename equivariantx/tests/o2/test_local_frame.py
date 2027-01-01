@@ -1,5 +1,3 @@
-"""Test restriction to local O(2) frames and the inverse transform."""
-
 import pytest
 import torch
 from e3nn import o3

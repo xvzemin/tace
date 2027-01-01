@@ -1,5 +1,3 @@
-"""Indexed channel maps, transposed roles and bounded coefficient gradients."""
-
 import os
 import subprocess
 import sys

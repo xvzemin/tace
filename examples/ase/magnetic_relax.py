@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Relax magnetic moments and optional structural degrees of freedom."""
-
 import numpy as np
 import torch
 from ase.io import read, write

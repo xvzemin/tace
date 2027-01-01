@@ -1,5 +1,3 @@
-"""Generalized Clebsch–Gordan products with independent coupling paths."""
-
 import math
 from collections import defaultdict
 from functools import lru_cache

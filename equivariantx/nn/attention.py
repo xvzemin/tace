@@ -1,5 +1,3 @@
-"""Streaming graph attention."""
-
 import torch
 
 from ..ops import config, resolve_backend

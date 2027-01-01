@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Frozen radial-tangent force evaluation for the TACE-L checkpoint."""
 
 from pathlib import Path
 

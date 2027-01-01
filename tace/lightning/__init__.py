@@ -2,5 +2,3 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-
-"""Lightning training adapters."""

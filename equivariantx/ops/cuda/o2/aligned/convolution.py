@@ -1,5 +1,3 @@
-"""Aligned and frame-free contraction schedules."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

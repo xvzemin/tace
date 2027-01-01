@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Local-order matrix products for the released rotary-attention architecture."""
 
 import torch
 

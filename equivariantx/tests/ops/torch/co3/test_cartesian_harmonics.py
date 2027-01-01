@@ -1,5 +1,3 @@
-"""Exact high-rank Cartesian polynomials and their complete derivative paths."""
-
 from fractions import Fraction
 
 import pytest

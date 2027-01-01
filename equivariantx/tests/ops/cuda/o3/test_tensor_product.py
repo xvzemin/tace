@@ -1,5 +1,3 @@
-"""Native factorized kernels and independent AOTI force-training packages."""
-
 import os
 import subprocess
 import sys

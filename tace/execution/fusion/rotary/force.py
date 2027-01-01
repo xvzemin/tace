@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Indexed rotary edge expansions and frozen force intermediates."""
 
 from functools import lru_cache
 

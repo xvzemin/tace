@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Lower the five-layer TACE-L graph without replacing learned parameters.
-
-Only structural metadata is prepared at conversion. Angular and radial geometry
-are recomputed from the caller's graph; no coordinate- or weight-dependent
-tensor is cached across forwards or optimizer updates.
-"""
 
 from __future__ import annotations
 

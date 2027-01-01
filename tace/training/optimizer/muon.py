@@ -94,7 +94,7 @@ def _compute_muon_nesterov_updates(
     ]
 
 
-def validate_hybrid_muon_options(options: Mapping[str, Any]) -> None:
+def validate_muon_options(options: Mapping[str, Any]) -> None:
     """Validate supplied optimizer options without mutating the mapping.
 
     Accepts a full parameter group or partial constructor options. Unrelated
@@ -178,8 +178,8 @@ def get_matrix_view_shape(
     return (batch_size, rows, cols)
 
 
-class HybridMuonOptimizer(Optimizer):
-    """Hybrid optimizer with explicit group policy and shape-safe matrix views."""
+class MuonOptimizer(Optimizer):
+    """Apply Muon to selected matrices and Adam to the remaining parameters."""
 
     def __init__(
         self,
@@ -211,7 +211,7 @@ class HybridMuonOptimizer(Optimizer):
             "enable_gram": bool(enable_gram),
             "magma_muon": bool(magma_muon),
         }
-        validate_hybrid_muon_options(defaults)
+        validate_muon_options(defaults)
         super().__init__(params, defaults)
 
         # Name patterns, like the names themselves, are routing configuration
@@ -297,7 +297,7 @@ class HybridMuonOptimizer(Optimizer):
 
     def add_param_group(self, param_group: dict[str, Any]) -> None:
         """Add a parameter group and invalidate cached routing and graphs."""
-        validate_hybrid_muon_options({**self.defaults, **param_group})
+        validate_muon_options({**self.defaults, **param_group})
         super().add_param_group(param_group)
         self._routing_built = False
         if hasattr(self, "_graphs"):
@@ -349,9 +349,7 @@ class HybridMuonOptimizer(Optimizer):
                 "bias_correction1" not in state or "bias_correction2" not in state
                 for state in adam_states
             ):
-                raise ValueError(
-                    "HybridMuon state is missing per-parameter Adam clocks"
-                )
+                raise ValueError("Muon state is missing per-parameter Adam clocks")
         else:
             for group in self.param_groups:
                 if any("exp_avg" in self.state.get(p, {}) for p in group["params"]):
@@ -359,9 +357,7 @@ class HybridMuonOptimizer(Optimizer):
                         "beta1_pow_device" not in group
                         or "beta2_pow_device" not in group
                     ):
-                        raise ValueError(
-                            "HybridMuon state is missing group Adam clocks"
-                        )
+                        raise ValueError("Muon state is missing group Adam clocks")
             self._adam_signature = (
                 tuple(
                     index
@@ -992,7 +988,7 @@ class HybridMuonOptimizer(Optimizer):
         # Schedulers and callers may change group options between steps.
         # Validate every group before routing, state updates, or weight decay.
         for group in self.param_groups:
-            validate_hybrid_muon_options(group)
+            validate_muon_options(group)
 
         # Learning rates remain device scalars; other changed options require
         # recapture because their values are fixed in a captured graph.
@@ -1090,7 +1086,7 @@ class HybridMuonOptimizer(Optimizer):
             if not any("exp_avg" in self.state.get(p, {}) for p in group["params"]):
                 continue
             if beta1_pow is None or beta2_pow is None:
-                raise RuntimeError("HybridMuon group Adam clock is not initialized")
+                raise RuntimeError("Muon group Adam clock is not initialized")
             correction1 = 1.0 - beta1_pow
             correction2 = 1.0 - beta2_pow
             for p in group["params"]:
@@ -1122,7 +1118,7 @@ class HybridMuonOptimizer(Optimizer):
             if param.grad.layout != torch.strided:
                 name = self._param_name_map.get(id(param), f"parameter {index}")
                 raise RuntimeError(
-                    "HybridMuon does not support sparse gradients "
+                    "Muon does not support sparse gradients "
                     f"({name}); use dense gradients or a sparse optimizer"
                 )
             signature.append(index)
@@ -1154,9 +1150,7 @@ class HybridMuonOptimizer(Optimizer):
                 self._graph_pool = torch.cuda.graph_pool_handle()
                 self._graph_capture_stream = torch.cuda.Stream(device=device)
             if self._graph_capture_stream is None:
-                raise RuntimeError(
-                    "HybridMuon CUDA graph capture stream is not initialized"
-                )
+                raise RuntimeError("Muon CUDA graph capture stream is not initialized")
             torch.cuda.synchronize(device)
             graph = torch.cuda.CUDAGraph()
             # DataLoader pinning allocates independently of the static optimizer tensors.
@@ -1238,7 +1232,7 @@ class HybridMuonOptimizer(Optimizer):
                             or "bias_correction2" not in state
                         ):
                             raise RuntimeError(
-                                "HybridMuon Adam state is missing its dynamic clock"
+                                "Muon Adam state is missing its dynamic clock"
                             )
                         adam_bias_correction1.append(state["bias_correction1"])
                         adam_bias_correction2.append(state["bias_correction2"])
@@ -1457,10 +1451,10 @@ class HybridMuonOptimizer(Optimizer):
 class ShardedMuon(Optimizer):
     """Use one standard ZeRO partition per original parameter dtype."""
 
-    def __init__(self, original: HybridMuonOptimizer):
+    def __init__(self, original: MuonOptimizer):
         from torch.distributed.optim import ZeroRedundancyOptimizer
 
-        if type(original) is not HybridMuonOptimizer or original.state:
+        if type(original) is not MuonOptimizer or original.state:
             raise ValueError("Wrap the original Muon before its first update")
         groups = [
             dict(group, params=list(group["params"])) for group in original.param_groups
@@ -1491,7 +1485,7 @@ class ShardedMuon(Optimizer):
             ]
             optimizer = ZeroRedundancyOptimizer(
                 selected,
-                optimizer_class=HybridMuonOptimizer,
+                optimizer_class=MuonOptimizer,
                 parameters_as_bucket_view=True,
                 **options,
             )

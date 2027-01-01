@@ -1,5 +1,3 @@
-"""Native matrix actions on tensor axes without expanding broadcast operands."""
-
 from math import prod
 
 import torch

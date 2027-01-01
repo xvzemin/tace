@@ -1,5 +1,3 @@
-"""Segmented softmax and streaming attention in ordinary Torch operations."""
-
 import torch
 
 

@@ -1,5 +1,3 @@
-"""Compiler-visible schedules for selected native operator calls."""
-
 import torch
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 

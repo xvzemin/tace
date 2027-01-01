@@ -1,5 +1,3 @@
-"""Bounded radial projections shared by convolution kernels and their adjoints."""
-
 import torch
 
 

@@ -1,5 +1,3 @@
-"""Native plane/detracing packages and dynamic public projection."""
-
 import os
 import subprocess
 import sys

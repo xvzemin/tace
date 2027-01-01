@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Device-local energy and force replay with optional stress."""
 
 import logging
 from collections import OrderedDict
@@ -564,7 +563,7 @@ class BucketedTrainingLoss:
                     and f"_valid_{key}_count" not in packed
                 ]
                 if pending:
-                    from tace.training.loss.common import prepare_tensor_loss_counts
+                    from tace.training.loss.labels import prepare_tensor_loss_counts
 
                     packed = prepare_tensor_loss_counts(packed, pending)
         if cached is None:
@@ -925,7 +924,7 @@ class OnlineTrainingLoss:
                 ]
             )
             if fields:
-                from tace.training.loss.common import prepare_tensor_loss_counts
+                from tace.training.loss.labels import prepare_tensor_loss_counts
 
                 # Every rank reduces structure counts before its local route decision.
                 if "_loss_world_size" in batch and "source_idx" not in batch:

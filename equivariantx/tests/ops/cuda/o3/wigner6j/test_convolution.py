@@ -1,5 +1,3 @@
-"""Numerical derivatives and standalone compilation for the matching kernel."""
-
 import pytest
 import torch
 

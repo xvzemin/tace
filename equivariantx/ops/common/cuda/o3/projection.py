@@ -1,5 +1,3 @@
-"""On-chip TF32 projection of independent O(3) convolution paths."""
-
 import os
 from functools import lru_cache
 

@@ -1,5 +1,3 @@
-"""Transform spherical O(3) features to and from local O(2) frames."""
-
 import math
 from typing import NamedTuple, Optional
 

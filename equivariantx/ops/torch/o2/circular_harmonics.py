@@ -1,5 +1,3 @@
-"""Circular powers with an exact recursive analytic adjoint."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

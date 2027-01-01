@@ -1,5 +1,3 @@
-"""Indexed, degree-preserving and rotary frame contractions."""
-
 import torch
 
 from ....utils.metadata import parse_metadata

@@ -1,5 +1,3 @@
-"""Broadcast matrix actions along one tensor axis with exact adjoints."""
-
 import torch
 
 from ....utils.autograd import nested_forward_ad, torch_gradient_mask

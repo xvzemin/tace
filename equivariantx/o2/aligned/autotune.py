@@ -1,5 +1,3 @@
-"""Measured selection of complete O(2)-based CGTP evaluations."""
-
 import warnings
 from pathlib import Path
 from statistics import median

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Materials Project trajectories from the original JSON or a local ASE export."""
 
 import numpy as np
 from ase.data import atomic_numbers

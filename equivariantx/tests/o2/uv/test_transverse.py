@@ -1,5 +1,3 @@
-"""Test transverse O(2) frames and their polynomial evaluation."""
-
 import pytest
 import torch
 from e3nn import o3

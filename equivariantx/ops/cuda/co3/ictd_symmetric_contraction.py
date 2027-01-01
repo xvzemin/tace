@@ -1,5 +1,3 @@
-"""Cartesian projection and basis conversion for CUDA contractions."""
-
 from functools import lru_cache
 
 import torch

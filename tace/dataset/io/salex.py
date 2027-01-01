@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""sAlex ASE-LMDB releases for the shared sAlex/MPtrj head."""
 
 from .base import OCP, DatasetReader
 

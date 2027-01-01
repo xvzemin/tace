@@ -1,5 +1,3 @@
-"""All native symmetric methods in independently loaded force-loss packages."""
-
 import os
 import subprocess
 import sys

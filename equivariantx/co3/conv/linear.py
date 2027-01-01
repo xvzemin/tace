@@ -1,5 +1,3 @@
-"""Node-level channel compression of partially symmetric Cartesian tensors."""
-
 from collections import defaultdict
 
 import torch

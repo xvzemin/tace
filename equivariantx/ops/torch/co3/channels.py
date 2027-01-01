@@ -1,5 +1,3 @@
-"""Channel scheduling for independent Cartesian angular couplings."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

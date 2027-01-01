@@ -1,5 +1,3 @@
-"""Node coupling followed by fused indexed recoupled convolution."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 from torch.fx.experimental.symbolic_shapes import statically_known_true

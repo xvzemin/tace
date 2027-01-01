@@ -1,5 +1,3 @@
-"""CPU metadata for sparse bilinear coefficient tensors."""
-
 import torch
 
 

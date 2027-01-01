@@ -1,5 +1,3 @@
-"""Exact Cartesian coefficients of regular solid harmonics."""
-
 import math
 from collections import defaultdict
 from functools import lru_cache

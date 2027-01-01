@@ -1,5 +1,3 @@
-"""Native and rematerialized edge programs under functional transformations."""
-
 import os
 import subprocess
 import sys

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Tile the frozen CG and rotary distance heads as a single batched matrix program."""
 
 from functools import lru_cache
 

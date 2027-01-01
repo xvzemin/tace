@@ -1,5 +1,3 @@
-"""Native recoupling with AOT-visible sparse angular contractions."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

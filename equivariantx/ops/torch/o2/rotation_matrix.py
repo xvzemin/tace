@@ -1,5 +1,3 @@
-"""Ordinary alignment charts and operand-only Torch geometry adjoints."""
-
 import torch
 
 from ... import config

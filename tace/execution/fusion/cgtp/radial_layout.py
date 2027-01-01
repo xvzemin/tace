@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Radial adjoint column layouts fused after complete differentiation."""
 
 import operator
 from functools import lru_cache

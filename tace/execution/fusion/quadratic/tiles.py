@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Layerwise receiver tiles for TACE-L training and inference."""
 
 import torch
 

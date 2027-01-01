@@ -1,5 +1,3 @@
-"""Static edge expressions and recursively generated analytic adjoints."""
-
 from functools import lru_cache
 
 from .metadata import parse_metadata

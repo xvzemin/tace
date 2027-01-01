@@ -1,5 +1,3 @@
-"""Spherical CG convolution in angular-first storage."""
-
 from ....common.o3 import contraction
 
 

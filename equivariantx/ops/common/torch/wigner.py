@@ -1,5 +1,3 @@
-"""Ordinary Torch evaluation of native frame and recursive rotation programs."""
-
 import torch
 
 from ....utils.metadata import parse_metadata

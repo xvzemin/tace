@@ -1,5 +1,3 @@
-"""Channel-linear maps in Cartesian tensor storage."""
-
 import math
 from typing import NamedTuple
 

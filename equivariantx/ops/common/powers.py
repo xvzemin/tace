@@ -1,5 +1,3 @@
-"""Shared-input angular products with independent channel coefficient maps."""
-
 from collections import Counter, defaultdict
 from fractions import Fraction
 from itertools import accumulate

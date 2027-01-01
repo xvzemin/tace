@@ -1,5 +1,3 @@
-"""PyTorch and CUDA execution providers."""
-
 from ..registry import get_kernel, register_kernel
 
 register_kernel(

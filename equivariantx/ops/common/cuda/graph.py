@@ -1,5 +1,3 @@
-"""Bounded CUDA Graph replay of native contractions and their adjoints."""
-
 import os
 from collections import OrderedDict
 from contextlib import contextmanager

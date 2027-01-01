@@ -1,5 +1,3 @@
-"""Test the recurrence for coupling planar and spherical features."""
-
 import math
 
 import pytest

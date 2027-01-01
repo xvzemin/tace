@@ -3,7 +3,9 @@
 Neural network modules
 ======================
 
-.. automodule:: equivariantx.nn
+.. module:: equivariantx.nn
+
+Neural network modules shared across representations.
 
 .. autoclass:: equivariantx.nn.SigmaReparam
    :members: forward, spectral_norm, update

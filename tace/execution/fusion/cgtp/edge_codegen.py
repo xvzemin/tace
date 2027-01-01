@@ -2,12 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Owner-specific CUDA programs for the CGTP trilinear edge operator.
-
-Static CG coefficients are generated code; every learned value is a runtime
-operand. Node programs reduce a complete CSR row, including isolated nodes.
-Edge programs share angular contractions between radial and angular adjoints.
-"""
 
 import os
 from collections import defaultdict

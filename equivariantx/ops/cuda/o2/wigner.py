@@ -1,5 +1,3 @@
-"""Native packed Wigner geometry and recursive CUDA derivatives."""
-
 import torch
 
 from equivariantx.ops.common.quaternion import quaternion_wigner

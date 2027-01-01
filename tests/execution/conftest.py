@@ -1,5 +1,3 @@
-"""Shared fixtures for TACE execution tests."""
-
 import os
 from importlib import import_module
 from pathlib import Path

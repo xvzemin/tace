@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""OC20 S2EF trajectories. The ASE-LMDB releases use the ordinary database reader."""
 
 import re
 from itertools import islice

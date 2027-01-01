@@ -1,5 +1,3 @@
-"""Reciprocal-edge indexing for invariant convolution weights."""
-
 from typing import NamedTuple
 
 import torch

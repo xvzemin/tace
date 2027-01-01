@@ -2,15 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Two-head, element-conditioned radial network of TACE-L.
-
-The first affine projections in the 128-wide convolution and 64-wide
-density heads have the same inputs. Project the shared nonlinear radial
-embedding once, and project each endpoint table once per element instead
-of once per edge. The wide final convolution projection remains separate.
-All tables are functions of live parameters, not of coordinates or graph
-topology. The module does not retain them between calls.
-"""
 
 from functools import lru_cache
 from typing import NamedTuple

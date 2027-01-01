@@ -1,5 +1,3 @@
-"""Radial inputs and weights for tensor-product convolutions."""
-
 from typing import NamedTuple
 
 import torch

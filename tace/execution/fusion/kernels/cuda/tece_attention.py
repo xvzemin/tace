@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Tiled rotary attention and target-node aggregation."""
 
 from functools import lru_cache
 

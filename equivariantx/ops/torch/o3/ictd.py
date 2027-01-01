@@ -1,5 +1,3 @@
-"""O3 Cartesian decomposition using shared Torch stages."""
-
 from ...common.torch import ictd
 
 

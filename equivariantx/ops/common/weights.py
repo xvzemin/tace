@@ -1,5 +1,3 @@
-"""Indexed and factorized path weights for graph convolutions."""
-
 from typing import NamedTuple
 
 import torch

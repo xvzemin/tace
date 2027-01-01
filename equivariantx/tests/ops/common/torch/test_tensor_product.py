@@ -1,5 +1,3 @@
-"""Instruction grouping retains separate noncontiguous learned paths."""
-
 from types import SimpleNamespace
 
 import pytest

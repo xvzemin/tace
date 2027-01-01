@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Inspect dataset splits, export training YAML or download original files."""
 
 import argparse
 import hashlib
@@ -113,7 +112,7 @@ def main():
     parser = argparse.ArgumentParser(
         prog="tace-dataset",
         usage="%(prog)s DATASET [DATASET ...] [options]",
-        description=__doc__,
+        description="Inspect dataset splits, export training YAML or download original files.",
     )
     parser.add_argument(
         "datasets",

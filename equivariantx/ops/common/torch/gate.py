@@ -1,5 +1,3 @@
-"""Shared gate broadcasts with reduction adjoints."""
-
 import torch
 
 from ....utils.autograd import nested_forward_ad

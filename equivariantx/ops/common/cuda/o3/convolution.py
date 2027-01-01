@@ -1,5 +1,3 @@
-"""Resource-aware sparse contractions with bounded radial matrix products."""
-
 from collections import defaultdict, deque
 from functools import lru_cache, partial
 

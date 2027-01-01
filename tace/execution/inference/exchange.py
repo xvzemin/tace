@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Rank-local frozen inference with one-hop feature and force exchange."""
 
 import numpy as np
 import torch

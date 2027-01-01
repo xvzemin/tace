@@ -1,5 +1,3 @@
-"""Aligned and frame-free contraction schedules."""
-
 import torch
 
 from equivariantx.o3.harmonics import spherical_harmonics

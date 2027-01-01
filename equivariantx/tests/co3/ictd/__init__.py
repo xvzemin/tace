@@ -1,1 +1,0 @@
-"""ICTD Cartesian operators."""

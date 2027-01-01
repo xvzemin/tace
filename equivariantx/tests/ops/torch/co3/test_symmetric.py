@@ -1,5 +1,3 @@
-"""Symmetric matrix actions and their complete compiled derivatives."""
-
 import os
 import subprocess
 import sys

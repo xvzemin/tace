@@ -1,5 +1,3 @@
-"""Test Wigner-D rotations and their derivatives."""
-
 import pytest
 import torch
 from e3nn import o3

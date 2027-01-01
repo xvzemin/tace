@@ -1,5 +1,3 @@
-"""Static work estimates for compiler-visible CUDA programs."""
-
 from functools import lru_cache
 
 import torch

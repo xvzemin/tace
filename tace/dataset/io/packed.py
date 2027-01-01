@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""Lossless column layout for graphs grouped by central atom."""
 
 from functools import lru_cache
 

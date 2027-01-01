@@ -1,5 +1,3 @@
-"""Fused eager polynomials and compiler-visible shared-prefix contractions."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

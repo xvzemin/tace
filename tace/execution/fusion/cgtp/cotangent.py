@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Receiver-local mixed adjoints with live wide cotangents in registers.
-
-The sparse polynomial is unchanged. CSR segments bound work while reusing
-receiver cotangents. Source gradients use atomics; each radial output column
-has one writer. Parameter updates invalidate no state because plans contain
-only metadata and generated code, never model values.
-"""
 
 import os
 import re

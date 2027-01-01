@@ -1,5 +1,3 @@
-"""Test metadata caching and specialization of operator plans."""
-
 import pytest
 import torch
 

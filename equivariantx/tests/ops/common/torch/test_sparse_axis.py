@@ -1,5 +1,3 @@
-"""Sparse rows, broadcast adjoints and higher functional derivatives."""
-
 import pytest
 import torch
 

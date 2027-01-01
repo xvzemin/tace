@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Compact single-rank Kokkos graph and force storage for energy domains."""
 
 import torch
 

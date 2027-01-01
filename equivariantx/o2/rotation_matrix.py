@@ -1,5 +1,3 @@
-"""Smooth O(2) frame alignment charts."""
-
 import torch
 
 from ..ops import resolve_backend

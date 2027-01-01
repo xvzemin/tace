@@ -1,5 +1,3 @@
-"""CUDA quaternion Wigner matrices and their directional derivatives."""
-
 import torch
 
 from ...utils.outputs import quaternion_polynomial_output

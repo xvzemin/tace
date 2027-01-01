@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CUDA replay of energy/force/stress and selected magnetic training steps."""
 
 from contextlib import contextmanager
 
@@ -1143,7 +1142,7 @@ def pack_efs_training_batch(
     # thread on a pageable H2D copy, even with substantial training work queued.
     scales = batch["lattice"].new_ones(3 if stress else 2, dtype=torch.float64)
     if sources:
-        from tace.training.loss.common import prepare_source_labels
+        from tace.training.loss.labels import prepare_source_labels
 
         counts = prepare_source_labels(batch, ("energy", "forces"))
         world = counts["_loss_world_size"].to(torch.float64)

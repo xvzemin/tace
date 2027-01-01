@@ -1,5 +1,3 @@
-"""Wigner block construction, dense storage, and ordinary recurrence."""
-
 import torch
 
 

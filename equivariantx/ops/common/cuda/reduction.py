@@ -1,5 +1,3 @@
-"""Edge ordering and graph reductions."""
-
 from collections import OrderedDict
 from functools import lru_cache
 from weakref import ref

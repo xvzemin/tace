@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Generalized Clebsch–Gordan coefficients for MACE contractions."""
-
 from collections import defaultdict
 
 import torch

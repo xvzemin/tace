@@ -1,5 +1,3 @@
-"""Batched sparse contractions for circular and Cartesian O(2) paths."""
-
 import torch
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 

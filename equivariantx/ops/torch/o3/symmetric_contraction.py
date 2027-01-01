@@ -1,5 +1,3 @@
-"""Symmetric polynomial contractions and an independent monomial reference."""
-
 from collections import defaultdict
 from itertools import accumulate
 

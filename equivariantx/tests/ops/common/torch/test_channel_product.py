@@ -1,5 +1,3 @@
-"""Shared, absent and repeated factors in sparse channel products."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Cartesian O(2) operators and coordinate-free harmonic tensor products."""
-
 from .basis import ChangeOfBasis, Projector, path_matrix, projector_matrix
 from .cartesian_harmonics import CartesianHarmonics
 from .contraction import AsymmetricContraction, SymmetricContraction

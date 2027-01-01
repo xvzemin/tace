@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Grouped order-one and order-two projections from frozen species tables."""
 
 from functools import lru_cache
 from typing import NamedTuple

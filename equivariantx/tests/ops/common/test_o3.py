@@ -1,5 +1,3 @@
-"""Native O3 dispatch and projection schedules under higher-order AD."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

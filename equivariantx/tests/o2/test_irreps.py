@@ -1,5 +1,3 @@
-"""Test O(2) irrep metadata, layouts and transformation matrices."""
-
 from copy import deepcopy
 
 import pytest

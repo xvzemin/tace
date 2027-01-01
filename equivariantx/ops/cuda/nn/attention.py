@@ -1,5 +1,3 @@
-"""Native segmented normalization and recomputed streaming adjoints."""
-
 import torch
 
 from ...common.recompute import Replay

@@ -1,5 +1,3 @@
-"""Differentiable CUDA execution of static edge expressions."""
-
 import torch
 
 from ...utils.autograd import gradient_mask, nested_forward_ad, torch_gradient_mask

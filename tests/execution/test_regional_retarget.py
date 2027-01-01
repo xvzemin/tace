@@ -1,5 +1,3 @@
-"""Changing providers on a live, already-planned ordinary TACE representation."""
-
 from contextlib import ExitStack
 from unittest.mock import patch
 

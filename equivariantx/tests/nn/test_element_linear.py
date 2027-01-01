@@ -1,5 +1,3 @@
-"""Test linear maps conditioned on one element or an element pair."""
-
 import pytest
 import torch
 from e3nn import o3

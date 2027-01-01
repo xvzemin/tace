@@ -183,7 +183,7 @@ def select_elements(model: TensorModel, elements: Sequence[str | int]) -> Tensor
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "-m", "--model", required=True, help="Model file or foundation model name"
     )

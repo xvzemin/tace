@@ -1,5 +1,3 @@
-"""Low-rank updates of independent channel maps."""
-
 import math
 
 import torch

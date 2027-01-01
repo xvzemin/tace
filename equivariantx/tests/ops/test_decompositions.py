@@ -1,5 +1,3 @@
-"""Native CUDA schedules and standalone compiler-visible primal programs."""
-
 import os
 import subprocess
 import sys

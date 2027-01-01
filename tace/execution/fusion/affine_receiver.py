@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Shared affine message and its VJP for compatible frozen OAM adapters."""
 
 import torch
 

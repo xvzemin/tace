@@ -1,5 +1,3 @@
-"""Sparse fixed-coefficient tables without dense Cartesian intermediates."""
-
 from functools import lru_cache
 
 import torch

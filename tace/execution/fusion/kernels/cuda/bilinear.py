@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Block-local bilinear products and factored transposed contractions."""
 
 from collections import defaultdict
 from functools import lru_cache

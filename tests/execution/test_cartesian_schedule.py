@@ -1,5 +1,3 @@
-"""Derivative and execution parity in raw and irreducible Cartesian storage."""
-
 from copy import deepcopy
 
 import pytest

@@ -1,1 +1,0 @@
-"""Matrix tensor-product tests."""

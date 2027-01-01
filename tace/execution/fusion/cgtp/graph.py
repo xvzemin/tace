@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Reuse live graph plans within one CGTP program."""
 
 from collections import OrderedDict
 from contextlib import contextmanager

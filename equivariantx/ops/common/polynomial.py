@@ -1,5 +1,3 @@
-"""Symmetric polynomial schedules shared by execution providers."""
-
 from collections import Counter, defaultdict
 from functools import lru_cache
 

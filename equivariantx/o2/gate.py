@@ -1,5 +1,3 @@
-"""Scalar activations and gates for O(2) features."""
-
 from typing import Callable, NamedTuple, Optional, Sequence
 
 import torch

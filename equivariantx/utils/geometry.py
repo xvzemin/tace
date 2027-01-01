@@ -1,5 +1,3 @@
-"""Shared angular coefficients and their derivatives."""
-
 from functools import lru_cache
 
 import torch

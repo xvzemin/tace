@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CPU and file-backed incoming edge rows for exact spatial energy domains."""
 
 from pathlib import Path
 

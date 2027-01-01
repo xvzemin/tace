@@ -1,5 +1,3 @@
-"""CUDA shared channel maps with fused path scaling, layout and bias."""
-
 from functools import lru_cache
 
 import torch

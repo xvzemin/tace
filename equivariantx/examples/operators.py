@@ -1,5 +1,3 @@
-"""Tensor products and message-passing blocks shared by the EQX examples."""
-
 import math
 
 import numpy as np

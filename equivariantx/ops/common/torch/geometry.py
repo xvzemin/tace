@@ -1,5 +1,3 @@
-"""PyTorch reference for direction-dependent contractions."""
-
 from string import ascii_letters
 
 import torch

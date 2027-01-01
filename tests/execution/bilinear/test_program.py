@@ -1,5 +1,3 @@
-"""Functional derivatives of fused product, gates and expert maps."""
-
 import subprocess
 import sys
 

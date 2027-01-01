@@ -1,5 +1,3 @@
-"""O(2)-aligned O(3) contraction schedules and bounded radial workspaces."""
-
 from collections import defaultdict
 from functools import partial
 

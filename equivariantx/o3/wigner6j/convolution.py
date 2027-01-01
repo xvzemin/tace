@@ -1,5 +1,3 @@
-"""Node--edge--node convolutions with Wigner-6j recoupling."""
-
 from functools import wraps
 
 import torch

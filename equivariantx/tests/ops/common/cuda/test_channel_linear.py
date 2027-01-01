@@ -1,5 +1,3 @@
-"""Native shared-channel joint AOTI packages and parameter updates."""
-
 import os
 import subprocess
 import sys

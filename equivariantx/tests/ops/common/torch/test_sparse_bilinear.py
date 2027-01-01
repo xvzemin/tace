@@ -1,5 +1,3 @@
-"""Exact sparse bilinear maps and arbitrary mixed derivatives."""
-
 import pytest
 import torch
 

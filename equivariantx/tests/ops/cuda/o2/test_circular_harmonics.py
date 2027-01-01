@@ -1,5 +1,3 @@
-"""Native circular harmonic force gradients and independent AOTI loading."""
-
 import os
 import subprocess
 import sys

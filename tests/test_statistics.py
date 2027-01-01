@@ -1,5 +1,3 @@
-"""Training statistics, precision and distributed accumulation."""
-
 import math
 import multiprocessing
 import os

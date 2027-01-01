@@ -1,5 +1,3 @@
-"""Test ICTP angular paths and tensor products."""
-
 import pytest
 import torch
 from e3nn import o3

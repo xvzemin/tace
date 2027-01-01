@@ -1,5 +1,3 @@
-"""Dynamic sparse axes and independently loaded joint AOTI gradients."""
-
 import os
 import subprocess
 import sys

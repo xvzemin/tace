@@ -1,5 +1,3 @@
-"""Tiled multilinear products and their transposes."""
-
 import torch
 
 from ....utils.autograd import forward_ad_active

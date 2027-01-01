@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Receiver-tiled derivatives of the released TACE-7M model."""
 
 from typing import NamedTuple
 

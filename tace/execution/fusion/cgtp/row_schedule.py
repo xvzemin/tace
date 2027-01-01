@@ -2,11 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Bound neighbors per CTA while retaining every mixed-gradient contribution.
-
-Only explicit source/mixed adjoints opt in. Radial outputs keep exclusive
-ownership; node sums use FP32/FP64 atomics across disjoint row segments.
-"""
 
 import re
 

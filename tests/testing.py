@@ -1,5 +1,3 @@
-"""Shared TACE test data and numerical checks."""
-
 import hashlib
 import os
 from contextvars import ContextVar

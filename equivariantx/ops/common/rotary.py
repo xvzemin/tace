@@ -1,5 +1,3 @@
-"""Head-wise rotary inner products and their recursive transposes."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

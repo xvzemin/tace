@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Inference targets for TACE models."""
 
 from tace.utils.env import execution_mode
 

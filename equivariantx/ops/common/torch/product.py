@@ -1,5 +1,3 @@
-"""Batched sparse products for tensor-expression programs."""
-
 from collections import defaultdict
 from functools import lru_cache
 

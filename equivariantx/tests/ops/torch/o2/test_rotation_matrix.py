@@ -1,5 +1,3 @@
-"""Joint force-loss compilation for the corresponding O(2) operator."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx
 

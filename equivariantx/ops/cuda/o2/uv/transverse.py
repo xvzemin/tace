@@ -1,6 +1,3 @@
-"""Indexed restriction and lifting in spherical transverse storage."""
-
-
 def evaluate(module, features, direction, source, target, num_nodes, inverse):
     """Restrict or lift validated features and aggregate matching edges."""
     if inverse:

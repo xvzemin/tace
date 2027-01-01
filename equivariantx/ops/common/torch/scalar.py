@@ -1,5 +1,3 @@
-"""Scalar geometry with an operand-only tape and recursive exact transposes."""
-
 import operator
 
 import torch

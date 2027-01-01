@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Fixed nonlinear ACE expressions with externally owned parameters."""
 
 from functools import lru_cache
 

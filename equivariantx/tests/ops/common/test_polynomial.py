@@ -1,5 +1,3 @@
-"""Standalone compiled JVPs of native polynomial gradient programs."""
-
 import os
 import subprocess
 import sys

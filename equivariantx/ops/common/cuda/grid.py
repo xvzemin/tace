@@ -1,5 +1,3 @@
-"""Fused signed permutations and sheet transforms for Fourier grids."""
-
 import torch
 
 from ....utils.autograd import forward_ad_active

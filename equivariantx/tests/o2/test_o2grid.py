@@ -1,5 +1,3 @@
-"""Test circular grid transforms and reconstruction of O(2) features."""
-
 import pytest
 import torch
 

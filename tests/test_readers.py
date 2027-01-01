@@ -1,5 +1,3 @@
-"""Atomic structure readers, data splits and source lifetimes."""
-
 import math
 import multiprocessing
 import pickle

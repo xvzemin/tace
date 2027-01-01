@@ -1,5 +1,3 @@
-"""Cooperative CUDA evaluation of fixed-width local interaction expressions."""
-
 from collections import Counter, defaultdict
 from functools import lru_cache
 from math import gcd

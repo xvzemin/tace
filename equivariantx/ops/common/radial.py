@@ -1,5 +1,3 @@
-"""Radial networks evaluated inside tiled convolution programs."""
-
 import math
 from functools import lru_cache
 

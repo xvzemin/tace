@@ -2,9 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""
-This is an example of molecular dynamics simulation for extended systems.
-"""
 
 import torch
 import torch_sim as ts

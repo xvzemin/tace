@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Device-resident energy, force and stress inference for frozen TACE models."""
 
 from math import isqrt
 from pathlib import Path

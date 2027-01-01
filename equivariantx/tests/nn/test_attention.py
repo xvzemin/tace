@@ -1,5 +1,3 @@
-"""Test streaming graph attention and online softmax reduction."""
-
 import pytest
 import torch
 

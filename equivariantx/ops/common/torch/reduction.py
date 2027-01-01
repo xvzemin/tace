@@ -1,6 +1,3 @@
-"""Balanced sums with ordinary PyTorch differentiation."""
-
-
 def sum_pairwise(values):
     """Sum a nonempty sequence using a balanced addition tree."""
     values = list(values)

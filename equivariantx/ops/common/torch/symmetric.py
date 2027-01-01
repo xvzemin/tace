@@ -1,5 +1,3 @@
-"""Batched Torch polynomials with recursively transposed derivatives."""
-
 import operator
 from collections import defaultdict
 from functools import lru_cache

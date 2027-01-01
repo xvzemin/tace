@@ -1,5 +1,3 @@
-"""Static or shared dynamic E/F/S packages, unequal shards, one replicated optimizer."""
-
 from datetime import timedelta
 from pathlib import Path
 

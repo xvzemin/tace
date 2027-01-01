@@ -1,5 +1,3 @@
-"""Sparse coefficient rows preserve bilinear products and transposed gradients."""
-
 import pytest
 import torch
 

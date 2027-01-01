@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Reduce repeated radial adjoints on their unique representative rows."""
 
 import re
 from functools import lru_cache

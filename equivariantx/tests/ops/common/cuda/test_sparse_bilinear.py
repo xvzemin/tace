@@ -1,5 +1,3 @@
-"""Native sparse bilinear recursion, dynamic compilation and standalone AOTI."""
-
 import os
 import subprocess
 import sys

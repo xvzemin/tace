@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""CUDA training policy for live TACE modules."""
 
 import logging
 import os

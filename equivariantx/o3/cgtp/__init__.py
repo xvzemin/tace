@@ -1,5 +1,3 @@
-"""Clebsch--Gordan tensor products and convolutions."""
-
 from .convolution import O3TensorProductConv
 from .tensor_product import (
     ElementwiseTensorProduct,

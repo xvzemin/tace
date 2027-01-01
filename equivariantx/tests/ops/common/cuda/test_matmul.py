@@ -1,5 +1,3 @@
-"""Native matrix products, functional AD and capture."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx

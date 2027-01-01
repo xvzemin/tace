@@ -1,5 +1,3 @@
-"""Native normalization, arbitrary derivatives and independent AOTI packages."""
-
 import os
 import subprocess
 import sys

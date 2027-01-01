@@ -209,7 +209,7 @@ optimizer:
   # precondition_1d: false
   # normalize_gradient: false
 
-  # _target_: tace.training.optimizer.HybridMuonOptimizer
+  # _target_: tace.training.optimizer.MuonOptimizer
   # lr: 1e-3
   # weight_decay: 1e-8
   # adam_betas: [0.9, 0.98]

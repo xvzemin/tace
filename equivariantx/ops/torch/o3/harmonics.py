@@ -1,5 +1,3 @@
-"""Real component-normalized solid harmonics in the y-polar basis."""
-
 import math
 
 import torch

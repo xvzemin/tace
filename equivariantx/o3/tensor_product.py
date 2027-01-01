@@ -1,5 +1,3 @@
-"""Shared layouts and weights for channel-wise spherical tensor products."""
-
 import math
 
 import torch

@@ -1,5 +1,3 @@
-"""Sparse channel-wise multilinear contractions."""
-
 from functools import lru_cache
 from itertools import accumulate
 

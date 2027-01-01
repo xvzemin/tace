@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Quadratic CG forward and pullback in native multiplicity-major storage."""
 
 from collections import defaultdict
 from functools import lru_cache

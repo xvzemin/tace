@@ -1,5 +1,3 @@
-"""Coordinate-free restriction of three-dimensional STF tensors."""
-
 import math
 from functools import lru_cache
 

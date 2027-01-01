@@ -3,8 +3,6 @@
 # License: MIT, see LICENSE.md
 ################################################################################
 
-"""Plot a reference Hessian and its first off-diagonal atom-pair block."""
-
 import argparse
 from pathlib import Path
 
@@ -56,7 +54,9 @@ def plot(blocks, symbols, output):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Plot a reference Hessian and its first off-diagonal atom-pair block."
+    )
     parser.add_argument(
         "database", type=Path, help="ASE database produced by download_HORM.py"
     )

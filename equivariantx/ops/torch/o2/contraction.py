@@ -1,5 +1,3 @@
-"""Dense and recursive contraction of circular O(2) coordinates."""
-
 import torch
 
 from ... import config

@@ -1,5 +1,3 @@
-"""Uniform-grid cubic polynomials."""
-
 import torch
 
 

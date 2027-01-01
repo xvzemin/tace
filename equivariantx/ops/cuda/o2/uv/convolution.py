@@ -1,5 +1,3 @@
-"""Tiled radial weighting, local channel maps, gates and graph reduction."""
-
 from ....common.cuda.channel_linear import scale_parameters
 from ....common.edge import evaluate as edge_program
 from ....common.uv_o2 import prepare, program_inputs

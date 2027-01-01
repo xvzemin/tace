@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""One-time binding of a joint AOTI training package to its TACE host."""
 
 import hashlib
 

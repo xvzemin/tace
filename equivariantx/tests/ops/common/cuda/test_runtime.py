@@ -1,5 +1,3 @@
-"""Test the CUDA runtime build lock, compiler and kernel cache."""
-
 import logging
 import os
 import runpy

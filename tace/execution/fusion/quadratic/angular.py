@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""TACE-L's 36 real component-normalized harmonics in one geometry pass.
-
-Use the same exact Cartesian polynomial coefficients as the EQX harmonic
-convolution. Evaluate geometry in FP64, then apply the cutoff in the
-model precision. Radius is a separate *live* operand, since
-other parts of the force/stress graph may already have computed it.
-"""
 
 from functools import lru_cache
 

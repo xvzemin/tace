@@ -1,5 +1,3 @@
-"""Test grouped tensor products across channel modes."""
-
 import os
 import subprocess
 import sys

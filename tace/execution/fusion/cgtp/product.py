@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Node CG programs with one write per output, including mixed derivatives.
-
-The ordinary product backend dispatches each derivative term separately. Here
-all terms contributing to an output component share one accumulator. Inputs,
-their strides and learned weights remain runtime values. Unsupported layouts
-retain the ordinary EQX implementation.
-"""
 
 from collections import defaultdict
 from functools import lru_cache

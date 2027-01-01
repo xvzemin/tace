@@ -1,5 +1,3 @@
-"""Exact directed receiver sweeps, retries and owner/ghost derivatives without a host model."""
-
 from types import SimpleNamespace
 
 import pytest

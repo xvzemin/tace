@@ -1,5 +1,3 @@
-"""Cartesian output grouping compared with separate per-path contractions."""
-
 import pytest
 import torch
 

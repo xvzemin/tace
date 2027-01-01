@@ -1,5 +1,3 @@
-"""Channel-linear maps in spherical O(3) storage."""
-
 import math
 from typing import NamedTuple
 

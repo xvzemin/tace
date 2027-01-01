@@ -1,17 +1,15 @@
+import pickle
 from types import SimpleNamespace
 
 import pytest
 import torch
+import torch.distributed as dist
 
 from tace.dataset.statistics import balanced_element_weights
-from tace.training.loss import WeightedSumLoss
-from tace.training.loss.common import (
-    has_valid_labels,
-    prepare_tensor_loss_counts,
-    tensor_loss,
-)
+from tace.training.loss import UncertaintyLoss, WeightedSumLoss
+from tace.training.loss.labels import has_valid_labels, prepare_tensor_loss_counts
+from tace.training.loss.reductions import tensor_loss
 from tace.training.loss.registry import LOSS_FN, available_losses_by_property
-from tace.training.loss.uncertainty import UncertaintyLoss
 from tace.training.metrics import SourceMetrics
 
 
@@ -73,7 +71,6 @@ def test_epoch_loss_weights_ignore_unused_cached_fields():
 @pytest.mark.parametrize("prefix", ["val", "test"])
 def test_distributed_epoch_loss_uses_global_batch_size(monkeypatch, prefix):
     from tace.lightning.model import LightningWrapperModel
-    from tace.training.loss import common
 
     logged = []
     counts = []
@@ -82,9 +79,9 @@ def test_distributed_epoch_loss_uses_global_batch_size(monkeypatch, prefix):
         counts.append(values.tolist())
         values.add_(values.new_tensor([2, 3]))
 
-    monkeypatch.setattr(common.dist, "is_initialized", lambda: True)
-    monkeypatch.setattr(common.dist, "get_world_size", lambda: 2)
-    monkeypatch.setattr(common.dist, "all_reduce", reduce)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda: 2)
+    monkeypatch.setattr(dist, "all_reduce", reduce)
     loss = WeightedSumLoss([{"type": "mse_energy"}])
     wrapper = SimpleNamespace(
         loss_fn=loss,
@@ -297,8 +294,16 @@ def test_loss_names():
         for name in names:
             assert name.startswith(("mse_", "mae_", "l2mae_", "huber_"))
             assert name.endswith("_" + key)
+            assert pickle.loads(pickle.dumps(LOSS_FN[name])) is LOSS_FN[name]
     assert "mae_per_atom_energy" in groups["energy"]
     assert "huber_off_diagonal_direct_hessian" in groups["direct_hessian"]
+
+    # Each ordinary target variant must be available in all four families.
+    for names in available_losses_by_property().values():
+        variants = {name.split("_", 1)[1] for name in names}
+        for variant in variants:
+            for kind in ("mae", "mse", "l2mae", "huber"):
+                assert f"{kind}_{variant}" in names
 
 
 def test_flat_loss_terms():
@@ -359,7 +364,7 @@ def test_hvp_hessian_settings():
 
 @pytest.mark.parametrize("reduction", ["structure", "component"])
 def test_streamed_hessian_metrics_and_loss(reduction):
-    from tace.training.loss.weighted_sum import HessianReduction
+    from tace.training.loss.hessian import HessianReduction
 
     sizes = [1, 7]
     labels = dict(
@@ -505,7 +510,6 @@ def test_tensor_loss_missing_labels(loss, voigt, key, prepared):
     "kind,voigt,components", [("mse", False, 9), ("mae", True, 6), ("l2mae", True, 1)]
 )
 def test_tensor_loss_distributed_count(monkeypatch, prepared, kind, voigt, components):
-    from tace.training.loss import common
 
     pred = {"stress": torch.ones(2, 3, 3, requires_grad=True)}
     label = {
@@ -517,15 +521,15 @@ def test_tensor_loss_distributed_count(monkeypatch, prepared, kind, voigt, compo
     torch.testing.assert_close(
         tensor_loss(pred, label, "stress", kind, voigt=voigt), single
     )
-    monkeypatch.setattr(common.dist, "is_initialized", lambda: True)
-    monkeypatch.setattr(common.dist, "get_world_size", lambda: 2)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda: 2)
 
     def reduce(count, op):
         units = 1 if prepared else components
         assert count.item() == units
         count.add_(2 * units)
 
-    monkeypatch.setattr(common.dist, "all_reduce", reduce)
+    monkeypatch.setattr(dist, "all_reduce", reduce)
     if prepared:
         label = prepare_tensor_loss_counts(label, ["stress"])
     torch.testing.assert_close(
@@ -604,7 +608,6 @@ def test_mixed_source_loss_does_not_dilute_labels(reduction):
 def test_padded_joint_loss_uses_global_label_counts(monkeypatch):
     from tace.execution.compile.joint import prepare_joint_labels
     from tace.execution.training.padding import padded_force_loss
-    from tace.training.loss import common
 
     loss = padded_force_loss(
         WeightedSumLoss(
@@ -632,9 +635,9 @@ def test_padded_joint_loss_uses_global_label_counts(monkeypatch):
         assert counts.tolist() == [2, 2, 3, 1]
         counts.add_(counts.new_tensor([1, 1, 4, 1]))
 
-    monkeypatch.setattr(common.dist, "is_initialized", lambda: True)
-    monkeypatch.setattr(common.dist, "get_world_size", lambda: 2)
-    monkeypatch.setattr(common.dist, "all_reduce", reduce)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda: 2)
+    monkeypatch.setattr(dist, "all_reduce", reduce)
     data = prepare_joint_labels(loss, labels)
     forces = torch.tensor([[1.0, 0, 0]] * 5, requires_grad=True)
     value = loss(
@@ -878,7 +881,6 @@ def test_uncertainty_labels(key, shape, dtype, prepared):
 
 
 def test_valid_labels_weights_and_distributed_presence(monkeypatch):
-    from tace.training.loss import common
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     assert has_valid_labels(
@@ -909,11 +911,11 @@ def test_valid_labels_weights_and_distributed_presence(monkeypatch):
 
     def all_reduce(present, op):
         assert present == 0
-        assert op == common.dist.ReduceOp.MAX
+        assert op == dist.ReduceOp.MAX
         present.fill_(1)
 
-    monkeypatch.setattr(common.dist, "is_initialized", lambda: True)
-    monkeypatch.setattr(common.dist, "all_reduce", all_reduce)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "all_reduce", all_reduce)
     assert has_valid_labels(label, key)
 
 

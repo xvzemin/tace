@@ -1,5 +1,3 @@
-"""Frame convolution roles, functional transforms and export."""
-
 import os
 import subprocess
 import sys

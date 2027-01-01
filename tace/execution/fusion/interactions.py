@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Local schedules for the weighted spherical TACE message reduction."""
 
 from functools import partial
 from sys import modules

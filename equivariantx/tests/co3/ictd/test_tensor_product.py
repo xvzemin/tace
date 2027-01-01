@@ -1,5 +1,3 @@
-"""Native Cartesian products, independent paths and reference switching."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Weighted row normalization with optional scalar-block centering."""
-
 from functools import lru_cache
 from math import isfinite
 

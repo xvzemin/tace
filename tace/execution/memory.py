@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""CUDA workspace admission for independent short-range potentials."""
 
 import logging
 from contextvars import ContextVar

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Adapt the TACE energy readout to a graph of receiver rows and their halo."""
 
 import torch
 

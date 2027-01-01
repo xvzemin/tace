@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CUDA local updates with receiver-normalized rotary attention."""
 
 from functools import lru_cache
 

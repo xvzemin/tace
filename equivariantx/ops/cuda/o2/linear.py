@@ -1,5 +1,3 @@
-"""Native shared channel maps in the O(2) representation layout."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

@@ -1,5 +1,3 @@
-"""Torch angular products, grouped channel GEMMs, and reference paths."""
-
 import torch
 
 from equivariantx.o2.clebsch_gordan import clebsch_gordan_products, coupling_entries

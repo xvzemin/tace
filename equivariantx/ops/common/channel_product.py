@@ -1,5 +1,3 @@
-"""Channel-wise local products without expanded edge intermediates."""
-
 import math
 
 import torch

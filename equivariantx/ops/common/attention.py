@@ -1,5 +1,3 @@
-"""Graph attention operators and derivatives."""
-
 from functools import lru_cache
 
 import torch

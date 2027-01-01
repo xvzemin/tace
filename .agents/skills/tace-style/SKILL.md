@@ -29,6 +29,8 @@ Use this four-line header only for TACE package source files under `tace/`. Do n
 
 Keep any shebang or encoding declaration first. Use the language's comment syntax outside Python. Preserve upstream authors, licenses and notices for adapted code.
 
+Omit module-level docstrings by default, including in tests, examples and package initializers. Keep copyright, license and attribution notices intact. Use a module docstring only when a tool requires it. Put CLI help on the parser and API documentation on the relevant class or function. Do not replace a redundant file summary with a comment.
+
 ## Execution plans
 
 Keep TACE-specific planning, fusion, compilation and deployment in [tace/execution](../../../tace/execution/). Match the live model and requested outputs, not a checkpoint name. Keep reusable equivariant operators in EQX. Preserve ordinary execution on unsupported devices.

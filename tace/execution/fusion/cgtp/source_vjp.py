@@ -2,10 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Node-owned source, radial and angular CG adjoints.
-
-Keep the source feature or receiver cotangent resident during its CSR traversal.
-"""
 
 import os
 import re

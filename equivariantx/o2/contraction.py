@@ -1,5 +1,3 @@
-"""Symmetric and asymmetric O(2) many-body contractions."""
-
 import math
 from collections import Counter
 from itertools import product

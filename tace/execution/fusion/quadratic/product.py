@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Node-tiled quadratic product and its frozen coefficient contraction."""
 
 import torch
 

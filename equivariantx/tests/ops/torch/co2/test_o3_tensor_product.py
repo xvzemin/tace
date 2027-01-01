@@ -1,5 +1,3 @@
-"""Joint force-loss parameter updates through the module's Torch implementation."""
-
 import torch
 
 from equivariantx import co2, co3

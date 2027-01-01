@@ -1,5 +1,3 @@
-"""Representation metadata for symmetric traceless Cartesian tensors."""
-
 from collections import namedtuple
 from typing import NamedTuple
 

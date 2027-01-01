@@ -5,7 +5,9 @@ description: Write or review code, API docstrings, examples and library document
 
 # EquivariantX style
 
-Start Python modules in `equivariantx` with a short docstring stating what the module provides. For tests, name the behavior under test. Do not add a TACE author/license banner. Use a brief comment in native sources and retain upstream notices.
+Omit module-level docstrings by default, including in tests, examples and package initializers. Keep copyright, license and attribution notices intact. Use a module docstring only when a tool requires it. Put CLI help on the parser and API documentation on the relevant class or function. Do not replace a redundant file summary with a comment.
+
+Name tests for the behavior under test. Do not add a TACE author/license banner to EquivariantX. Keep native-source comments only where they explain a non-obvious constraint.
 
 Use PascalCase for classes, snake_case for functions, arguments and files, and uppercase for fixed policy constants. Give shared helpers descriptive names without a leading underscore. Reserve a leading underscore for private details and required protocol hooks.
 

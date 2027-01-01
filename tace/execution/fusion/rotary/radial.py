@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Joint first projection of the eight TECE radial networks."""
 
 import torch
 from torch.nn import functional as F

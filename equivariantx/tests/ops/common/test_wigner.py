@@ -1,5 +1,3 @@
-"""Test Wigner rotation kernels and their compiled derivatives."""
-
 import os
 import subprocess
 import sys

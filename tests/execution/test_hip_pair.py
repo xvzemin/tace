@@ -1,5 +1,3 @@
-"""The explicit HIP inference rule preserves native training, state and row gradients."""
-
 from pathlib import Path
 
 import pytest

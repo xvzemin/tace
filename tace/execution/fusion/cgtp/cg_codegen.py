@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Generate sparse CG contractions with shared factors and local reductions."""
 
 import os
 import re

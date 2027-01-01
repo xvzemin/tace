@@ -1,5 +1,3 @@
-"""Test package imports, optional dependencies and documentation examples."""
-
 import ast
 import doctest
 import os

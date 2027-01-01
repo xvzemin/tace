@@ -1,5 +1,3 @@
-"""Channel maps in the module's representation layout."""
-
 from ... import config
 from ...common.torch import channel_linear
 from ...common.torch.linear import cartesian_linear

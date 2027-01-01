@@ -1,5 +1,3 @@
-"""CUDA evaluation of feature rotations."""
-
 from functools import lru_cache
 
 import torch

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""OMat24 AIMD and rattled ensembles, sampled as separate sources."""
 
 from .base import OCP, DatasetReader
 

@@ -1,5 +1,3 @@
-"""O3 factor transposes, solid-harmonic derivatives and compiler visibility."""
-
 import os
 import subprocess
 import sys

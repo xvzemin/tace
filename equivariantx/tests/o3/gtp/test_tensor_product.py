@@ -1,5 +1,3 @@
-"""Compare Gaunt quadrature with the corresponding tensor-product coefficients."""
-
 import pytest
 import torch
 

@@ -1,5 +1,3 @@
-"""Fused indexed frame rotations without global edge intermediates."""
-
 from math import prod
 
 from ...torch.o2 import local_frame as layout

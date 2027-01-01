@@ -1,5 +1,3 @@
-"""Sparse matrix actions on tensor axes with exact broadcast adjoints."""
-
 import torch
 
 from ....utils.autograd import nested_forward_ad, torch_gradient_mask

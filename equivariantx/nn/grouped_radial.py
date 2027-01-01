@@ -1,5 +1,3 @@
-"""Independent radial networks with convolution path ordering."""
-
 from itertools import accumulate
 from typing import NamedTuple
 

@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Join compatible live GEMMs in the complete explicit gradient graph.
-
-For a common left operand, ``[A B1, A B2] = A [B1, B2]``; for a common
-right operand, stack rows instead. Original parameters and their optimizer
-groups are retained. This pass runs after differentiation and supports both
-forward matrices and mixed parameter gradients without frozen weight caches.
-"""
 
 import heapq
 import operator

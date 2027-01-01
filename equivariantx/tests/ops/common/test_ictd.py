@@ -1,5 +1,3 @@
-"""Cartesian decomposition, derivatives and compiled execution in two and three dimensions."""
-
 import os
 import subprocess
 import sys

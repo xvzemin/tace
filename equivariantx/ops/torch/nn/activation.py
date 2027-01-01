@@ -1,5 +1,3 @@
-"""Chebyshev evaluation with ordinary and bounded-tape analytic derivatives."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

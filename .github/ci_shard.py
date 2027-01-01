@@ -1,5 +1,3 @@
-"""Distribute CPU tests across runners without changing their execution order."""
-
 import os
 
 import pytest

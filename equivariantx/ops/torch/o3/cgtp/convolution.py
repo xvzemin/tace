@@ -1,5 +1,3 @@
-"""Spherical CG convolution in angular-first storage."""
-
 from collections import defaultdict
 from functools import lru_cache
 

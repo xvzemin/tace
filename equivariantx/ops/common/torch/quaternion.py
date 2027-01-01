@@ -1,5 +1,3 @@
-"""Explicit real quaternion polynomials with arbitrary-order Torch derivatives."""
-
 from functools import lru_cache
 
 import torch

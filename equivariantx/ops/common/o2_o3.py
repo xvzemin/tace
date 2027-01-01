@@ -1,5 +1,3 @@
-"""Shared operations for aligned O(3) tensor products in O(2)."""
-
 import torch
 
 from ...utils.autograd import gradient_mask

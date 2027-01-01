@@ -1,5 +1,3 @@
-"""Regression checks for local O(2) execution on non-release TACE interactions."""
-
 import pytest
 import torch
 from e3nn import o3

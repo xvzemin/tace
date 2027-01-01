@@ -1,5 +1,3 @@
-"""Functional derivatives of native indexed linear maps."""
-
 import pytest
 import torch
 from e3nn import o3

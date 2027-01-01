@@ -1,5 +1,3 @@
-"""Exact planar Cartesian harmonics without dense basis multiplication."""
-
 import math
 from functools import lru_cache
 

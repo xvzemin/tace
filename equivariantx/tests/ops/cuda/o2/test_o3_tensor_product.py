@@ -1,5 +1,3 @@
-"""Native aligned readout inside independently loaded force-loss packages."""
-
 import os
 import subprocess
 import sys

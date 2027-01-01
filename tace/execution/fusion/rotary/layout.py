@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Packed feature views and shared adjoints for TECE-RRA."""
 
 from functools import lru_cache, partial
 from math import prod

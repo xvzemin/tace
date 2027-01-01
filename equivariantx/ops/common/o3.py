@@ -1,5 +1,3 @@
-"""O3 operations."""
-
 import torch
 
 from ...utils.autograd import gradient_mask

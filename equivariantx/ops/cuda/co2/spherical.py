@@ -1,5 +1,3 @@
-"""Native sparse angular recurrences visible to joint AOT compilation."""
-
 from ....utils.autograd import forward_ad_active
 from ... import config
 from ...common.cuda.sparse_axis import evaluate

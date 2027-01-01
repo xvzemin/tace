@@ -1,5 +1,3 @@
-"""Irreducible Cartesian products with analytic trace subtraction."""
-
 import math
 from fractions import Fraction
 from functools import lru_cache

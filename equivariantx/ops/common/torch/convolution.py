@@ -1,5 +1,3 @@
-"""Multilinear frame convolutions with ordinary Torch derivatives."""
-
 import torch
 
 from ....utils.metadata import kernel_plan, parse_metadata

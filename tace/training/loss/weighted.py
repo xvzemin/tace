@@ -10,8 +10,42 @@ from torch import nn
 
 from tace.utils.precision import DATA_DTYPE
 
-from .common import has_valid_labels
-from .weighted_sum import WeightedSumLoss
+from .labels import has_valid_labels, prepare_source_labels
+from .registry import LOSS_FN, hvp_options, parse_terms
+
+
+class WeightedSumLoss(torch.nn.Module):
+    """Sum independently weighted loss terms, including repeated properties."""
+
+    def __init__(self, terms):
+        super().__init__()
+        self.terms = parse_terms(terms)
+        self.properties = list(dict.fromkeys(term.target for term in self.terms))
+        self.count_properties = self.properties.copy()
+        if any(term.type.endswith("_free_forces") for term in self.terms):
+            self.count_properties.append("free_forces")
+        self.hvp_num_vectors, self.hvp_displacement = hvp_options(terms)
+
+    def weighted_term(self, i, loss, label):
+        return loss * self.terms[i].weight
+
+    def forward(self, pred, label):
+        label = prepare_source_labels(label, self.count_properties)
+        total_loss = 0.0
+        for i, term in enumerate(self.terms):
+            loss = LOSS_FN[term.type](pred, label, **term.options)
+            total_loss += self.weighted_term(i, loss, label)
+        return total_loss
+
+    def term_weight(self, i):
+        return self.terms[i].weight
+
+    def __repr__(self):
+        lines = []
+        for i, term in enumerate(self.terms):
+            options = "".join(f", {k}={v}" for k, v in term.options.items())
+            lines.append(f"  {term.type}(weight={self.term_weight(i):.5g}{options})")
+        return f"{self.__class__.__name__}(\n" + "\n".join(lines) + "\n)"
 
 
 class UncertaintyLoss(WeightedSumLoss):

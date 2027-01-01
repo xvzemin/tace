@@ -1,5 +1,3 @@
-"""Orthonormal Cartesian bases for real circular harmonics."""
-
 from collections import defaultdict
 from functools import lru_cache
 

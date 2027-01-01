@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Channel-contiguous execution contracts for all node products in the model."""
 
 import torch
 

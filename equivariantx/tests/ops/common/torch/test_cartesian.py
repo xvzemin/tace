@@ -1,5 +1,3 @@
-"""Sparse delta/epsilon coefficients against direct tensor contractions."""
-
 import pytest
 import torch
 

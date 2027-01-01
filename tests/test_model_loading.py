@@ -1,5 +1,3 @@
-"""Model loading, precision conversion, and element and representation transfer."""
-
 import sys
 from copy import deepcopy
 from pathlib import Path

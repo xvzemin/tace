@@ -1,5 +1,3 @@
-"""Reference tensor products, layouts and checks for convolution tests."""
-
 import torch
 from e3nn import o3
 

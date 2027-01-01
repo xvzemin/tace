@@ -2,11 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Pack adjacent FP32 channels into native aligned loads and stores.
-
-The arithmetic still uses one FP32 FMA per component. Complete-row programs
-reduce scalar angular outputs across both lanes and vector components.
-"""
 
 import re
 from functools import lru_cache

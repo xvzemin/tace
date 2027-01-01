@@ -1,5 +1,3 @@
-"""Sparse coefficient packing agrees with dense maps in every transpose."""
-
 import torch
 
 from equivariantx.ops.common.sparse_coefficients import bilinear_tables

@@ -1,5 +1,3 @@
-"""Fused local frame, radial, gate and aggregation operations for UV convolutions."""
-
 from functools import wraps
 from weakref import WeakKeyDictionary
 

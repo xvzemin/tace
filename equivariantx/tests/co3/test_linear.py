@@ -1,5 +1,3 @@
-"""Test Cartesian O(3) linear maps, including element-dependent maps."""
-
 import pytest
 import torch
 from e3nn import o3

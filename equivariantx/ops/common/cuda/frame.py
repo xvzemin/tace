@@ -1,5 +1,3 @@
-"""CUDA evaluation of indexed frame transformations."""
-
 from functools import lru_cache
 
 import torch

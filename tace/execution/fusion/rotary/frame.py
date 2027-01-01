@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Frame transformations for frozen rotary attention."""
 
 from functools import lru_cache
 from math import prod

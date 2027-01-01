@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""ML-IAP execution of the five-layer 7M graph."""
 
 from functools import partial
 

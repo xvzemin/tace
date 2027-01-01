@@ -1,5 +1,3 @@
-"""Packed Wigner matrices with quaternion and recursive CUDA kernels."""
-
 import torch
 
 from ...utils.autograd import forward_ad_active

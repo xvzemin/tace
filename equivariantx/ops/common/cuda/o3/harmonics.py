@@ -1,5 +1,3 @@
-"""Fixed Cartesian polynomials for spherical-harmonic convolutions."""
-
 import math
 
 from .....utils.harmonics import polynomial_coefficients

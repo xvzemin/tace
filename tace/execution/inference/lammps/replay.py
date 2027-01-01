@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CUDA graph replay for atomic energies and pair forces."""
 
 from functools import lru_cache
 

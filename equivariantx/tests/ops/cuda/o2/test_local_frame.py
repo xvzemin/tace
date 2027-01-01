@@ -1,5 +1,3 @@
-"""Default indexed frames support nonconstant force-loss AOTI and raw duals."""
-
 import os
 import subprocess
 import sys

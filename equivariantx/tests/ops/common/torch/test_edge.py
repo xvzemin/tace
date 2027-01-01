@@ -1,5 +1,3 @@
-"""Torch expression kernels, reference autograd and recursive derivatives."""
-
 import pytest
 import torch
 

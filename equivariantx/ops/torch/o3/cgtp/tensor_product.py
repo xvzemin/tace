@@ -1,5 +1,3 @@
-"""Torch angular products, grouped channel GEMMs, and reference paths."""
-
 import math
 
 import torch

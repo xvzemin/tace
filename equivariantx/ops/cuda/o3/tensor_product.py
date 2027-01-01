@@ -1,5 +1,3 @@
-"""Native sparse angular products with factorized channel weights."""
-
 import torch
 from torch.fx.experimental.proxy_tensor import get_proxy_mode
 

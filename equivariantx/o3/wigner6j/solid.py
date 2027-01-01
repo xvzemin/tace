@@ -1,5 +1,3 @@
-"""Node tensor products for solid-harmonic translation."""
-
 import math
 from collections import defaultdict
 from functools import lru_cache

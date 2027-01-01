@@ -1,5 +1,3 @@
-"""Native bounded sparse contractions without materializing gathered terms."""
-
 import torch
 
 from ....utils.autograd import forward_ad_active

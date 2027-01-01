@@ -1,5 +1,3 @@
-"""Test Cartesian harmonic polynomials and their coefficient tables."""
-
 import pytest
 import torch
 from e3nn import o3

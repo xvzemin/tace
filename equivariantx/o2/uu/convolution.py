@@ -1,5 +1,3 @@
-"""Channelwise O(2) convolutions with optional frame-free evaluation."""
-
 import math
 
 import torch

@@ -1,5 +1,3 @@
-"""Cartesian O(3) representations, harmonics, and tensor operations."""
-
 from ..o3 import wigner_3j, wigner_6j
 from . import ictd, ictp
 from .basis import ChangeOfBasis, Projector, path_matrix, path_normalization

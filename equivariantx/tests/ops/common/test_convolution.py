@@ -1,5 +1,3 @@
-"""Radial policies, sparse paths and mixed parameter derivatives."""
-
 import pytest
 import torch
 from e3nn import o3

@@ -1,1 +1,0 @@
-"""Local convolution execution kernels."""

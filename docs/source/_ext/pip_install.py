@@ -1,5 +1,3 @@
-"""Show equivalent pip commands from the TACE optional dependency groups."""
-
 import re
 import tomllib
 from pathlib import Path

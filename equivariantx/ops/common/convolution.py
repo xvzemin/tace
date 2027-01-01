@@ -1,5 +1,3 @@
-"""Tensor-product expressions shared by radial execution policies."""
-
 from collections import defaultdict
 from functools import lru_cache
 from math import prod

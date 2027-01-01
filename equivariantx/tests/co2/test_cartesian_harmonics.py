@@ -1,5 +1,3 @@
-"""Test Cartesian harmonics on the plane."""
-
 import math
 
 import pytest

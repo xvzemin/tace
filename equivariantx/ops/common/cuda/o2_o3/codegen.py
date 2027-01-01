@@ -1,5 +1,3 @@
-"""CUDA source generation for aligned O(3) tensor-product contractions."""
-
 from functools import lru_cache
 from itertools import groupby
 

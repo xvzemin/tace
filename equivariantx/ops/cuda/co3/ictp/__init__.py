@@ -1,1 +1,0 @@
-"""Native irreducible Cartesian products."""

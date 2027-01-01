@@ -1,5 +1,3 @@
-"""Test circular harmonic equivariance, time parity and derivatives."""
-
 import pytest
 import torch
 

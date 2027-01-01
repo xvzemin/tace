@@ -1,5 +1,3 @@
-"""Tiled matrix products and fused expressions for convolution programs."""
-
 from collections import Counter
 from functools import lru_cache
 

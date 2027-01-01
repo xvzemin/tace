@@ -2,13 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Optional bounded-memory radial head for long TACE-L trajectories.
-
-The joint two-head CUDA kernel is faster when its narrow edge state fits.
-Here the convolution and density scatter are independent tiled EQX programs.
-Neither saves an edge-by-128 or edge-by-64 hidden activation for its VJP.
-Only the shared 64-channel input embedding and integer connectivity survive.
-"""
 
 from typing import NamedTuple
 

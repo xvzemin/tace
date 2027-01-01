@@ -1,5 +1,3 @@
-"""End-to-end E/F/stress contracts for snapshots with no released schedule."""
-
 from copy import deepcopy
 
 import pytest

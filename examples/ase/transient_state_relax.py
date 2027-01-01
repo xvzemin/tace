@@ -2,9 +2,8 @@
 # Authors: Zemin Xu
 # License: MIT, see LICENSE.md
 ################################################################################
-"""
-pip install sella
-"""
+
+# pip install sella
 
 from pathlib import Path
 

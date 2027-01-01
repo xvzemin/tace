@@ -1,5 +1,3 @@
-"""Exact Cartesian harmonics without redundant low-rank tensor powers."""
-
 import math
 from fractions import Fraction
 from functools import lru_cache

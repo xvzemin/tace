@@ -1,5 +1,3 @@
-"""Generate sparse CG contractions with shared factors and local reductions."""
-
 from ..codegen import HEADER, contraction_source
 
 ACCUMULATION = r"""

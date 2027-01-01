@@ -1,5 +1,3 @@
-"""Transpose multilinear convolution programs without truncating derivatives."""
-
 import torch
 from torch.fx.experimental.symbolic_shapes import statically_known_true
 

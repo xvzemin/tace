@@ -1,5 +1,3 @@
-"""Native normalized symmetric maps built from reusable tensor-axis kernels."""
-
 import math
 
 import torch

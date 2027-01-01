@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Resource-aware sparse contractions with bounded radial matrix products."""
 
 import os
 from collections import defaultdict, deque

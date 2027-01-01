@@ -1,5 +1,3 @@
-"""Equivalent aligned and frame-free tensor-product convolutions."""
-
 import math
 
 import torch

@@ -1,5 +1,3 @@
-"""Native angular kernels in independently loaded joint training artifacts."""
-
 import os
 import subprocess
 import sys

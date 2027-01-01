@@ -1,5 +1,3 @@
-"""Ownership of live optimizer state, export snapshots and captured storage."""
-
 import json
 import subprocess
 import sys
@@ -340,7 +338,7 @@ def test_dynamic_joint_package_uses_live_labels_and_checks_graph_axes(
     from tace.execution.compile import training as aoti
     from tace.execution.compile.joint import supports_joint_loss
     from tace.models.adapter import TensorModel
-    from tace.training.loss.uncertainty import UncertaintyLoss
+    from tace.training.loss import UncertaintyLoss
 
     monkeypatch.setenv("TACE_USE_EQX", str(int(use_eqx)))
 

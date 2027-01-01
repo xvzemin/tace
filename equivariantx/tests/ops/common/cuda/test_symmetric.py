@@ -1,5 +1,3 @@
-"""Bounded native ACE polynomials, mixed derivatives and standalone AOTI."""
-
 import subprocess
 import sys
 

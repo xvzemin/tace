@@ -1,5 +1,3 @@
-"""Cartesian O(2) products with independent channel paths."""
-
 import math
 
 import torch

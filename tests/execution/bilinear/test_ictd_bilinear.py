@@ -1,5 +1,3 @@
-"""ICTD bilinear product projections and derivatives."""
-
 import pytest
 
 from equivariantx.tests.utils.contraction import (

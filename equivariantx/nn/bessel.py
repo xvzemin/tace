@@ -1,5 +1,3 @@
-"""Real spherical Bessel functions and radial modes."""
-
 import math
 from functools import lru_cache
 

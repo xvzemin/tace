@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Gated channel-wise products fused with element and expert coefficients."""
 
 from collections import defaultdict
 

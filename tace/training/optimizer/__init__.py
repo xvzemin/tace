@@ -6,17 +6,17 @@
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .hybrid_muon import HybridMuonOptimizer
+    from .muon import MuonOptimizer
 
 __all__ = [
-    "HybridMuonOptimizer",
+    "MuonOptimizer",
 ]
 
 
 def __getattr__(name):
-    if name == "HybridMuonOptimizer":
-        from .hybrid_muon import HybridMuonOptimizer
+    if name == "MuonOptimizer":
+        from .muon import MuonOptimizer
 
-        globals()[name] = HybridMuonOptimizer
-        return HybridMuonOptimizer
+        globals()[name] = MuonOptimizer
+        return MuonOptimizer
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

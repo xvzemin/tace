@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""CUDA kernels for frozen radial-tangent TACE-L inference."""
 
 from collections import defaultdict
 from functools import lru_cache

@@ -1,5 +1,3 @@
-"""Fixed Fourier expansions on a finite radial interval."""
-
 import math
 
 import torch

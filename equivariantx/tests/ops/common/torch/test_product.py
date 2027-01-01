@@ -1,5 +1,3 @@
-"""Sparse product constants across independent functional transforms."""
-
 import pytest
 import torch
 

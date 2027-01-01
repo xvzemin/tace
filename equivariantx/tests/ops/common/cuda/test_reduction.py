@@ -1,5 +1,3 @@
-"""Test CUDA graph reductions."""
-
 import pytest
 import torch
 

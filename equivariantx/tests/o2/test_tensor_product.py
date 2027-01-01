@@ -1,5 +1,3 @@
-"""Test O(2) tensor-product paths, equivariance and derivatives."""
-
 from copy import deepcopy
 
 import pytest

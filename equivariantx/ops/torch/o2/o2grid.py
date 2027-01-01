@@ -1,5 +1,3 @@
-"""Circular transforms with sheet changes on the shorter coefficient axis."""
-
 import math
 
 import torch

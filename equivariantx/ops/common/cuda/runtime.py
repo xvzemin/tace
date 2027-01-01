@@ -1,5 +1,3 @@
-"""Shared CUDA compilation, binary caching and launch configuration."""
-
 import hashlib
 import logging
 import os

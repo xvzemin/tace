@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""Ordered contractions with shared angular maps and independent weights."""
 
 import math
 from collections import defaultdict

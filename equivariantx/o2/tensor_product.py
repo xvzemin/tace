@@ -1,5 +1,3 @@
-"""Tensor products of real O(2) representations."""
-
 import math
 from typing import Optional, Sequence
 

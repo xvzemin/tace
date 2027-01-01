@@ -1,5 +1,3 @@
-"""Contraction paths that preserve symbolic batch dimensions."""
-
 from functools import lru_cache
 
 import torch

@@ -2,7 +2,6 @@
 # Authors: Zemin Xu
 # License: Apache-2.0, see tace/execution/LICENSE.md
 ################################################################################
-"""A contiguous gradient workspace for the complete joint training program."""
 
 import torch
 import torch.distributed as dist

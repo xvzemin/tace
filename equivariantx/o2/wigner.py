@@ -1,5 +1,3 @@
-"""Wigner-D matrices for alignment with the y axis."""
-
 import math
 
 import torch

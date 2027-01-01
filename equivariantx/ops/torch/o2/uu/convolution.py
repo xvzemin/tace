@@ -1,5 +1,3 @@
-"""Channelwise local weight maps and differentiable Wigner evaluation."""
-
 import torch
 
 from .... import config

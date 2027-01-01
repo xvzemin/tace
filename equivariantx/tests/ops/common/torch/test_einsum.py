@@ -1,5 +1,3 @@
-"""Contraction-path estimates must not constrain symbolic batch dimensions."""
-
 import builtins
 
 import pytest

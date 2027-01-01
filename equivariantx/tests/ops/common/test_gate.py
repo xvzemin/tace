@@ -1,5 +1,3 @@
-"""Standalone gates must fuse into joint training and standalone AOTI graphs."""
-
 import os
 import subprocess
 import sys

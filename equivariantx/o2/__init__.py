@@ -1,5 +1,3 @@
-"""Spherical O(2) operators and O(3)/O(2) frame conversions."""
-
 from .circular_harmonics import CircularHarmonics, circular_harmonics
 from .contraction import AsymmetricContraction, SymmetricContraction
 from .gate import Activation, Gate

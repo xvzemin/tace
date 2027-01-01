@@ -1,5 +1,3 @@
-"""Bounded element packing, functional transforms and mixed derivatives."""
-
 import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx
